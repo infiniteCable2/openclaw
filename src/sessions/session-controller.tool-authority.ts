@@ -38,6 +38,7 @@ export function createReplyTurnParticipants(
   const privateProfileId =
     originalAudience?.participant.type === "profile" ? originalAudience.participant.id : undefined;
   const operatorProfileId = owner?.operatorAuthority?.profileId;
+  let sourceDeviceId = originalAudience?.sourceDeviceId;
   let currentAudience = originalAudience;
   const add = (input: NonNullable<typeof owner>) => {
     const authority = input.operatorAuthority;
@@ -159,8 +160,12 @@ export function createReplyTurnParticipants(
         (!overlay.operatorAuthority || overlay.operatorAuthority.profileId === privateProfileId)
       ) {
         currentAudience = next;
+        if (next.sourceDeviceId !== sourceDeviceId) {
+          sourceDeviceId = undefined;
+        }
       } else {
         currentAudience = undefined;
+        sourceDeviceId = undefined;
       }
       if (
         !closed &&
@@ -174,6 +179,11 @@ export function createReplyTurnParticipants(
       return Boolean(profileId) && readPrivateRequesterProfile() === profileId;
     },
     readPrivateRequesterProfile,
+    isPrivateSourceDevice(deviceId) {
+      return (
+        Boolean(deviceId) && sourceDeviceId === deviceId && Boolean(readPrivateRequesterProfile())
+      );
+    },
     resolve,
     close() {
       if (closed) {

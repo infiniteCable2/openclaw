@@ -43,7 +43,10 @@ const log = createSubsystemLogger("gateway/talk-agent-runtime");
 export type TalkOperatorRunSource = (invocation: {
   assertCurrent: () => void;
   signal?: AbortSignal;
-}) => Promise<{ authority: AdmittedRunOperatorAuthority; release: () => void } | undefined>;
+}) => Promise<
+  | { authority: AdmittedRunOperatorAuthority; release: () => void; sourceDeviceId?: string }
+  | undefined
+>;
 
 export function createTalkClientAgentRuntime(params: {
   config: OpenClawConfig;

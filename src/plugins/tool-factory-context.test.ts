@@ -110,6 +110,7 @@ it.each([false, true])("fences private tool grants (Gateway role: %s)", async (h
     accountId: "default",
     nativeChannelId: "private",
     participant: { type: "profile" as const, id: profileId },
+    sourceDeviceId: "fixture-phone",
     assertCurrent: () => assert(audienceCurrent),
   };
   const personalToolParticipants = createReplyTurnParticipants({
@@ -123,20 +124,35 @@ it.each([false, true])("fences private tool grants (Gateway role: %s)", async (h
     operationalRunInstance: createOperationalRunInstanceRef("fixture-run"),
   };
   await withGatewayToolCallerIdentity(caller, async () => {
-    const check = register(() => null, { assertInvocationCurrent() {} }).context
-      .isPrivateRequesterProfile!;
+    const context = register(() => null, { assertInvocationCurrent() {} }).context;
+    const check = context.isPrivateRequesterProfile!;
+    const isSource = context.isPrivateSourceDevice!;
     expect(personalToolParticipants.resolve()?.profileId).toBe(hasRole ? profileId : undefined);
     expect(check("fixture-person")).toBe(true);
     expect(check("other-person")).toBe(false);
+    expect(isSource("fixture-phone")).toBe(true);
+    expect(isSource("other-device")).toBe(false);
     await withGatewayToolCallerIdentity(
       { ...caller, operationalRunInstance: createOperationalRunInstanceRef("another-run") },
-      async () => expect(check("fixture-person")).toBe(false),
+      async () => {
+        expect(check("fixture-person")).toBe(false);
+        expect(isSource("fixture-phone")).toBe(false);
+      },
     );
     personalToolParticipants.accept({ operatorAuthority, privateAudience });
     expect(check("fixture-person")).toBe(true);
+    expect(isSource("fixture-phone")).toBe(true);
     audienceCurrent = false;
     expect(check("fixture-person")).toBe(false);
+    expect(isSource("fixture-phone")).toBe(false);
     audienceCurrent = true;
+    personalToolParticipants.accept({
+      operatorAuthority,
+      privateAudience: { ...privateAudience, sourceDeviceId: "other-device" },
+    });
+    expect(check("fixture-person")).toBe(true);
+    expect(isSource("fixture-phone")).toBe(false);
+    expect(isSource("other-device")).toBe(false);
     personalToolParticipants.accept({ operatorAuthority });
     personalToolParticipants.accept({ operatorAuthority, privateAudience });
     expect(check("fixture-person")).toBe(false);

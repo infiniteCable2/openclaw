@@ -132,6 +132,27 @@ it("does not turn a native non-operator result into authority", async () => {
   expect(mocks.capture).toHaveBeenCalledOnce();
 });
 
+it("attributes only the original authenticated, current operator device", async () => {
+  const authority = createAdmittedRunOperatorAuthority({
+    profileId: "speaker",
+    scopes: ["operator.read"],
+    assertCurrent() {},
+  });
+  const result = { authority, release: vi.fn() };
+  mocks.capture.mockResolvedValue(result);
+  const original = sourceFixture("original-talk-client");
+  original.client.internal = {
+    authenticatedOperator: true,
+    operatorDeviceTokenIdentity: { deviceId: "original-device", key: "fixture-key" },
+  };
+  const capture = createTalkOperatorRunSource(original);
+  await expect(capture({ assertCurrent() {} })).resolves.toMatchObject({
+    sourceDeviceId: "original-device",
+  });
+  original.client.invalidated = true;
+  await expect(capture({ assertCurrent() {} })).resolves.toBe(result);
+});
+
 it.each(["before loading", "during loading"] as const)(
   "does not capture after the run becomes stale %s",
   async (when) => {

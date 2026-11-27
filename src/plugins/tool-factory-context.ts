@@ -60,6 +60,21 @@ export function createPluginToolFactoryContext(params: {
   const caller = params.assertInvocationCurrent ? getGatewayToolCallerIdentity() : undefined;
   const runInstance = caller?.operationalRunInstance;
   const participants = caller?.personalToolParticipants;
+  const checkPrivateTurn = (check: (id: string) => boolean) => (id: string) => {
+    const active = getGatewayToolCallerIdentity();
+    if (
+      active?.operationalRunInstance !== runInstance ||
+      active?.personalToolParticipants !== participants
+    ) {
+      return false;
+    }
+    try {
+      assertInvocationCurrent();
+      return check(id);
+    } catch {
+      return false;
+    }
+  };
   return {
     ...context,
     ...(entry.contextVersion === 2
@@ -80,21 +95,11 @@ export function createPluginToolFactoryContext(params: {
     },
     isPrivateRequesterProfile:
       runInstance && participants
-        ? (profileId) => {
-            const active = getGatewayToolCallerIdentity();
-            if (
-              active?.operationalRunInstance !== runInstance ||
-              active?.personalToolParticipants !== participants
-            ) {
-              return false;
-            }
-            try {
-              assertInvocationCurrent();
-              return participants.isPrivateRequesterProfile(profileId);
-            } catch {
-              return false;
-            }
-          }
+        ? checkPrivateTurn(participants.isPrivateRequesterProfile)
+        : undefined,
+    isPrivateSourceDevice:
+      runInstance && participants
+        ? checkPrivateTurn(participants.isPrivateSourceDevice)
         : undefined,
     // V1 callers may inspect metadata or run one-shot tools without an admitted
     // invocation. Do not present a lifecycle-only check as host authority.

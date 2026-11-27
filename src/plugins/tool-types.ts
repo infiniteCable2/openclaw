@@ -134,6 +134,8 @@ type OpenClawPluginToolContextBase = {
   senderIsOwner?: boolean;
   /** Whether the active native turn has a current private audience for this exact requester. */
   isPrivateRequesterProfile?: (profileId: string) => boolean;
+  /** Whether the trusted private input came from this node's device. Grants no device access. */
+  isPrivateSourceDevice?: (deviceId: string) => boolean;
   /** Host-resolved memory partition for this turn. Providers must not reconstruct it. */
   memoryAudience?: MemoryAudience;
   /** Stable identity for one provider-owned pre-compaction flush cycle. */

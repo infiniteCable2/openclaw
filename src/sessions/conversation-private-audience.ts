@@ -15,6 +15,8 @@ export type ConversationPrivateAudience = Readonly<{
   accountId: string;
   nativeChannelId: string;
   participant: SessionParticipantIdentity;
+  /** Live input attribution. Idle read-ahead and recovery do not carry this field. */
+  sourceDeviceId?: string;
   /** Original native principal basis for fresh requalification after restart, never a grant. */
   restartSource?: ConversationRecipientRestartSource;
   assertCurrent(): void;
@@ -152,6 +154,9 @@ export function collectConversationPrivateAudiences(
   )
     ? first.restartSource
     : undefined;
+  const sourceDeviceId = values.every((value) => value?.sourceDeviceId === first.sourceDeviceId)
+    ? first.sourceDeviceId
+    : undefined;
   return Object.freeze({
     agentId: first.agentId,
     sessionKey: first.sessionKey,
@@ -160,6 +165,7 @@ export function collectConversationPrivateAudiences(
     nativeChannelId: first.nativeChannelId,
     participant,
     restartSource,
+    sourceDeviceId,
     assertCurrent: check,
     retain() {
       check();

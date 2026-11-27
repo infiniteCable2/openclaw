@@ -311,7 +311,11 @@ export function createGatewayTalkConversationInputSource(input: {
               prepareSessionParticipantInput(context, params.participant, promptedAt);
             }
             if (audience) {
-              bindConversationPrivateAudience(context, audience);
+              const sourceDeviceId = humanInput ? capturedSource.sourceDeviceId : undefined;
+              bindConversationPrivateAudience(
+                context,
+                sourceDeviceId ? Object.freeze({ ...audience, sourceDeviceId }) : audience,
+              );
             }
             context.CommandInterpretationSuppressed = true;
             bindHostConversationContextGatewayResolver({

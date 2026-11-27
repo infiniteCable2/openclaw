@@ -1,0 +1,2 @@
+# Verify original Gateway device attribution and fence it to the admitted private turn.
+43

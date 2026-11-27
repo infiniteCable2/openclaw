@@ -27,7 +27,14 @@ export function createTalkOperatorRunSource(params: {
     const source = await captureGatewayOperatorRunAuthority({ client, context });
     try {
       assertPreparing();
-      return source;
+      const sourceDeviceId =
+        client?.internal?.authenticatedOperator === true &&
+        !client.internal.syntheticClient &&
+        !client.invalidated &&
+        !client.connectionSignal?.aborted
+          ? client.internal.operatorDeviceTokenIdentity?.deviceId
+          : undefined;
+      return source && sourceDeviceId ? { ...source, sourceDeviceId } : source;
     } catch (error) {
       try {
         source?.release();

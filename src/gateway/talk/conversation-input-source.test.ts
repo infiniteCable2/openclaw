@@ -82,7 +82,11 @@ function fixture(
       }
     },
   });
-  const captureOperatorAuthority = vi.fn(async () => ({ authority, release }));
+  const captureOperatorAuthority = vi.fn(async () => ({
+    authority,
+    release,
+    sourceDeviceId: "original-endpoint",
+  }));
   const source = createGatewayTalkConversationInputSource({
     target,
     conversationId: scope.conversationId,
@@ -319,6 +323,7 @@ describe("native Gateway speech participant", () => {
         agentId: target.agentId,
         sessionKey: target.canonicalKey,
         participant: { type: "profile", id: "operator-alpha" },
+        sourceDeviceId: "original-endpoint",
       });
       fixtureValue.closeAudio();
       expect(() => audience?.assertCurrent()).not.toThrow();
