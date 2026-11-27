@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as channels from "../channels/plugins/index.js";
 import type { OpenClawConfig } from "../config/config.js";
 import * as profiles from "../state/user-channel-identity-operations.js";
@@ -7,6 +7,8 @@ import { readPersonalNodeInventory } from "./personal-node-inventory.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 
 describe("readPersonalNodeInventory", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it("reports currently approved waiting features without surfacing denied or pending commands", async () => {
     const profileId = "fixture-owner";
     const identity = { channelId: "matrix", accountId: "default", senderId: "@owner:example.org" };
@@ -24,19 +26,17 @@ describe("readPersonalNodeInventory", () => {
         ],
       },
     } as ReturnType<typeof channels.listChannelPlugins>[number];
-    using loaded = vi.spyOn(channels, "getLoadedChannelPlugin").mockReturnValue(channel);
-    using plugins = vi.spyOn(channels, "listChannelPlugins").mockReturnValue([channel]);
-    using links = vi
-      .spyOn(profiles, "listCanonicalUserChannelIdentities")
-      .mockImplementation(async (requester) =>
-        requester === profileId ? [{ profileId, identity }] : [],
-      );
-    using authority = vi.spyOn(profiles, "prepareUserChannelIdentityAuthority").mockResolvedValue({
+    vi.spyOn(channels, "getLoadedChannelPlugin").mockReturnValue(channel);
+    vi.spyOn(channels, "listChannelPlugins").mockReturnValue([channel]);
+    vi.spyOn(profiles, "listCanonicalUserChannelIdentities").mockImplementation(
+      async (requester) => (requester === profileId ? [{ profileId, identity }] : []),
+    );
+    vi.spyOn(profiles, "prepareUserChannelIdentityAuthority").mockResolvedValue({
       linked: { profileId, displayName: null, role: null, emails: [], loginIdentities: [] },
       isCurrent: () => true,
     });
     let pairingCurrent = true;
-    using catalog = vi.spyOn(nodeCatalog, "readKnownNodeCatalog").mockResolvedValue({
+    vi.spyOn(nodeCatalog, "readKnownNodeCatalog").mockResolvedValue({
       nodes: [
         {
           nodeId,
