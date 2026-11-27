@@ -773,9 +773,9 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
         { code: "NOT_AUTHORIZED", message: "Enable this Android action in Element first." },
         { code: "PERMISSION_REQUIRED", message: "Allow Element's location access in Android." },
       ]) {
-        const dispatched = current.next((frame) => frame.event === "node.invoke.request");
+        const androidRequest = current.next((frame) => frame.event === "node.invoke.request");
         const answer = invoke(runtimeIdentity, { command: "location.get", params: {} });
-        const frame = await Promise.race([dispatched, answer.then(() => undefined)]);
+        const frame = await Promise.race([androidRequest, answer.then(() => undefined)]);
         expect(frame?.payload?.command).toBe("location.get");
         expect(
           (
