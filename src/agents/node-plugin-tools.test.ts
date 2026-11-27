@@ -25,6 +25,7 @@ import {
   bindMatrixConversationInputOrigin,
   retainMatrixConversationRunOrigin,
 } from "../talk/matrix-conversation-run-origin.js";
+import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import { getAgentToolExecutionLocation } from "./agent-tool-metadata.js";
 import {
   applyCodeModeCatalog,
@@ -262,6 +263,7 @@ describe("materializeNodeTools", () => {
   it("explains unavailable paired-device actions without disclosing them to a revoked profile", async () => {
     const agentId = "example";
     const sessionKey = "agent:example:private";
+    const catalogPhone = { name: "Catalog Phone", kind: "phone" };
     let current = true;
     const profileId = "private-test-profile";
     const roomId = "!fixture:example.org";
@@ -287,6 +289,7 @@ describe("materializeNodeTools", () => {
       sessionKey,
       personalToolParticipants,
       operationalRunInstance: { runId: "device-inventory", instanceId: "instance" },
+      receiptAuthority: () => current,
       gatewayContextResolver,
     };
     const presentation = {};
@@ -320,6 +323,12 @@ describe("materializeNodeTools", () => {
         config: {
           listPersonalNodeBindings: () => [
             { nodeId: "fixture-device-0", accountId: "fixture", senderId: "fixture" },
+            {
+              nodeId: "fixture-device-1",
+              accountId: "default",
+              senderId: "fixture",
+              inventory: catalogPhone,
+            },
           ],
         },
       } as ReturnType<typeof channelIndex.listChannelPlugins>[number],
@@ -345,7 +354,7 @@ describe("materializeNodeTools", () => {
         catalogPublished: device.catalogPublished,
         waitingActions: device.waitingActions,
         nodeId: `fixture-device-${index}`,
-        inventory: index === 0 ? { name: "Example Phone", kind: "phone" } : undefined,
+        inventory: [{ name: "Example Phone", kind: "phone" }, catalogPhone][index],
         model: undefined,
         matrixCarrier: !device.connected
           ? undefined
@@ -428,6 +437,63 @@ describe("materializeNodeTools", () => {
       expect(
         prepared.createTool({ ...options, existingNames: new Set(["device_inventory"]) }),
       ).toBeUndefined();
+      const clock = { command: "clock.timer.set", name: "clock_timer_set" };
+      const nodeId = "fixture-device-1";
+      const node = makeNodeSession(nodeId, {
+        displayName: "Fixture transport",
+        commands: [clock.command],
+        declaredNodePluginTools: [
+          { ...clock, pluginId: "android-toolbox", description: "Submit local timer" },
+        ],
+      });
+      node.client.matrixNodeCarrier = {
+        agentId,
+        accountId: "default",
+        roomId,
+        expectedNodeId: nodeId,
+        assertInvokeSession: () => {},
+        isCurrent: () => current,
+      };
+      publishNodeSessionPluginTools(node, undefined, undefined);
+      const tools = finalizeAgentToolAvailability(
+        materializeNodeTools({ agentSessionKey: sessionKey }),
+      );
+      const tool = expectDefined(
+        tools.find(({ name }) => name === clock.name),
+        clock.name,
+      );
+      const liveInventory = expectDefined(
+        tools.find(({ name }) => name === fallback.name),
+        fallback.name,
+      );
+      const sourceDevice = expectDefined(
+        view.devices.find((device) => device.sourceDevice),
+        "paired source device",
+      );
+      expect((await liveInventory.execute("find-clock", {})).details).toMatchObject({
+        devices: [
+          {
+            id: sourceDevice.id,
+            name: catalogPhone.name,
+            sourceDevice: true,
+            actionAvailability: "available",
+            actions: [{ command: clock.command, tool: clock.name }],
+          },
+          {},
+          {},
+        ],
+      });
+      expect(tool.description).toContain(catalogPhone.name);
+      expect(tool.description).toContain(sourceDevice.id);
+      expect(tool.description).not.toContain("Fixture transport");
+      const restrictedTools = materializeNodeTools({
+        agentSessionKey: sessionKey,
+        toolAllowlist: [clock.name],
+        toolDenylist: ["device_inventory", "connected_device_inventory"],
+      });
+      expect(restrictedTools).toHaveLength(1);
+      expect(restrictedTools[0]?.description).toBe(tool.description);
+      removeConnectedNodePluginTools(nodeId);
       personalToolParticipants.accept({
         privateAudience: {
           ...privateAudience,

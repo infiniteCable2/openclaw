@@ -18,7 +18,8 @@ import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js"
 
 const CONNECTED_DEVICE_INVENTORY = "connected_device_inventory";
 const PAIRED_DEVICE_GUIDANCE =
-  "Use the explicitly requested device, or the verified sourceDevice for an untargeted local action. " +
+  "Use the explicitly requested device, or the verified sourceDevice for a local alarm or timer without a target. " +
+  "If neither identifies the target for a local alarm or timer, ask the user which device to use. " +
   "If that device cannot perform the action, report its availability without switching devices. " +
   "waitingActions are paired features awaiting a connection or catalog. Callable tools are listed in actions.";
 const log = createSubsystemLogger("agent/device-inventory");
@@ -43,6 +44,10 @@ type PairedDeviceActions = DeviceActions & {
   sourceDevice?: true;
 };
 
+function pairedDeviceInventoryId(nodeId: string): string {
+  return "paired-" + createHash("sha256").update(nodeId).digest("hex").slice(0, 24);
+}
+
 /** Assemble discovery from the same approved tools and native conversation as dispatch. */
 export function prepareConnectedDeviceInventory(
   sessionKey: string | undefined,
@@ -56,6 +61,7 @@ export function prepareConnectedDeviceInventory(
       : undefined;
   const deviceScopes = new Map<string, (() => boolean) | undefined>();
   const actions: { entry: PublishedTool; command: string; tool: string }[] = [];
+  let configuredNames: Map<string, string | undefined> | undefined;
 
   const isCallerCurrent = () => {
     const active = getGatewayToolCallerIdentity();
@@ -179,7 +185,7 @@ export function prepareConnectedDeviceInventory(
       paired.set(node.nodeId, device);
     }
     return [...paired].flatMap(([nodeId, info]) => {
-      const id = "paired-" + createHash("sha256").update(nodeId).digest("hex").slice(0, 24);
+      const id = pairedDeviceInventoryId(nodeId);
       return requested === undefined || requested === id
         ? [{ id, ...info, kind: info.kind ?? "paired_device" }]
         : [];
@@ -217,6 +223,35 @@ export function prepareConnectedDeviceInventory(
       if (entry.matrixCarrier) {
         actions.push({ entry, command, tool });
       }
+    },
+    describeTarget(entry: PublishedTool): string {
+      const reportedName = entry.displayName?.trim();
+      const binding = entry.matrixCarrier;
+      if (!binding) {
+        return `node: ${reportedName || entry.nodeId}`;
+      }
+      if (!configuredNames) {
+        configuredNames = new Map();
+        const scope = readPersonalInventoryScope();
+        const matrix = listChannelPlugins().find(({ id }) => id === "matrix");
+        const assignments = scope
+          ? matrix?.config.listPersonalNodeBindings?.(
+              scope.gateway.getRuntimeConfig(),
+              scope.agentId,
+            )
+          : undefined;
+        for (const assignment of assignments ?? []) {
+          const key = `${assignment.accountId}\0${assignment.nodeId}`;
+          // The same ID must not choose a label arbitrarily across admissions.
+          configuredNames.set(
+            key,
+            configuredNames.has(key) ? undefined : assignment.inventory?.name,
+          );
+        }
+      }
+      const name = configuredNames.get(`${binding.accountId}\0${entry.nodeId}`) || reportedName;
+      const reference = `paired device: ${pairedDeviceInventoryId(entry.nodeId)}`;
+      return name ? `${name}; ${reference}` : reference;
     },
     extendManagedTool(tool: AnyAgentTool): AnyAgentTool {
       if (

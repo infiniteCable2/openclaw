@@ -638,7 +638,7 @@ function* resolveOpenClawPluginToolSteps(
     const tool: AnyAgentTool = {
       name: toolName,
       label: toolName,
-      description: `${descriptor.description} (node: ${entry.displayName?.trim() || entry.nodeId})`,
+      description: `${descriptor.description} (${connectedDevices.describeTarget(entry)})`,
       // SAFETY: normalized paired-node JSON schemas need no TypeBox-only metadata when forwarded.
       parameters: descriptor.parameters as never,
       ...(mcpTool
