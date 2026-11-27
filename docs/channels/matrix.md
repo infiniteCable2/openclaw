@@ -143,10 +143,16 @@ Room allowlist keys (`groups`, legacy `rooms`) should be room IDs or aliases. Pl
 - `rtc`: optional fail-closed MatrixRTC audio-call configuration. It requires a pinned `authServiceUrl`, an absolute `mediaBridgeCommand`, a registered `transcriptionProvider`, provider settings, and exact `{ roomId, userId, agentId }` admissions. Default: disabled.
   An admission can opt a verified Matrix device into native Node pairing with
   `nodeDevices: [{ deviceId: "MATRIXDEVICE" }]`. After pairing, add the public
-  OpenClaw `nodeId` to that same entry to allow Maps requests during that
-  device's active Assistant Voice session. The exact Matrix device, native Node,
-  agent and active session must match. When the call ends, the Gateway closes
-  its Node connection. The next call reconnects using the existing pairing.
+  OpenClaw `nodeId` to that same entry to allow device commands during the
+  device's active Assistant Voice session. Commands that require a call use
+  the exact Matrix device, native Node, agent and active session. Enable
+  `allowCrossChannelAccess` for an explicitly shared Node to keep a separate
+  encrypted link open outside calls. Private cross-channel turns can read device
+  status and assigned go-e charger data over that link. All other commands
+  require the current call from that device and their existing command grants.
+  The optional `inventory: { name: "Example Phone", kind: "phone" }` on a pinned
+  entry sets the physical device label and category in private device inventory.
+  The paired device ID and transport name remain independent of that label.
   This requires a client that supports the encrypted Matrix Node carrier.
 
 ### Access and policy

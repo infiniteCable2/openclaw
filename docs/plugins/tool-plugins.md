@@ -350,6 +350,12 @@ act as the current caller, such as `api.runtime.gateway.request`.
 Metadata-only catalog construction does not grant invocation authority. A retained
 versioned tool without an admitted invocation fails when its guard is called.
 
+Device tools may also receive `isPrivateSourceDevice`. It matches a candidate node
+against the current, verified input device of a private turn. Use it to select an
+untargeted local action after honoring any explicit device. A missing or ambiguous
+source calls for an explicit device. Check the device's own grants separately and
+keep the chosen target bound through the effect guard.
+
 Client-input tools may also receive `assertInputCommitAllowed`. Carry this
 host-bound, synchronous policy callback to the storage owner's final admission
 guard when persisting client-supplied bytes. Calling it checks the current upload
