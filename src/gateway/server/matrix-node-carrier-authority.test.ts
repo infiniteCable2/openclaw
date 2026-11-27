@@ -122,7 +122,7 @@ describe("Matrix Node access outside an Assistant Voice call", () => {
       identity,
       validate: () => true,
       nodeId: "node",
-      command: "maps.search",
+      command: "device.status",
       isPrivateRequesterProfile: (requested: string) => requested === profileId,
       isRequestCurrent: () => requestCurrent,
     };
@@ -131,6 +131,9 @@ describe("Matrix Node access outside an Assistant Voice call", () => {
 
     expect(capture({ binding: { ...binding, privateRequester: undefined } })).toBeUndefined();
     expect(capture({ binding: { ...binding, allowCrossChannelAccess: false } })).toBeUndefined();
+    for (const command of ["location.get", "clock.timer.set", "network.device.stop.v1"]) {
+      expect(capture({ command })).toBeUndefined();
+    }
     expect(capture({ isPrivateRequesterProfile: () => false })).toBeUndefined();
     expect(capture({ identity: { ...identity, agentId: "another-agent" } })).toBeUndefined();
     expect(capture({ nodeId: "another-node" })).toBeUndefined();
@@ -206,6 +209,13 @@ describe("Matrix Node access outside an Assistant Voice call", () => {
       ).toBeUndefined();
       const explicitTarget = capture({ binding: otherDevice });
       expect(explicitTarget?.()).toBe(true);
+      expect(capture({ binding: otherDevice, command: "clock.alarm.set" })).toBeUndefined();
+      expect(
+        capture({
+          binding: { ...binding, assertInvokeSession() {} },
+          command: "clock.alarm.set",
+        })?.(),
+      ).toBe(true);
       profileId = "foreign";
       expect(explicitTarget?.()).toBe(false);
       profileId = "owner";

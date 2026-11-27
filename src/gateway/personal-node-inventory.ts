@@ -18,6 +18,7 @@ export async function readPersonalNodeInventory(params: {
   const assignments = listChannelPlugins().flatMap((plugin) =>
     (plugin.config.listPersonalNodeBindings?.(config, agentId) ?? []).map((binding) => ({
       nodeId: binding.nodeId,
+      inventory: binding.inventory,
       plugin,
       identity: { channelId: plugin.id, accountId: binding.accountId, senderId: binding.senderId },
     })),
@@ -37,46 +38,56 @@ export async function readPersonalNodeInventory(params: {
   const [catalog, verified] = await Promise.all([
     readKnownNodeCatalog(gateway.nodeRegistry),
     Promise.all(
-      matches.map(async ({ nodeId, identity, plugin }) => {
+      matches.map(async ({ nodeId, identity, inventory, plugin }) => {
         const key = userChannelIdentitySubject(identity);
         let pending = preparation.get(key);
         if (!pending) {
           pending = prepareUserChannelIdentityAuthority(identity);
           preparation.set(key, pending);
         }
-        return { nodeId, plugin, authority: await pending };
+        return { nodeId, plugin, inventory, authority: await pending };
       }),
     ),
   ]);
   if (gateway.getRuntimeConfig() !== config) {
     return [];
   }
-  const ownersByNode = new Map<string, (() => boolean)[]>();
-  for (const { nodeId, authority, plugin } of verified) {
+  type CurrentAssignment = {
+    inventory?: Readonly<{ name: string; kind: string }>;
+    isCurrent: () => boolean;
+  };
+  const ownersByNode = new Map<string, CurrentAssignment[]>();
+  for (const { nodeId, authority, inventory, plugin } of verified) {
     if (authority?.linked.profileId === profileId) {
       const checks = ownersByNode.get(nodeId) ?? [];
-      checks.push(() => getLoadedChannelPlugin(plugin.id) === plugin && authority.isCurrent());
+      checks.push({
+        inventory,
+        isCurrent: () => getLoadedChannelPlugin(plugin.id) === plugin && authority.isCurrent(),
+      });
       ownersByNode.set(nodeId, checks);
     }
   }
   const connectedById = new Map(catalog.connectedNodes.map((node) => [node.nodeId, node]));
   return catalog.nodes.flatMap((node) => {
-    const isCurrent = () =>
-      gateway.getRuntimeConfig() === config &&
-      ownersByNode.get(node.nodeId)?.some((check) => check()) === true;
+    if (!node.paired) {
+      return [];
+    }
+    const owner = ownersByNode.get(node.nodeId)?.find((assignment) => assignment.isCurrent());
+    if (!owner) {
+      return [];
+    }
     const connected = connectedById.get(node.nodeId);
-    return node.paired && isCurrent()
-      ? [
-          {
-            nodeId: node.nodeId,
-            name: node.displayName,
-            model: node.modelIdentifier,
-            connected: node.connected === true,
-            catalogPublished: connected?.nodePluginToolsPublished === true,
-            matrixCarrier: connected?.client.matrixNodeCarrier,
-            isCurrent,
-          },
-        ]
-      : [];
+    return [
+      {
+        nodeId: node.nodeId,
+        name: node.displayName,
+        inventory: owner.inventory,
+        model: node.modelIdentifier,
+        connected: node.connected === true,
+        catalogPublished: connected?.nodePluginToolsPublished === true,
+        matrixCarrier: connected?.client.matrixNodeCarrier,
+        isCurrent: () => gateway.getRuntimeConfig() === config && owner.isCurrent(),
+      },
+    ];
   });
 }

@@ -326,6 +326,7 @@ describe("materializeNodeTools", () => {
         connected: device.connected,
         catalogPublished: device.catalogPublished,
         nodeId: `fixture-device-${index}`,
+        inventory: index === 0 ? { name: "Example Phone", kind: "phone" } : undefined,
         model: undefined,
         matrixCarrier: !device.connected
           ? undefined
@@ -370,7 +371,13 @@ describe("materializeNodeTools", () => {
       const fallback = expectDefined(prepared.createTool(options), "paired-device tool");
       expect((await inventory.execute("inventory", {})).details).toMatchObject({
         devices: [
-          { actionAvailability: "offline", connected: false, actions: [] },
+          {
+            name: "Example Phone",
+            kind: "phone",
+            actionAvailability: "offline",
+            connected: false,
+            actions: [],
+          },
           { actionAvailability: "catalog_pending", connected: true, actions: [] },
           { actionAvailability: "no_actions_available", connected: true, actions: [] },
         ],

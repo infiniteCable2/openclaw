@@ -35,8 +35,10 @@ export function listMatrixPersonalNodeBindings(
       }
       rooms.add(row.roomId);
       return row.agentId === agentId
-        ? (row.nodeDevices ?? []).flatMap(({ nodeId }) =>
-            nodeId ? [{ accountId, senderId: row.userId, nodeId }] : [],
+        ? (row.nodeDevices ?? []).flatMap(({ nodeId, inventory }) =>
+            nodeId
+              ? [{ accountId, senderId: row.userId, nodeId, ...(inventory && { inventory }) }]
+              : [],
           )
         : [];
     });

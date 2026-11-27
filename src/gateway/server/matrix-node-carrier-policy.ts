@@ -12,7 +12,14 @@ export const MATRIX_NODE_CARRIER_METHODS = [
   "node.invoke.result",
   "node.pluginTools.update",
 ] as const;
+const SHARED_READ_COMMANDS: ReadonlySet<unknown> = new Set([
+  "device.status",
+  NODE_NETWORK_DEVICE_READ_COMMAND,
+  NODE_NETWORK_DEVICE_READ_V2_COMMAND,
+  NODE_NETWORK_DEVICE_HISTORY_COMMAND,
+]);
 const ANDROID_TOOLBOX_COMMANDS: ReadonlySet<unknown> = new Set([
+  ...SHARED_READ_COMMANDS,
   "android.notifications.read",
   "calendar.event.draft",
   "calendar.events.list",
@@ -24,7 +31,6 @@ const ANDROID_TOOLBOX_COMMANDS: ReadonlySet<unknown> = new Set([
   "clock.timer.set",
   "clock.timer.show",
   "device.sensors.read",
-  "device.status",
   "location.get",
   "maps.search",
   "maps.directions",
@@ -41,12 +47,13 @@ const ANDROID_TOOLBOX_COMMANDS: ReadonlySet<unknown> = new Set([
   "media.playback.status",
   "messages.email.draft",
   "messages.sms.draft",
-  NODE_NETWORK_DEVICE_READ_COMMAND,
-  NODE_NETWORK_DEVICE_READ_V2_COMMAND,
-  NODE_NETWORK_DEVICE_HISTORY_COMMAND,
   NODE_NETWORK_DEVICE_STOP_COMMAND,
   "phone.dial",
 ]);
+
+export function isMatrixNodeCarrierSharedReadCommand(value: unknown): boolean {
+  return SHARED_READ_COMMANDS.has(value);
+}
 
 export function isMatrixNodeCarrierCommand(value: unknown): boolean {
   return ANDROID_TOOLBOX_COMMANDS.has(value);

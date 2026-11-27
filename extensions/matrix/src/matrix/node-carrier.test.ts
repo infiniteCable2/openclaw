@@ -1,6 +1,7 @@
 import { setImmediate as nextTask } from "node:timers/promises";
 import type { MatrixClient } from "matrix-js-sdk/lib/client.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MatrixConfigSchema } from "../config-schema.js";
 import type { CoreConfig } from "../types.js";
 import {
   createMatrixNodeCarrierAdmission,
@@ -121,7 +122,12 @@ describe("Matrix Node carrier", () => {
   });
 
   it("binds the private Matrix device to its current Agent and native Node", async () => {
-    const device: { deviceId: string; nodeId?: string; allowCrossChannelAccess?: boolean } = {
+    const device: {
+      deviceId: string;
+      nodeId?: string;
+      allowCrossChannelAccess?: boolean;
+      inventory?: { name: string; kind: string };
+    } = {
       deviceId: peer.deviceId,
     };
     const cfg: CoreConfig = {
@@ -173,6 +179,12 @@ describe("Matrix Node carrier", () => {
     expect(callBound?.expectedNodeId).toBe(device.nodeId);
     expect(callBound?.privateRequesterSenderId).toBe(peer.userId);
     expect(callBound?.allowCrossChannelAccess).toBe(false);
+    device.inventory = { name: "Example Phone", kind: "phone" };
+    expect(MatrixConfigSchema.safeParse(cfg.channels?.matrix).success).toBe(true);
+    expect(listMatrixPersonalNodeBindings(cfg, "example", ["default"])).toMatchObject([
+      { nodeId: device.nodeId, inventory: device.inventory },
+    ]);
+    expect(() => callBound?.assertCurrent()).not.toThrow();
 
     bindNodeConnection.mockReturnValue(undefined);
     expect(await admission(peer, address.room_id)).toBeUndefined();

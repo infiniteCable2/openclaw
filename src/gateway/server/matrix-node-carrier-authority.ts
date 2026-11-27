@@ -1,6 +1,7 @@
 import { readMatrixConversationRunOrigin } from "../../talk/matrix-conversation-run-origin.js";
 import type { AgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
+import { isMatrixNodeCarrierSharedReadCommand } from "./matrix-node-carrier-policy.js";
 
 export type MatrixNodeCarrierBinding = Readonly<{
   agentId: string;
@@ -23,6 +24,7 @@ export function captureMatrixNodeCarrierRunScope(params: {
   binding: MatrixNodeCarrierBinding;
   identity?: Pick<AgentRuntimeIdentity, "agentId" | "sessionKey" | "operationalRunInstance">;
   nodeId: string;
+  command?: string;
   sessionKey?: string;
   isPrivateRequesterProfile?: (profileId: string) => boolean;
 }): (() => boolean) | undefined {
@@ -46,7 +48,11 @@ export function captureMatrixNodeCarrierRunScope(params: {
     origin.roomId === binding.roomId &&
     origin.sessionKey === sessionKey;
   const { isPrivateRequesterProfile } = params;
-  const mayUseSharedLink = allowCrossChannelAccess && privateRequester && isPrivateRequesterProfile;
+  const mayUseSharedLink =
+    allowCrossChannelAccess &&
+    privateRequester &&
+    isPrivateRequesterProfile &&
+    isMatrixNodeCarrierSharedReadCommand(params.command);
   if (!sharesCallRoute && !mayUseSharedLink) {
     return undefined;
   }

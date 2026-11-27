@@ -1,0 +1,2 @@
+# Verify the physical inventory label and the separate call-only command authority.
+30

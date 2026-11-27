@@ -186,6 +186,7 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
       if (!nonce) {
         throw new Error("native carrier challenge unavailable");
       }
+      expect(sent[0]?.payload).toMatchObject({ matrixForegroundCallsOnly: true });
       const signedAt = Date.now();
       const role = connectOverrides.role ?? "node";
       const scopes = connectOverrides.scopes ?? [];

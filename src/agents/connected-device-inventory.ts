@@ -22,6 +22,8 @@ const PAIRED_DEVICE_GUIDANCE =
   "If that device cannot perform the action, report its availability without switching devices.";
 const log = createSubsystemLogger("agent/device-inventory");
 type PublishedTool = ReturnType<typeof listConnectedNodePluginTools>[number];
+const deviceScopeKey = (entry: PublishedTool) =>
+  `${entry.nodeId}\0${entry.descriptor.command ?? ""}`;
 type DeviceActions = {
   name: string;
   model?: string;
@@ -33,6 +35,7 @@ type DeviceActionAvailability =
   | "catalog_pending"
   | "no_actions_available";
 type PairedDeviceActions = DeviceActions & {
+  kind?: string;
   connected: boolean;
   actionAvailability: DeviceActionAvailability;
   sourceDevice?: true;
@@ -69,7 +72,7 @@ export function prepareConnectedDeviceInventory(
   const collectActions = (isCallable: (name: string) => boolean) => {
     const devices = new Map<string, DeviceActions>();
     for (const { entry, command, tool } of actions) {
-      if (!isCallable(tool) || !deviceScopes.get(entry.nodeId)?.()) {
+      if (!isCallable(tool) || !deviceScopes.get(deviceScopeKey(entry))?.()) {
         continue;
       }
       const device: DeviceActions = devices.get(entry.nodeId) ?? {
@@ -151,6 +154,10 @@ export function prepareConnectedDeviceInventory(
             : "catalog_pending",
         actions: [],
       };
+      if (node.inventory) {
+        device.name = node.inventory.name;
+        device.kind = node.inventory.kind;
+      }
       // Cross-channel permission can authorize a target without making it the source.
       if (
         node.matrixCarrier &&
@@ -168,7 +175,7 @@ export function prepareConnectedDeviceInventory(
     return [...paired].flatMap(([nodeId, info]) => {
       const id = "paired-" + createHash("sha256").update(nodeId).digest("hex").slice(0, 24);
       return requested === undefined || requested === id
-        ? [{ id, kind: "paired_device", ...info }]
+        ? [{ id, ...info, kind: info.kind ?? "paired_device" }]
         : [];
     });
   };
@@ -182,12 +189,14 @@ export function prepareConnectedDeviceInventory(
       if (!assertCallerCurrent) {
         return false;
       }
-      if (!deviceScopes.has(entry.nodeId)) {
+      const key = deviceScopeKey(entry);
+      if (!deviceScopes.has(key)) {
         deviceScopes.set(
-          entry.nodeId,
+          key,
           captureMatrixNodeCarrierRunScope({
             binding,
             nodeId: entry.nodeId,
+            command: entry.descriptor.command,
             identity,
             sessionKey,
             isPrivateRequesterProfile: (profileId) =>
@@ -196,7 +205,7 @@ export function prepareConnectedDeviceInventory(
           }),
         );
       }
-      return deviceScopes.get(entry.nodeId)?.() === true;
+      return deviceScopes.get(key)?.() === true;
     },
     record(entry: PublishedTool, command: string, tool: string) {
       if (entry.matrixCarrier) {

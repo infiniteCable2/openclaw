@@ -254,11 +254,27 @@ const matrixRtcSchema = z
                       .regex(/^[0-9a-f]{64}$/u)
                       .optional(),
                     allowCrossChannelAccess: z.boolean().optional(),
+                    inventory: z
+                      .object({
+                        name: z
+                          .string()
+                          .trim()
+                          .min(1)
+                          .max(80)
+                          .regex(/^[^\p{Cc}]+$/u),
+                        kind: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/u),
+                      })
+                      .strict()
+                      .optional(),
                   })
                   .strict()
                   .refine((device) => !device.allowCrossChannelAccess || Boolean(device.nodeId), {
                     message: "Cross-channel access requires a pinned Matrix Node ID",
                     path: ["allowCrossChannelAccess"],
+                  })
+                  .refine((device) => !device.inventory || Boolean(device.nodeId), {
+                    message: "Inventory presentation requires a pinned Matrix Node ID",
+                    path: ["inventory"],
                   }),
               )
               .min(1)

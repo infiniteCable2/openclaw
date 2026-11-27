@@ -110,13 +110,23 @@ export function attachMatrixNodeCarrier(
       settled?: (error?: Error) => void,
       invoke?: { deadlineAtMs: number; isDispatchAuthorized?: () => boolean },
     ): number | undefined {
-      const json = frame.toString();
-      const bytes = Buffer.byteLength(json);
+      let json = frame.toString();
       current();
       if (this.readyState !== 1) {
         throw new Error("Matrix node carrier closed");
       }
       const message = asOptionalObjectRecord(JSON.parse(json));
+      if (message?.type === "event" && message.event === "connect.challenge") {
+        const payload = asOptionalObjectRecord(message.payload);
+        if (!payload) {
+          throw new Error("Matrix node challenge has no payload");
+        }
+        json = JSON.stringify({
+          ...message,
+          payload: { ...payload, matrixForegroundCallsOnly: true },
+        });
+      }
+      const bytes = Buffer.byteLength(json);
       const isInvoke = message?.type === "event" && message.event === "node.invoke.request";
       if (isInvoke !== Boolean(invoke)) {
         throw new Error("Matrix node invoke requires dispatch deadline");

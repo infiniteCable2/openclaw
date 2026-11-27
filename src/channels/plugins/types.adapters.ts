@@ -84,7 +84,13 @@ export type ChannelConfigAdapter<ResolvedAccount> = {
   listPersonalNodeBindings?: (
     cfg: OpenClawConfig,
     agentId: string,
-  ) => readonly { accountId: string; senderId: string; nodeId: string }[];
+  ) => readonly {
+    accountId: string;
+    senderId: string;
+    nodeId: string;
+    /** Operator's physical device label. The transport's name stays independent. */
+    inventory?: Readonly<{ name: string; kind: string }>;
+  }[];
   /** Operational account preparation; preferred over the synchronous compatibility hook. */
   resolveAccountAsync?: (
     cfg: OpenClawConfig,
