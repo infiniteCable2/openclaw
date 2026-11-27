@@ -14,6 +14,7 @@ import {
   publicKeyRawBase64UrlFromPem,
   signDevicePayload,
 } from "../infra/device-identity.js";
+import { approveNodePairing, listNodePairing } from "../infra/device-pairing-node.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } from "../shared/device-bootstrap-profile.js";
@@ -827,6 +828,36 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
       await closed;
       expect(bad.sent.some((responseFrame) => responseFrame.id === "bad" && responseFrame.ok)).toBe(
         false,
+      );
+
+      checkpoint = "approve-full-toolbox";
+      const upgrade = open();
+      expect((await upgrade.connect({ deviceToken }, { commands: upgradedToolbox })).ok).toBe(true);
+      const proposal = (await listNodePairing()).pending.find(
+        (entry) => entry.nodeId === identity.deviceId,
+      );
+      if (!proposal) {
+        throw new Error("native toolbox approval request missing");
+      }
+      expect(proposal.commands?.toSorted()).toEqual([...upgradedToolbox].toSorted());
+      const approved = await approveNodePairing(proposal.requestId, {
+        callerScopes: ["operator.pairing", "operator.write"],
+      });
+      expect(approved).toMatchObject({ node: { nodeId: identity.deviceId } });
+      upgrade.link.close();
+      const approvedLink = open();
+      expect((await approvedLink.connect({ deviceToken }, { commands: upgradedToolbox })).ok).toBe(
+        true,
+      );
+      expect(registry.get(identity.deviceId)?.commands.toSorted()).toEqual(
+        [...upgradedToolbox].toSorted(),
+      );
+      const published = await approvedLink.request("node.pluginTools.update", { tools });
+      expect(published.ok).toBe(true);
+      expect(published.payload?.tools?.map(({ command }) => command).toSorted()).toEqual(
+        upgradedToolbox
+          .filter((command) => ![goLegacy, goV2, goHistory, goStop].includes(command))
+          .toSorted(),
       );
       checkpoint = "passed";
     });
