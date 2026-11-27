@@ -1,0 +1,2 @@
+# Exercise independent private-device grants in a room with another current call peer.
+50

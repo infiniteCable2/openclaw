@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { createChannelRuntimeContextRegistry } from "../../plugins/runtime/channel-runtime-contexts.js";
 import type { PluginRuntimeChannel } from "../../plugins/runtime/types-channel.js";
+import {
+  bindMatrixConversationInputOrigin,
+  retainMatrixConversationRunOrigin,
+} from "../../talk/matrix-conversation-run-origin.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import {
   assertMatrixNodeCarrierDispatch,
@@ -162,5 +166,53 @@ describe("Matrix Node access outside an Assistant Voice call", () => {
     live = false;
     expect(guard?.()).toBe(false);
     expect(capture()).toBeUndefined();
+
+    live = true;
+    const input = {};
+    bindMatrixConversationInputOrigin(input, {
+      scope: {
+        agentId: identity.agentId,
+        conversationId: "call",
+        inputId: "input",
+        purpose: "user",
+      },
+      source: {
+        channelId: "matrix",
+        accountId: binding.accountId,
+        nativeChannelId: binding.roomId,
+        sessionKey: identity.sessionKey,
+      },
+      assertCurrent() {},
+      assertInputCurrent() {},
+    });
+    const lifecycle = new AbortController();
+    const release = retainMatrixConversationRunOrigin(input, operationalRunInstance, {
+      runId: operationalRunInstance.runId,
+      abortSignal: lifecycle.signal,
+      assertCurrent() {},
+    });
+    try {
+      const otherDevice = {
+        ...binding,
+        assertInvokeSession() {
+          throw new Error("A different verified device owns this call");
+        },
+      };
+      expect(
+        capture({ binding: { ...otherDevice, allowCrossChannelAccess: false } }),
+      ).toBeUndefined();
+      expect(
+        capture({ binding: otherDevice, isPrivateRequesterProfile: undefined }),
+      ).toBeUndefined();
+      const explicitTarget = capture({ binding: otherDevice });
+      expect(explicitTarget?.()).toBe(true);
+      profileId = "foreign";
+      expect(explicitTarget?.()).toBe(false);
+      profileId = "owner";
+      lifecycle.abort();
+      expect(explicitTarget?.()).toBe(false);
+    } finally {
+      release?.();
+    }
   });
 });

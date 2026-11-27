@@ -39,40 +39,42 @@ export function captureMatrixNodeCarrierRunScope(params: {
   const { assertInvokeSession, privateRequester, allowCrossChannelAccess } = binding;
   const origin = readMatrixConversationRunOrigin(identity.operationalRunInstance);
   const sessionKey = identity.sessionKey;
-  if (
+  const sharesCallRoute =
     assertInvokeSession &&
     origin?.agentId === binding.agentId &&
     origin.accountId === binding.accountId &&
     origin.roomId === binding.roomId &&
-    origin.sessionKey === sessionKey
-  ) {
-    return () => {
-      try {
-        if (!binding.isCurrent()) {
-          return false;
-        }
-        origin.assertCurrent();
-        const outcome: unknown = assertInvokeSession(sessionKey);
-        if (outcome instanceof Promise) {
-          void outcome.catch(() => {});
-        }
-        return outcome === undefined;
-      } catch {
-        return false;
-      }
-    };
-  }
+    origin.sessionKey === sessionKey;
   const { isPrivateRequesterProfile } = params;
-  if (allowCrossChannelAccess && privateRequester && isPrivateRequesterProfile) {
-    return () => {
-      try {
-        return binding.isCurrent() && isPrivateRequesterProfile(privateRequester.profileId);
-      } catch {
+  const mayUseSharedLink = allowCrossChannelAccess && privateRequester && isPrivateRequesterProfile;
+  if (!sharesCallRoute && !mayUseSharedLink) {
+    return undefined;
+  }
+  return () => {
+    try {
+      if (!binding.isCurrent()) {
         return false;
       }
-    };
-  }
-  return undefined;
+      origin?.assertCurrent();
+      if (sharesCallRoute) {
+        try {
+          const outcome: unknown = assertInvokeSession(sessionKey);
+          if (outcome === undefined) {
+            return true;
+          }
+          if (outcome instanceof Promise) {
+            void outcome.catch(() => {});
+          }
+        } catch {
+          // Another verified device can own the same room's call. Only the
+          // separate private-profile grant can authorize this target then.
+        }
+      }
+      return Boolean(mayUseSharedLink && isPrivateRequesterProfile(privateRequester.profileId));
+    } catch {
+      return false;
+    }
+  };
 }
 
 export function captureMatrixNodeCarrierDispatch(params: {
