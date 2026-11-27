@@ -3,6 +3,7 @@ import { expect, test, vi } from "vitest";
 import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.js";
 import { PROTOCOL_VERSION, type ConnectParams } from "../../packages/gateway-protocol/src/index.js";
 import * as runState from "../agents/embedded-agent-runner/run-state.js";
+import { buildToolLifecycleErrorResult } from "../agents/embedded-agent-tool-results.js";
 import { writeConfigFile } from "../config/io.js";
 import {
   claimAgentRunDelegatedAuthority,
@@ -29,6 +30,7 @@ import {
 } from "../talk/matrix-conversation-run-origin.js";
 import type { AgentRuntimeIdentity } from "./agent-runtime-identity-token.js";
 import { readKnownNodeCatalog } from "./node-catalog-read.js";
+import { unwrapGatewayMethodDispatchResponse } from "./server-in-process-dispatch.js";
 import { nodeInvokeHandlers } from "./server-methods/nodes.invoke.js";
 import { useAuthIdentityFixture } from "./server.auth.identity-fixture.test-support.js";
 import {
@@ -443,7 +445,25 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
       };
       const framesBeforeRejectedInvocations = current.sent.length;
       // A live run with the same persisted Matrix chat routing still has no native audio ingress.
-      expect((await invoke())?.[0]).toBe(false);
+      const [deniedOk, deniedPayload, deniedError] = (await invoke()) ?? [];
+      expect(deniedOk).toBe(false);
+      expect(deniedError).toMatchObject({ code: "FORBIDDEN" });
+      expect(() => {
+        try {
+          unwrapGatewayMethodDispatchResponse("node.invoke", {
+            ok: false,
+            payload: deniedPayload,
+            error: deniedError,
+          });
+        } catch (error) {
+          expect(buildToolLifecycleErrorResult(error).details).toMatchObject({
+            gatewayCode: "FORBIDDEN",
+            code: "NOT_AUTHORIZED",
+            nodeCommandDispatched: false,
+          });
+          throw error;
+        }
+      }).toThrow("requires a current admitted agent run");
       const sourceAudio = new AbortController();
       const retainOrigin = (instance: AgentRuntimeIdentity["operationalRunInstance"]) => {
         const scope = {
@@ -742,6 +762,36 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
         captureParticipants.mockRestore();
         await owner.dispose();
         await other.dispose();
+      }
+
+      checkpoint = "android-action-errors";
+      for (const error of [
+        {
+          code: "DEVICE_INACTIVE",
+          message: "The assistant must be visible and the phone available.",
+        },
+        { code: "NOT_AUTHORIZED", message: "Enable this Android action in Element first." },
+        { code: "PERMISSION_REQUIRED", message: "Allow Element's location access in Android." },
+      ]) {
+        const dispatched = current.next((frame) => frame.event === "node.invoke.request");
+        const answer = invoke(runtimeIdentity, { command: "location.get", params: {} });
+        const frame = await Promise.race([dispatched, answer.then(() => undefined)]);
+        expect(frame?.payload?.command).toBe("location.get");
+        expect(
+          (
+            await current.request("node.invoke.result", {
+              id: frame?.payload?.id,
+              nodeId: identity.deviceId,
+              ok: false,
+              error,
+            })
+          ).ok,
+        ).toBe(true);
+        expect((await answer)?.[2]).toMatchObject({
+          code: "UNAVAILABLE",
+          message: `${error.code}: ${error.message}`,
+          details: { nodeError: error, nodeCommandDispatched: true },
+        });
       }
 
       checkpoint = "revoke-session";

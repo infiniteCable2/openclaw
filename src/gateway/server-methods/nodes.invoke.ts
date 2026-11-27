@@ -383,6 +383,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
               respond,
               ErrorCodes.FORBIDDEN,
               "Matrix node invoke requires a current admitted agent run for this room and node",
+              { details: { code: "NOT_AUTHORIZED", nodeCommandDispatched: false } },
             );
             return;
           }
@@ -559,7 +560,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         if (!dispatchSession || dispatchSession.connId !== nodeSession.connId) {
           respondError(respond, ErrorCodes.UNAVAILABLE, "node connection changed before dispatch", {
             retryable: true,
-            details: { code: "ROUTE_CHANGED" },
+            details: { code: "ROUTE_CHANGED", nodeCommandDispatched: false },
           });
           return;
         }

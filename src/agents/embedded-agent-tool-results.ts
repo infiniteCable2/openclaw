@@ -159,8 +159,10 @@ export function buildToolLifecycleErrorResult(error: unknown): {
   const rawDetails = readRecord(errorRecord?.details);
   const nodeError = readRecord(rawDetails?.nodeError);
   const permissionMissing = readNodePermissionError(error);
-  const gatewayCode =
-    normalizeOptionalString(errorRecord?.gatewayCode) ?? normalizeOptionalString(errorRecord?.code);
+  const rpcCode = normalizeOptionalString(errorRecord?.gatewayCode);
+  const gatewayCode = rpcCode ?? normalizeOptionalString(errorRecord?.code);
+  const gatewayDetailCode = rpcCode ? normalizeOptionalString(rawDetails?.code) : undefined;
+  const nodeCommandDispatched = rawDetails?.nodeCommandDispatched;
   const message = error instanceof Error ? error.message : String(error);
   return {
     content: [{ type: "text", text: message }],
@@ -168,6 +170,8 @@ export function buildToolLifecycleErrorResult(error: unknown): {
       status: "error",
       error: message,
       ...(gatewayCode ? { gatewayCode } : {}),
+      ...(gatewayDetailCode ? { code: gatewayDetailCode } : {}),
+      ...(rpcCode && typeof nodeCommandDispatched === "boolean" ? { nodeCommandDispatched } : {}),
       ...(nodeError ? { nodeError } : {}),
       ...(permissionMissing ? { permissionMissing } : {}),
     },
