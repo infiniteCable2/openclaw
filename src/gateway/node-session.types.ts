@@ -38,6 +38,8 @@ export type NodeSession = {
   computerUse?: ComputerUseCapabilityDescriptor;
   declaredNodePluginTools: NodePluginToolDescriptor[];
   nodePluginTools: NodePluginToolDescriptor[];
+  /** The current connection submitted its catalog, which may intentionally be empty. */
+  nodePluginToolsPublished?: true;
   nodeSkills: NodeSkillDescriptor[];
   declaredPermissions?: Record<string, boolean>;
   permissions?: Record<string, boolean>;

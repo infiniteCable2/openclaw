@@ -59,10 +59,12 @@ export async function readPersonalNodeInventory(params: {
       ownersByNode.set(nodeId, checks);
     }
   }
+  const connectedById = new Map(catalog.connectedNodes.map((node) => [node.nodeId, node]));
   return catalog.nodes.flatMap((node) => {
     const isCurrent = () =>
       gateway.getRuntimeConfig() === config &&
       ownersByNode.get(node.nodeId)?.some((check) => check()) === true;
+    const connected = connectedById.get(node.nodeId);
     return node.paired && isCurrent()
       ? [
           {
@@ -70,6 +72,8 @@ export async function readPersonalNodeInventory(params: {
             name: node.displayName,
             model: node.modelIdentifier,
             connected: node.connected === true,
+            catalogPublished: connected?.nodePluginToolsPublished === true,
+            matrixCarrier: connected?.client.matrixNodeCarrier,
             isCurrent,
           },
         ]

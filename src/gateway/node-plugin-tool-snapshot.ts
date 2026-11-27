@@ -5,6 +5,7 @@ import type { NodePluginToolDescriptor } from "../../packages/gateway-protocol/s
 import {
   isPrivateGoENodeCommand,
   NODE_MCP_TOOLS_CALL_COMMAND,
+  NODE_NETWORK_DEVICE_READ_COMMAND,
   NODE_NETWORK_DEVICE_READ_V2_COMMAND,
 } from "../infra/node-commands.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -112,7 +113,8 @@ function normalizeNodePluginToolDescriptors(params: {
       !NODE_PLUGIN_TOOL_NAME_RE.test(name) ||
       !description ||
       !command ||
-      // The go-e tool selects the configured device outside the model-facing schema.
+      // go-e selects the configured device outside the model-facing schema, including legacy reads.
+      command === NODE_NETWORK_DEVICE_READ_COMMAND ||
       command === NODE_NETWORK_DEVICE_READ_V2_COMMAND ||
       isPrivateGoENodeCommand(command) ||
       !allowedCommands.has(command)

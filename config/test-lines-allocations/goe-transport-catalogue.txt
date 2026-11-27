@@ -1,0 +1,2 @@
+# Prove that raw go-e transport commands remain internal after node registration.
+20

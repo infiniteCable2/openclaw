@@ -14,7 +14,11 @@ import { TALK_PTT_COMMANDS } from "./node-command-policy.js";
 import { listConnectedNodePluginTools } from "./node-plugin-tool-snapshot.js";
 import { updateNodeRunnerInventory } from "./node-registry-private.js";
 import { NodeRegistry, readNodeSessionWithheldCommands } from "./node-registry.js";
-import { createTestNodeSocket, makeClient } from "./node-registry.test-helpers.js";
+import {
+  createTestNodeSocket,
+  makeClient,
+  registerNodeSession,
+} from "./node-registry.test-helpers.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 
 const registries: NodeRegistry[] = [];
@@ -56,6 +60,21 @@ afterEach(() => {
       removeRemoteNodeSkills(session.nodeId);
     }
   }
+});
+
+it("distinguishes an explicitly empty catalog from a replacement connection's pending catalog", () => {
+  const registry = new NodeRegistry();
+  registries.push(registry);
+  const nodeId = "catalog-node";
+  const session = registerNodeSession(registry, makeClient("initial", nodeId));
+  expect(session.nodePluginToolsPublished).toBeUndefined();
+  expect(registry.updateNodePluginTools(nodeId, "initial", [])).toMatchObject({
+    nodePluginToolsPublished: true,
+    nodePluginTools: [],
+  });
+  const replacement = registerNodeSession(registry, makeClient("replacement", nodeId));
+  expect(registry.updateNodePluginTools(nodeId, "initial", [])).toBeNull();
+  expect(replacement.nodePluginToolsPublished).toBeUndefined();
 });
 
 function createFixture(

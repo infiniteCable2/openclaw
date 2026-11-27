@@ -358,7 +358,9 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
       const updated = await current.request("node.pluginTools.update", { tools });
       expect(updated.ok).toBe(true);
       expect(updated.payload?.tools?.map((tool) => tool.command).toSorted()).toEqual(
-        initialToolbox.filter((command) => ![goV2, goHistory, goStop].includes(command)).toSorted(),
+        initialToolbox
+          .filter((command) => ![goLegacy, goV2, goHistory, goStop].includes(command))
+          .toSorted(),
       );
       expect(registry.get(identity.deviceId)?.commands.toSorted()).toEqual(
         [...initialToolbox].toSorted(),

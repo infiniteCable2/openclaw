@@ -55,6 +55,24 @@ describe("publishNodeSessionPluginTools", () => {
     expect(tools.map((tool) => tool.name)).toEqual(["demo_echo"]);
   });
 
+  it("keeps all go-e transport commands out of the model catalogue", () => {
+    const commands = [
+      "network.device.read",
+      "network.device.read.v2",
+      "network.device.history.v1",
+      "network.device.stop.v1",
+      "location.get",
+    ];
+    const published = publish(
+      commands.map((command) => descriptor(command.replaceAll(".", "_"), command)),
+      { allowedCommands: commands },
+    );
+    expect(published.map((tool) => tool.command)).toEqual(["location.get"]);
+    expect(listConnectedNodePluginTools().map((tool) => tool.descriptor.command)).toEqual([
+      "location.get",
+    ]);
+  });
+
   it("drops descriptors that claim the reserved node-mcp id without the MCP shape", () => {
     const tools = publish(
       [

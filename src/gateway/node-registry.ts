@@ -919,7 +919,7 @@ export class NodeRegistry {
     }
     node.declaredNodePluginTools = [...tools];
     this.refreshSessionPolicy(node);
-    return node;
+    return Object.assign(node, { nodePluginToolsPublished: true as const });
   }
 
   updateNodeSkills(

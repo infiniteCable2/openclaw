@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { listChannelPlugins } from "../channels/plugins/index.js";
 import type { listConnectedNodePluginTools } from "../gateway/node-plugin-tool-snapshot.js";
 import { captureMatrixNodeCarrierRunScope } from "../gateway/server/matrix-node-carrier-authority.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -16,12 +17,25 @@ import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 const CONNECTED_DEVICE_INVENTORY = "connected_device_inventory";
+const PAIRED_DEVICE_GUIDANCE =
+  "Use the explicitly requested device, or the verified sourceDevice for an untargeted local action. " +
+  "If that device cannot perform the action, report its availability without switching devices.";
 const log = createSubsystemLogger("agent/device-inventory");
 type PublishedTool = ReturnType<typeof listConnectedNodePluginTools>[number];
 type DeviceActions = {
   name: string;
   model?: string;
   actions: { command: string; tool: string }[];
+};
+type DeviceActionAvailability =
+  | "available"
+  | "offline"
+  | "catalog_pending"
+  | "no_actions_available";
+type PairedDeviceActions = DeviceActions & {
+  connected: boolean;
+  actionAvailability: DeviceActionAvailability;
+  sourceDevice?: true;
 };
 
 /** Assemble discovery from the same approved tools and native conversation as dispatch. */
@@ -69,6 +83,96 @@ export function prepareConnectedDeviceInventory(
     return devices;
   };
 
+  const readPersonalInventoryScope = () => {
+    const profileId = isCallerCurrent()
+      ? caller?.personalToolParticipants?.readPrivateRequesterProfile()
+      : undefined;
+    const gateway = profileId && getInProcessGatewayRequestContext(caller?.gatewayContextResolver);
+    return caller && profileId && gateway
+      ? { agentId: caller.agentId, profileId, gateway }
+      : undefined;
+  };
+
+  const hasAssignedDevices = () => {
+    const scope = readPersonalInventoryScope();
+    if (!scope) {
+      return false;
+    }
+    const config = scope.gateway.getRuntimeConfig();
+    return listChannelPlugins().some((plugin) =>
+      Boolean(plugin.config.listPersonalNodeBindings?.(config, scope.agentId).length),
+    );
+  };
+
+  const projectDevices = async (
+    isCallable: (name: string) => boolean,
+    requested: string | undefined,
+    includeLiveWithoutProfile: boolean,
+    signal?: AbortSignal,
+  ) => {
+    const scope = readPersonalInventoryScope();
+    const nodes = scope
+      ? await import("../gateway/personal-node-inventory.js")
+          .then(({ readPersonalNodeInventory }) => readPersonalNodeInventory(scope))
+          .catch((error: unknown) => {
+            log.debug(
+              `Paired device lookup failed: ${error instanceof Error ? error.name : "unknown"}`,
+            );
+            return [];
+          })
+      : [];
+    signal?.throwIfAborted();
+    if (
+      !isCallerCurrent() ||
+      (scope
+        ? caller?.personalToolParticipants?.isPrivateRequesterProfile(scope.profileId) !== true
+        : !includeLiveWithoutProfile)
+    ) {
+      return [];
+    }
+    const paired = new Map<string, PairedDeviceActions>(
+      [...collectActions(isCallable)].map(([nodeId, info]) => [
+        nodeId,
+        { ...info, connected: true, actionAvailability: "available" },
+      ]),
+    );
+    for (const node of nodes) {
+      if (!node.isCurrent()) {
+        continue;
+      }
+      const device: PairedDeviceActions = paired.get(node.nodeId) ?? {
+        name: node.name?.trim() || "Paired device",
+        model: node.model,
+        connected: node.connected,
+        actionAvailability: !node.connected
+          ? "offline"
+          : node.catalogPublished
+            ? "no_actions_available"
+            : "catalog_pending",
+        actions: [],
+      };
+      // Cross-channel permission can authorize a target without making it the source.
+      if (
+        node.matrixCarrier &&
+        captureMatrixNodeCarrierRunScope({
+          binding: node.matrixCarrier,
+          identity,
+          sessionKey,
+          nodeId: node.nodeId,
+        })?.()
+      ) {
+        device.sourceDevice = true;
+      }
+      paired.set(node.nodeId, device);
+    }
+    return [...paired].flatMap(([nodeId, info]) => {
+      const id = "paired-" + createHash("sha256").update(nodeId).digest("hex").slice(0, 24);
+      return requested === undefined || requested === id
+        ? [{ id, kind: "paired_device", ...info }]
+        : [];
+    });
+  };
+
   return {
     admits(entry: PublishedTool) {
       const binding = entry.matrixCarrier;
@@ -113,26 +217,10 @@ export function prepareConnectedDeviceInventory(
       const managed = copyAgentToolMetadata(tool, {
         ...tool,
         description:
-          "List managed and paired devices available to this requester, with their permitted tools.",
+          "List managed and paired devices with their permitted tools. " +
+          "For paired devices, actionAvailability distinguishes offline, a catalog still loading, and no actions available to this turn. " +
+          PAIRED_DEVICE_GUIDANCE,
         async execute(toolCallId, args, signal, onUpdate) {
-          const profileId = isCallerCurrent()
-            ? caller.personalToolParticipants?.readPrivateRequesterProfile()
-            : undefined;
-          const gateway =
-            profileId && getInProcessGatewayRequestContext(caller.gatewayContextResolver);
-          const nodes =
-            gateway && profileId
-              ? await import("../gateway/personal-node-inventory.js")
-                  .then(({ readPersonalNodeInventory }) =>
-                    readPersonalNodeInventory({ gateway, agentId: caller.agentId, profileId }),
-                  )
-                  .catch((error: unknown) => {
-                    log.debug(
-                      `Paired device lookup failed: ${error instanceof Error ? error.name : "unknown"}`,
-                    );
-                    return [];
-                  })
-              : [];
           signal?.throwIfAborted();
           const result = await tool.execute(toolCallId, args, signal, onUpdate);
           if (
@@ -142,34 +230,11 @@ export function prepareConnectedDeviceInventory(
           ) {
             return result;
           }
-          if (
-            !profileId ||
-            !isCallerCurrent() ||
-            !caller.personalToolParticipants?.isPrivateRequesterProfile(profileId)
-          ) {
+          const requested = isRecord(args) ? args.device : undefined;
+          if (requested !== undefined && typeof requested !== "string") {
             return result;
           }
-          const visible = collectActions(isCallable);
-          const paired = new Map<string, DeviceActions & { connected: boolean }>(
-            [...visible].map(([nodeId, info]) => [nodeId, { ...info, connected: true }]),
-          );
-          for (const node of nodes) {
-            if (node.isCurrent() && !paired.has(node.nodeId)) {
-              paired.set(node.nodeId, {
-                name: node.name?.trim() || "Paired device",
-                model: node.model,
-                connected: node.connected,
-                actions: [],
-              });
-            }
-          }
-          const requested = isRecord(args) ? args.device : undefined;
-          const devices = [...paired].flatMap(([nodeId, info]) => {
-            const id = "paired-" + createHash("sha256").update(nodeId).digest("hex").slice(0, 24);
-            return requested === undefined || requested === id
-              ? [{ id, kind: "paired_device", ...info }]
-              : [];
-          });
+          const devices = await projectDevices(isCallable, requested, false, signal);
           return devices.length
             ? {
                 ...result,
@@ -196,12 +261,12 @@ export function prepareConnectedDeviceInventory(
     }): AnyAgentTool | undefined {
       const { existingNames, allowlist, denylist } = params;
       if (
-        !actions.length ||
         !assertCallerCurrent ||
         existingNames.has(CONNECTED_DEVICE_INVENTORY) ||
         (!allowlist.includesDefaults && !allowlist.allowsToolName(CONNECTED_DEVICE_INVENTORY)) ||
         matchesAnyGlobPattern(CONNECTED_DEVICE_INVENTORY, denylist) ||
-        matchesAnyGlobPattern("group:plugins", denylist)
+        matchesAnyGlobPattern("group:plugins", denylist) ||
+        (!actions.length && (existingNames.has("device_inventory") || !hasAssignedDevices()))
       ) {
         return undefined;
       }
@@ -209,15 +274,26 @@ export function prepareConnectedDeviceInventory(
       return bindAgentToolAvailability(
         {
           name: CONNECTED_DEVICE_INVENTORY,
-          label: "Connected Devices",
+          label: "Paired Devices",
           description:
-            "Find paired devices available in this conversation and the exact tools for their approved actions. Use the listed action tools to operate them.",
-          parameters: { type: "object", properties: {}, additionalProperties: false },
-          async execute() {
+            "List assigned paired devices, their action availability and callable tools. " +
+            PAIRED_DEVICE_GUIDANCE,
+          parameters: {
+            type: "object",
+            properties: { device: { type: "string", pattern: "^paired-[a-f0-9]{24}$" } },
+            additionalProperties: false,
+          },
+          async execute(_toolCallId, args, signal) {
             if (!isCallerCurrent()) {
               throw new Error("Connected device inventory requires the current conversation turn.");
             }
-            return jsonResult({ devices: [...collectActions(isCallable).values()] });
+            const requested = isRecord(args) ? args.device : undefined;
+            if (requested !== undefined && typeof requested !== "string") {
+              throw new Error("Device must be a paired device ID.");
+            }
+            return jsonResult({
+              devices: await projectDevices(isCallable, requested, true, signal),
+            });
           },
         },
         {

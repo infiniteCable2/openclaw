@@ -15,8 +15,15 @@ import {
 import { makeNodeSession } from "../gateway/node-registry.test-helpers.js";
 import type { NodeSession } from "../gateway/node-session.types.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
-import { appendRuntimePluginToolGrant } from "../plugins/tool-grant-allowlist.js";
+import {
+  appendRuntimePluginToolGrant,
+  createPluginToolAllowlist,
+} from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../plugins/tool-metadata.js";
+import {
+  bindMatrixConversationInputOrigin,
+  retainMatrixConversationRunOrigin,
+} from "../talk/matrix-conversation-run-origin.js";
 import { getAgentToolExecutionLocation } from "./agent-tool-metadata.js";
 import {
   applyCodeModeCatalog,
@@ -24,6 +31,7 @@ import {
   createCodeModeTools,
 } from "./code-mode.js";
 import { testing } from "./code-mode.test-support.js";
+import { prepareConnectedDeviceInventory } from "./connected-device-inventory.js";
 import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
 import { resolveOpenClawPluginToolsForOptions } from "./openclaw-plugin-tools.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
@@ -250,6 +258,154 @@ afterEach(() => {
 });
 
 describe("materializeNodeTools", () => {
+  it("explains unavailable paired-device actions without disclosing them to a revoked profile", async () => {
+    const agentId = "example";
+    const sessionKey = "agent:example:private";
+    let current = true;
+    const profileId = "private-test-profile";
+    const personalToolParticipants = {
+      accept: () => {},
+      close: () => {},
+      resolve: () => undefined,
+      isPrivateRequesterProfile: (id: string) => current && id === profileId,
+      readPrivateRequesterProfile: () => (current ? profileId : undefined),
+      isPrivateSourceDevice: () => false,
+    };
+    const gateway = { getRuntimeConfig: () => ({}) } as GatewayRequestContext;
+    const gatewayContextResolver = () => gateway;
+    const caller = {
+      agentId,
+      sessionKey,
+      personalToolParticipants,
+      operationalRunInstance: { runId: "device-inventory", instanceId: "instance" },
+      gatewayContextResolver,
+    };
+    const roomId = "!fixture:example.org";
+    const presentation = {};
+    bindMatrixConversationInputOrigin(presentation, {
+      scope: {
+        agentId,
+        conversationId: "fixture-conversation",
+        inputId: "fixture-input",
+        purpose: "user",
+      },
+      source: { channelId: "matrix", accountId: "default", nativeChannelId: roomId, sessionKey },
+      assertInputCurrent: () => {},
+      assertCurrent: () => {},
+    });
+    const releaseOrigin = expectDefined(
+      retainMatrixConversationRunOrigin(presentation, caller.operationalRunInstance, {
+        runId: caller.operationalRunInstance.runId,
+        abortSignal: new AbortController().signal,
+        assertCurrent: () => {},
+      }),
+      "Matrix origin",
+    );
+    using origin = { [Symbol.dispose]: releaseOrigin };
+    const source = await import("../gateway/personal-node-inventory.js");
+    using read = vi.spyOn(source, "readPersonalNodeInventory");
+    const channelIndex = await import("../channels/plugins/index.js");
+    using channels = vi.spyOn(channelIndex, "listChannelPlugins");
+    channels.mockReturnValue([
+      {
+        id: "matrix",
+        config: {
+          listPersonalNodeBindings: () => [
+            { nodeId: "fixture-device-0", accountId: "fixture", senderId: "fixture" },
+          ],
+        },
+      } as ReturnType<typeof channelIndex.listChannelPlugins>[number],
+    ]);
+    read.mockResolvedValue(
+      [
+        { name: "Offline phone", connected: false, catalogPublished: false },
+        { name: "Loading phone", connected: true, catalogPublished: false },
+        { name: "Phone with no callable actions", connected: true, catalogPublished: true },
+      ].map((device, index) => ({
+        name: device.name,
+        connected: device.connected,
+        catalogPublished: device.catalogPublished,
+        nodeId: `fixture-device-${index}`,
+        model: undefined,
+        matrixCarrier: !device.connected
+          ? undefined
+          : {
+              agentId,
+              accountId: "default",
+              roomId,
+              expectedNodeId: `fixture-device-${index}`,
+              ...(index === 1
+                ? {
+                    assertInvokeSession: (key: string) => {
+                      expect(key).toBe(sessionKey);
+                    },
+                  }
+                : {
+                    allowCrossChannelAccess: true,
+                    privateRequester: { profileId, isCurrent: () => current },
+                  }),
+              isCurrent: () => current,
+            },
+        isCurrent: () => current,
+      })),
+    );
+    await withGatewayToolCallerIdentity(caller, async () => {
+      const base: AnyAgentTool = {
+        name: "device_inventory",
+        label: "Device inventory",
+        description: "List devices",
+        parameters: { type: "object", properties: {} },
+        async execute() {
+          return jsonResult({ ok: true, devices: [] });
+        },
+      };
+      setPluginToolMeta(base, { pluginId: "device-management", optional: false });
+      const prepared = prepareConnectedDeviceInventory(sessionKey, () => {});
+      const inventory = prepared.extendManagedTool(base);
+      const options = {
+        existingNames: new Set<string>(),
+        allowlist: createPluginToolAllowlist(undefined),
+        denylist: [],
+      };
+      const fallback = expectDefined(prepared.createTool(options), "paired-device tool");
+      expect((await inventory.execute("inventory", {})).details).toMatchObject({
+        devices: [
+          { actionAvailability: "offline", connected: false, actions: [] },
+          { actionAvailability: "catalog_pending", connected: true, actions: [] },
+          { actionAvailability: "no_actions_available", connected: true, actions: [] },
+        ],
+      });
+      const view = (await fallback.execute("list-paired", {})).details as {
+        devices: { id: string; actionAvailability: string; sourceDevice?: true }[];
+      };
+      expect(view.devices.map(({ actionAvailability }) => actionAvailability)).toEqual([
+        "offline",
+        "catalog_pending",
+        "no_actions_available",
+      ]);
+      expect(view.devices.map(({ sourceDevice }) => sourceDevice)).toEqual([
+        undefined,
+        true,
+        undefined,
+      ]);
+      const offline = expectDefined(view.devices[0], "offline device");
+      expect((await fallback.execute("describe-paired", { device: offline.id })).details).toEqual({
+        devices: [offline],
+      });
+      expect(
+        prepared.createTool({ ...options, existingNames: new Set(["device_inventory"]) }),
+      ).toBeUndefined();
+      origin[Symbol.dispose]();
+      const afterSource = (await fallback.execute("list-without-source", {}))
+        .details as typeof view;
+      expect(afterSource.devices).toHaveLength(view.devices.length);
+      expect(afterSource.devices.some(({ sourceDevice }) => sourceDevice)).toBe(false);
+      current = false;
+      expect((await inventory.execute("inventory", {})).details).toMatchObject({ devices: [] });
+      expect((await fallback.execute("list-revoked", {})).details).toEqual({ devices: [] });
+    });
+  });
+
   it("scopes reused call IDs by turnId and preserves replay keys", async () => {
     connectTool();
     vi.mocked(callGatewayTool).mockResolvedValue({ payload: { ok: true } });
