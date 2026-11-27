@@ -76,11 +76,11 @@ export function createMatrixNodeCarrierAdmission(params: {
     if (!original) {
       return undefined;
     }
-    // Use the active call's lifetime when a pinned link opens inside a call,
-    // including when its private requester may invoke from another channel.
-    // Explicitly shared links can also be opened separately outside a call.
+    // An explicitly shared device link has its own lifetime. A voice invocation
+    // still has to prove the current call in addition to the pinned device.
     const bindCall = () => params.bindNodeConnection(peer, roomId, original.agentId);
-    const connection = original.expectedNodeId ? bindCall() : undefined;
+    const connection =
+      original.expectedNodeId && !original.allowCrossChannelAccess ? bindCall() : undefined;
     if (original.expectedNodeId && !connection && !original.allowCrossChannelAccess) {
       return undefined;
     }
@@ -106,6 +106,7 @@ export function createMatrixNodeCarrierAdmission(params: {
         if (!call) {
           throw new Error("Matrix Node requires the current Assistant Voice session");
         }
+        call.signal.throwIfAborted();
         call.assertInvokeSession(sessionKey);
       },
       assertCurrent() {

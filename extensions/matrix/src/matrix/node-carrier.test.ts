@@ -147,7 +147,7 @@ describe("Matrix Node carrier", () => {
     const callLifetime = new AbortController();
     const call = {
       signal: callLifetime.signal,
-      assertInvokeSession: () => {},
+      assertInvokeSession: vi.fn<(sessionKey: string) => void>(),
     };
     const bindNodeConnection = vi.fn((): typeof call | undefined => call);
     const admission = createMatrixNodeCarrierAdmission({
@@ -186,14 +186,23 @@ describe("Matrix Node carrier", () => {
       "requires the current Assistant Voice session",
     );
     bindNodeConnection.mockReturnValue(call);
-    const callBoundShared = await admission(peer, address.room_id);
-    expect(callBoundShared?.privateRequesterSenderId).toBe(peer.userId);
-    expect(callBoundShared?.allowCrossChannelAccess).toBe(true);
-    expect(callBoundShared?.signal).toBe(callLifetime.signal);
+    const sharedDuringCall = await admission(peer, address.room_id);
+    expect(sharedDuringCall?.privateRequesterSenderId).toBe(peer.userId);
+    expect(sharedDuringCall?.allowCrossChannelAccess).toBe(true);
+    expect(sharedDuringCall?.signal).toBeUndefined();
+    sharedDuringCall?.assertInvokeSession("original-call");
+    expect(call.assertInvokeSession).toHaveBeenCalledWith("original-call");
     callLifetime.abort();
-    expect(() => callBoundShared?.assertCurrent()).toThrow();
+    expect(() => callBound?.assertCurrent()).toThrow();
+    expect(() => sharedDuringCall?.assertCurrent()).not.toThrow();
+    expect(() => sharedDuringCall?.assertInvokeSession("original-call")).toThrow();
+    const nextCall = { ...call, signal: new AbortController().signal };
+    bindNodeConnection.mockReturnValue(nextCall);
+    sharedDuringCall?.assertInvokeSession("next-call");
+    expect(nextCall.assertInvokeSession).toHaveBeenCalledWith("next-call");
     device.allowCrossChannelAccess = false;
     expect(() => shared?.assertCurrent()).toThrow("admission changed");
+    expect(() => sharedDuringCall?.assertCurrent()).toThrow("admission changed");
   });
 
   it("carries the original deadline exclusively on a native invoke frame", () => {
