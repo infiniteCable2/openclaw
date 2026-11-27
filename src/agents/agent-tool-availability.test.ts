@@ -1,8 +1,11 @@
+import { Type } from "typebox";
 import { assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   bindAgentToolAvailability,
   finalizeAgentToolAvailability as finalize,
+  gateAgentToolExecution,
   markAgentToolExecutionUnavailable as denyExecution,
+  type AgentToolAvailabilityBinding,
 } from "./agent-tool-availability.js";
 import { copyAgentToolMetadata as copyMetadata } from "./agent-tool-metadata.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
@@ -115,6 +118,28 @@ beforeEach(() => {
 });
 
 describe("execution allowlist availability", () => {
+  it("excludes a gated tool without its own availability binding from downstream inventory", () => {
+    const tool = {
+      name: "fixture_android_action",
+      label: "Android action",
+      description: "Example action",
+      parameters: Type.Object({}),
+      execute: vi.fn(async () => ({ content: [], details: {} })),
+    };
+    const gated = gateAgentToolExecution(tool, "The action is denied in this turn.");
+    const projected = copyMetadata(gated, { ...gated });
+    const prepare = vi.fn<AgentToolAvailabilityBinding["prepare"]>();
+    const inventory = bindAgentToolAvailability(
+      { ...tool, name: "fixture_inventory" },
+      { prepare },
+    );
+    finalize([projected, inventory]);
+    const callable = prepare.mock.lastCall?.[1];
+    const offered = prepare.mock.lastCall?.[2];
+    expect(offered?.has(tool.name)).toBe(true);
+    expect(callable?.has(tool.name)).toBe(false);
+  });
+
   const sparseAllow: string[] = [];
   sparseAllow.length = 1;
   it.each<[string, string[], string[]]>([

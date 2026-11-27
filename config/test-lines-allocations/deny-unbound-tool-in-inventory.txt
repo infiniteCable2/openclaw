@@ -1,0 +1,2 @@
+# Keep denied tools out of callable device views after metadata copies.
+24
