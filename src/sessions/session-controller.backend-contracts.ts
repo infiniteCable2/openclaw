@@ -181,6 +181,7 @@ export type ReplyTurnParticipants = {
   accept(participant: ReplyTurnParticipantInput): void;
   isPrivateRequesterProfile(profileId: string): boolean;
   readPrivateRequesterProfile(): string | undefined;
+  hasUnchangedPrivateInputSource(): boolean;
   isPrivateSourceDevice(deviceId: string): boolean;
   resolve(
     this: void,

@@ -2,7 +2,7 @@
 
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import type { NodePluginToolDescriptor } from "../../packages/gateway-protocol/src/index.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -20,6 +20,7 @@ import {
   createPluginToolAllowlist,
 } from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { createReplyTurnParticipants } from "../sessions/session-controller.tool-authority.js";
 import {
   bindMatrixConversationInputOrigin,
   retainMatrixConversationRunOrigin,
@@ -263,14 +264,20 @@ describe("materializeNodeTools", () => {
     const sessionKey = "agent:example:private";
     let current = true;
     const profileId = "private-test-profile";
-    const personalToolParticipants = {
-      accept: () => {},
-      close: () => {},
-      resolve: () => undefined,
-      isPrivateRequesterProfile: (id: string) => current && id === profileId,
-      readPrivateRequesterProfile: () => (current ? profileId : undefined),
-      isPrivateSourceDevice: () => false,
+    const roomId = "!fixture:example.org";
+    const privateAudience = {
+      agentId,
+      sessionKey,
+      channelId: "matrix",
+      accountId: "default",
+      nativeChannelId: roomId,
+      participant: { type: "profile" as const, id: profileId },
+      assertCurrent() {
+        if (!current) throw new Error("Fixture profile revoked");
+      },
     };
+    const personalToolParticipants = createReplyTurnParticipants({ privateAudience });
+    onTestFinished(() => personalToolParticipants.close());
     const gateway = { getRuntimeConfig: () => ({}) } as GatewayRequestContext;
     const gatewayContextResolver = () => gateway;
     const caller = {
@@ -280,7 +287,6 @@ describe("materializeNodeTools", () => {
       operationalRunInstance: { runId: "device-inventory", instanceId: "instance" },
       gatewayContextResolver,
     };
-    const roomId = "!fixture:example.org";
     const presentation = {};
     bindMatrixConversationInputOrigin(presentation, {
       scope: {
@@ -420,6 +426,18 @@ describe("materializeNodeTools", () => {
       expect(
         prepared.createTool({ ...options, existingNames: new Set(["device_inventory"]) }),
       ).toBeUndefined();
+      personalToolParticipants.accept({
+        privateAudience: {
+          ...privateAudience,
+          channelId: "webchat",
+          sourceDeviceId: "fixture-speaker",
+        },
+      });
+      expect(personalToolParticipants.readPrivateRequesterProfile()).toBe(profileId);
+      const afterSteering = (await fallback.execute("list-after-steering", {}))
+        .details as typeof view;
+      expect(afterSteering.devices).toHaveLength(view.devices.length);
+      expect(afterSteering.devices.some(({ sourceDevice }) => sourceDevice)).toBe(false);
       origin[Symbol.dispose]();
       const afterSource = (await fallback.execute("list-without-source", {}))
         .details as typeof view;
