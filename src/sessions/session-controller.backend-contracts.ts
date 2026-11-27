@@ -181,6 +181,7 @@ export type ReplyTurnParticipants = {
   accept(participant: ReplyTurnParticipantInput): void;
   isPrivateRequesterProfile(profileId: string): boolean;
   readPrivateRequesterProfile(): string | undefined;
+  /** Input continuity only. The transport still has to prove the physical source. */
   hasUnchangedPrivateInputSource(): boolean;
   isPrivateSourceDevice(deviceId: string): boolean;
   resolve(

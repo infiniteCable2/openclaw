@@ -273,7 +273,9 @@ describe("materializeNodeTools", () => {
       nativeChannelId: roomId,
       participant: { type: "profile" as const, id: profileId },
       assertCurrent() {
-        if (!current) throw new Error("Fixture profile revoked");
+        if (!current) {
+          throw new Error("Fixture profile revoked");
+        }
       },
     };
     const personalToolParticipants = createReplyTurnParticipants({ privateAudience });
@@ -438,6 +440,8 @@ describe("materializeNodeTools", () => {
         .details as typeof view;
       expect(afterSteering.devices).toHaveLength(view.devices.length);
       expect(afterSteering.devices.some(({ sourceDevice }) => sourceDevice)).toBe(false);
+      personalToolParticipants.accept({ privateAudience });
+      expect(personalToolParticipants.hasUnchangedPrivateInputSource()).toBe(false);
       origin[Symbol.dispose]();
       const afterSource = (await fallback.execute("list-without-source", {}))
         .details as typeof view;
