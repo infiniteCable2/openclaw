@@ -466,14 +466,14 @@ describe("materializeNodeTools", () => {
         tools.find(({ name }) => name === fallback.name),
         fallback.name,
       );
-      const sourceDevice = expectDefined(
+      const sourcePhone = expectDefined(
         view.devices.find((device) => device.sourceDevice),
         "paired source device",
       );
       expect((await liveInventory.execute("find-clock", {})).details).toMatchObject({
         devices: [
           {
-            id: sourceDevice.id,
+            id: sourcePhone.id,
             name: catalogPhone.name,
             sourceDevice: true,
             actionAvailability: "available",
@@ -484,7 +484,7 @@ describe("materializeNodeTools", () => {
         ],
       });
       expect(tool.description).toContain(catalogPhone.name);
-      expect(tool.description).toContain(sourceDevice.id);
+      expect(tool.description).toContain(sourcePhone.id);
       expect(tool.description).not.toContain("Fixture transport");
       const restrictedTools = materializeNodeTools({
         agentSessionKey: sessionKey,
