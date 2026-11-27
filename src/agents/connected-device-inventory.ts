@@ -19,7 +19,8 @@ import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js"
 const CONNECTED_DEVICE_INVENTORY = "connected_device_inventory";
 const PAIRED_DEVICE_GUIDANCE =
   "Use the explicitly requested device, or the verified sourceDevice for an untargeted local action. " +
-  "If that device cannot perform the action, report its availability without switching devices.";
+  "If that device cannot perform the action, report its availability without switching devices. " +
+  "waitingActions are paired features awaiting a connection or catalog. Callable tools are listed in actions.";
 const log = createSubsystemLogger("agent/device-inventory");
 type PublishedTool = ReturnType<typeof listConnectedNodePluginTools>[number];
 const deviceScopeKey = (entry: PublishedTool) =>
@@ -38,6 +39,7 @@ type PairedDeviceActions = DeviceActions & {
   kind?: string;
   connected: boolean;
   actionAvailability: DeviceActionAvailability;
+  waitingActions?: readonly string[];
   sourceDevice?: true;
 };
 
@@ -157,6 +159,9 @@ export function prepareConnectedDeviceInventory(
       if (node.inventory) {
         device.name = node.inventory.name;
         device.kind = node.inventory.kind;
+      }
+      if (device.actionAvailability !== "available" && node.waitingActions?.length) {
+        device.waitingActions = node.waitingActions;
       }
       // Cross-channel permission can authorize a target without making it the source.
       if (

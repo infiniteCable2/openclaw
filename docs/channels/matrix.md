@@ -153,6 +153,10 @@ Room allowlist keys (`groups`, legacy `rooms`) should be room IDs or aliases. Pl
   The optional `inventory: { name: "Example Phone", kind: "phone" }` on a pinned
   entry sets the physical device label and category in private device inventory.
   The paired device ID and transport name remain independent of that label.
+  While the phone is offline or its tool catalog is loading, the private
+  inventory can report approved features under `waitingActions`. The list
+  describes the pairing. Live Android grants and the current turn determine
+  which tools appear under `actions` and can run.
   This requires a client that supports the encrypted Matrix Node carrier.
 
 ### Access and policy

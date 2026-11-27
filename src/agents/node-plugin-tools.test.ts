@@ -318,13 +318,24 @@ describe("materializeNodeTools", () => {
     ]);
     read.mockResolvedValue(
       [
-        { name: "Offline phone", connected: false, catalogPublished: false },
-        { name: "Loading phone", connected: true, catalogPublished: false },
+        {
+          name: "Offline phone",
+          connected: false,
+          catalogPublished: false,
+          waitingActions: ["location.get"],
+        },
+        {
+          name: "Loading phone",
+          connected: true,
+          catalogPublished: false,
+          waitingActions: ["clock.timer.set"],
+        },
         { name: "Phone with no callable actions", connected: true, catalogPublished: true },
       ].map((device, index) => ({
         name: device.name,
         connected: device.connected,
         catalogPublished: device.catalogPublished,
+        waitingActions: device.waitingActions,
         nodeId: `fixture-device-${index}`,
         inventory: index === 0 ? { name: "Example Phone", kind: "phone" } : undefined,
         model: undefined,
@@ -377,8 +388,14 @@ describe("materializeNodeTools", () => {
             actionAvailability: "offline",
             connected: false,
             actions: [],
+            waitingActions: ["location.get"],
           },
-          { actionAvailability: "catalog_pending", connected: true, actions: [] },
+          {
+            actionAvailability: "catalog_pending",
+            connected: true,
+            actions: [],
+            waitingActions: ["clock.timer.set"],
+          },
           { actionAvailability: "no_actions_available", connected: true, actions: [] },
         ],
       });
@@ -396,6 +413,7 @@ describe("materializeNodeTools", () => {
         undefined,
       ]);
       const offline = expectDefined(view.devices[0], "offline device");
+      expect(view.devices[2]).not.toHaveProperty("waitingActions");
       expect((await fallback.execute("describe-paired", { device: offline.id })).details).toEqual({
         devices: [offline],
       });

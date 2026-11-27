@@ -111,3 +111,12 @@ export function isPrivateGoENodeCommand(command: string): boolean {
     command === NODE_NETWORK_DEVICE_HISTORY_COMMAND || command === NODE_NETWORK_DEVICE_STOP_COMMAND
   );
 }
+
+/** All go-e transport commands use the managed device's model-facing tools. */
+export function isManagedGoENodeCommand(command: string): boolean {
+  return (
+    command === NODE_NETWORK_DEVICE_READ_COMMAND ||
+    command === NODE_NETWORK_DEVICE_READ_V2_COMMAND ||
+    isPrivateGoENodeCommand(command)
+  );
+}

@@ -1,0 +1,2 @@
+# Verify discovery before the live catalog without exposing denied, pending or retired commands.
+95

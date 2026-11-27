@@ -1,11 +1,14 @@
 import { getLoadedChannelPlugin, listChannelPlugins } from "../channels/plugins/index.js";
+import { isManagedGoENodeCommand } from "../infra/node-commands.js";
 import { userChannelIdentitySubject } from "../state/user-channel-identities.js";
 import {
   listCanonicalUserChannelIdentities,
   prepareUserChannelIdentityAuthority,
 } from "../state/user-channel-identity-operations.js";
 import { readKnownNodeCatalog } from "./node-catalog-read.js";
+import { resolveNodeCommandAllowlist } from "./node-command-policy.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
+import { isMatrixNodeCarrierCommand } from "./server/matrix-node-carrier-policy.js";
 
 /** A configured pairing may be listed across the same person's private conversations. */
 export async function readPersonalNodeInventory(params: {
@@ -54,6 +57,7 @@ export async function readPersonalNodeInventory(params: {
   }
   type CurrentAssignment = {
     inventory?: Readonly<{ name: string; kind: string }>;
+    channelId: string;
     isCurrent: () => boolean;
   };
   const ownersByNode = new Map<string, CurrentAssignment[]>();
@@ -62,6 +66,7 @@ export async function readPersonalNodeInventory(params: {
       const checks = ownersByNode.get(nodeId) ?? [];
       checks.push({
         inventory,
+        channelId: plugin.id,
         isCurrent: () => getLoadedChannelPlugin(plugin.id) === plugin && authority.isCurrent(),
       });
       ownersByNode.set(nodeId, checks);
@@ -73,10 +78,28 @@ export async function readPersonalNodeInventory(params: {
       return [];
     }
     const owner = ownersByNode.get(node.nodeId)?.find((assignment) => assignment.isCurrent());
-    if (!owner) {
+    if (!owner || !catalog.isPairingCurrent(node.nodeId)) {
       return [];
     }
     const connected = connectedById.get(node.nodeId);
+    const catalogPublished = connected?.nodePluginToolsPublished === true;
+    // Pairing can describe a feature during an outage. Only the accepted live
+    // catalog and per-turn grants can say whether it is callable.
+    let waitingActions: string[] | undefined;
+    if (
+      !catalogPublished &&
+      owner.channelId === "matrix" &&
+      config.gateway?.nodes?.pluginTools?.enabled !== false &&
+      (node.approvalState === "approved" || node.approvalState === "pending-reapproval")
+    ) {
+      const allowed = resolveNodeCommandAllowlist(config, node);
+      waitingActions = node.commands?.filter(
+        (command) =>
+          allowed.has(command) &&
+          isMatrixNodeCarrierCommand(command) &&
+          !isManagedGoENodeCommand(command),
+      );
+    }
     return [
       {
         nodeId: node.nodeId,
@@ -84,9 +107,13 @@ export async function readPersonalNodeInventory(params: {
         inventory: owner.inventory,
         model: node.modelIdentifier,
         connected: node.connected === true,
-        catalogPublished: connected?.nodePluginToolsPublished === true,
+        catalogPublished,
+        waitingActions,
         matrixCarrier: connected?.client.matrixNodeCarrier,
-        isCurrent: () => gateway.getRuntimeConfig() === config && owner.isCurrent(),
+        isCurrent: () =>
+          gateway.getRuntimeConfig() === config &&
+          owner.isCurrent() &&
+          catalog.isPairingCurrent(node.nodeId),
       },
     ];
   });

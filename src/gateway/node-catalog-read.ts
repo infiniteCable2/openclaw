@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeSortedUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import { isPairedDeviceNodeBindingCurrent } from "../infra/device-pairing-node-state.js";
 import type { NodePairingPendingRequest, PairedDeviceNode } from "../infra/device-pairing-node.js";
 import { projectNodePairing } from "../infra/device-pairing-node.records.js";
 import type { DevicePairingNodeSnapshot } from "../infra/device-pairing-read.types.js";
@@ -94,6 +95,7 @@ type CatalogView = "nodes" | "environments" | "worker-environments";
 type PreparedNodeCatalog = {
   nodes: readonly NodeListNode[];
   connectedNodes: readonly NodeSession[];
+  isPairingCurrent(nodeId: string): boolean;
 };
 const preparedCatalogs = new WeakMap<
   NodeRegistry,
@@ -290,6 +292,14 @@ export async function readKnownNodeCatalog(
     result = Object.freeze({
       nodes: freezeJsonSnapshot(structuredClone(catalog.toSorted(compareKnownNodes))),
       connectedNodes: Object.freeze(prepared.connectedNodes),
+      isPairingCurrent(nodeId: string) {
+        const binding = pairing.bindings.get(nodeId);
+        try {
+          return binding !== undefined && isPairedDeviceNodeBindingCurrent(nodeId, binding);
+        } catch {
+          return false;
+        }
+      },
     });
     prepared.views.set(view, result);
   }

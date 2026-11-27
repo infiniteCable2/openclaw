@@ -28,6 +28,7 @@ import {
   retainMatrixConversationRunOrigin,
 } from "../talk/matrix-conversation-run-origin.js";
 import type { AgentRuntimeIdentity } from "./agent-runtime-identity-token.js";
+import { readKnownNodeCatalog } from "./node-catalog-read.js";
 import { nodeInvokeHandlers } from "./server-methods/nodes.invoke.js";
 import { useAuthIdentityFixture } from "./server.auth.identity-fixture.test-support.js";
 import {
@@ -840,10 +841,13 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
         throw new Error("native toolbox approval request missing");
       }
       expect(proposal.commands?.toSorted()).toEqual([...upgradedToolbox].toSorted());
+      const beforeApproval = await readKnownNodeCatalog(registry);
+      expect(beforeApproval.isPairingCurrent(identity.deviceId)).toBe(true);
       const approved = await approveNodePairing(proposal.requestId, {
         callerScopes: ["operator.pairing", "operator.write"],
       });
       expect(approved).toMatchObject({ node: { nodeId: identity.deviceId } });
+      expect(beforeApproval.isPairingCurrent(identity.deviceId)).toBe(false);
       upgrade.link.close();
       const approvedLink = open();
       expect((await approvedLink.connect({ deviceToken }, { commands: upgradedToolbox })).ok).toBe(
@@ -852,6 +856,7 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
       expect(registry.get(identity.deviceId)?.commands.toSorted()).toEqual(
         [...upgradedToolbox].toSorted(),
       );
+      expect((await readKnownNodeCatalog(registry)).isPairingCurrent(identity.deviceId)).toBe(true);
       const published = await approvedLink.request("node.pluginTools.update", { tools });
       expect(published.ok).toBe(true);
       expect(published.payload?.tools?.map(({ command }) => command).toSorted()).toEqual(

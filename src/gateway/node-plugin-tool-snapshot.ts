@@ -2,12 +2,7 @@
 import { asOptionalRecord as normalizeRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { NodePluginToolDescriptor } from "../../packages/gateway-protocol/src/schema/nodes.js";
-import {
-  isPrivateGoENodeCommand,
-  NODE_MCP_TOOLS_CALL_COMMAND,
-  NODE_NETWORK_DEVICE_READ_COMMAND,
-  NODE_NETWORK_DEVICE_READ_V2_COMMAND,
-} from "../infra/node-commands.js";
+import { isManagedGoENodeCommand, NODE_MCP_TOOLS_CALL_COMMAND } from "../infra/node-commands.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import type { NodeSession } from "./node-session.types.js";
@@ -114,9 +109,7 @@ function normalizeNodePluginToolDescriptors(params: {
       !description ||
       !command ||
       // go-e selects the configured device outside the model-facing schema, including legacy reads.
-      command === NODE_NETWORK_DEVICE_READ_COMMAND ||
-      command === NODE_NETWORK_DEVICE_READ_V2_COMMAND ||
-      isPrivateGoENodeCommand(command) ||
+      isManagedGoENodeCommand(command) ||
       !allowedCommands.has(command)
     ) {
       continue;
