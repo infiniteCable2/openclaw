@@ -87,8 +87,8 @@ function assistantHarness(
   h.setRoomKnown(true);
   h.session.memberships = [h.remoteMembership];
   const start = () => h.managerEmitter.emit("session_started", roomId, h.session);
-  const syncOwn = (requestId = request.request_id) => {
-    const joinData = h.session.join.mock.calls[0]![2]!.applicationData!;
+  const syncOwn = (requestId = request.request_id, applicationData?: Record<string, unknown>) => {
+    const joinData = applicationData ?? h.session.join.mock.calls[0]![2]!.applicationData!;
     const own = {
       ...h.remoteMembership,
       userId: h.sdkClient.getUserId(),
@@ -113,6 +113,7 @@ function assistantHarness(
   const event = (
     type:
       | "session.ready"
+      | "session.activity"
       | "session.error"
       | "session.closed"
       | "output.text.done"
@@ -623,6 +624,48 @@ it("relays native Talk status to the offered device and coalesces snapshots whil
     expect(h.sdkClient.encryptAndSendToDevice).toHaveBeenCalledTimes(11);
   } finally {
     first.resolve();
+    await h.controller.stop();
+  }
+});
+
+it("relays Talk once sync confirms readiness even if the SDK write remains pending", async () => {
+  const h = assistantHarness("compatibility");
+  const update = Promise.withResolvers<void>();
+  h.session.updateApplicationData.mockReturnValueOnce(update.promise);
+  h.remoteMembership.applicationData = {
+    [MATRIX_RTC_CONVERSATION_KEY]: { ...request, captions: true, talk_events: true },
+  };
+  try {
+    h.start();
+    await flushPromises();
+    await h.ready();
+    const published = h.session.updateApplicationData.mock.calls[0]![0];
+    h.event("session.activity", undefined, {
+      version: 1,
+      connection: "ready",
+      input: { phase: "transcribing", available: true, pending: 1 },
+      work: { pending: 0, queued: 0, running: 0 },
+      output: { generation: 0, state: "idle" },
+    });
+    h.syncOwn("other-request", published);
+    await flushPromises();
+    expect(h.sdkClient.encryptAndSendToDevice).not.toHaveBeenCalled();
+    h.syncOwn(request.request_id, published);
+    await flushPromises();
+    expect(h.sdkClient.encryptAndSendToDevice).toHaveBeenCalledExactlyOnceWith(
+      "io.openclaw.conversation.talk",
+      [{ userId: ownerId, deviceId: "OWNERDEVICE" }],
+      expect.objectContaining({
+        request_id: request.request_id,
+        event: expect.objectContaining({ type: "session.activity" }),
+      }),
+    );
+    update.reject(new Error("late failure after the membership was published"));
+    await flushPromises();
+    expect(h.session.updateApplicationData).toHaveBeenCalledOnce();
+    expect(h.session.leave).not.toHaveBeenCalled();
+  } finally {
+    update.resolve();
     await h.controller.stop();
   }
 });

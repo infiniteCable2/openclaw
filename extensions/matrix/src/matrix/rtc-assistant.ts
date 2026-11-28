@@ -84,7 +84,7 @@ export function createMatrixRtcConversationPresentation(params: {
   let speechReady = false;
   let started = false;
   let closed = false;
-  let publishing = false;
+  let pendingOffers: ReturnType<typeof presentationOffers> | undefined;
   let acknowledged: ReturnType<typeof presentationOffers> | undefined;
   let captionSequence = 0;
   let captionQueue = Promise.resolve();
@@ -105,13 +105,13 @@ export function createMatrixRtcConversationPresentation(params: {
   const outcomes: TalkEvent[] = [];
   const target = { userId: params.caller.userId, deviceId: params.caller.deviceId };
   const flushTalk = async () => {
-    if (closed || publishing || !acknowledged?.talkEvents || sendingTalk) {
+    if (closed || pendingOffers || !acknowledged?.talkEvents || sendingTalk) {
       return;
     }
     sendingTalk = true;
     try {
       for (;;) {
-        if (closed || publishing || !acknowledged?.talkEvents) {
+        if (closed || pendingOffers || !acknowledged?.talkEvents) {
           return;
         }
         if (!presentationOffers(params.assertCurrent()).talkEvents) {
@@ -154,23 +154,20 @@ export function createMatrixRtcConversationPresentation(params: {
       sendingTalk = false;
     }
   };
+  const acknowledge = (offers: ReturnType<typeof presentationOffers>) => {
+    if (!acknowledged?.talkEvents && offers.talkEvents) {
+      deliveredActivitySequence = 0;
+    }
+    pendingOffers = undefined;
+    acknowledged = offers;
+  };
   const publish = () => {
-    if (!speechReady || !started || closed || publishing) {
+    if (!speechReady || !started || closed) {
       return;
     }
     try {
       const currentCaller = params.assertCurrent();
       const offers = presentationOffers(currentCaller);
-      if (
-        acknowledged?.captions === offers.captions &&
-        acknowledged.talkEvents === offers.talkEvents &&
-        acknowledged.audioOutputControl === offers.audioOutputControl
-      ) {
-        return;
-      }
-      if (!offers.talkEvents) {
-        outcomes.length = 0;
-      }
       // SDK updateApplicationData requires our own membership to have returned via sync.
       // The request also distinguishes previous legacy calls with the same user/device.
       const own = params.session.memberships.find((membership) => {
@@ -191,7 +188,33 @@ export function createMatrixRtcConversationPresentation(params: {
       if (!own) {
         return;
       }
-      publishing = true;
+      const observed = own.applicationData[MATRIX_RTC_CONVERSATION_KEY];
+      if (pendingOffers) {
+        // The current membership can already be visible through sync while the SDK write is pending.
+        if (
+          !isRecord(observed) ||
+          observed.state !== "ready" ||
+          observed.captions !== pendingOffers.captions ||
+          (observed.talk_events === true) !== pendingOffers.talkEvents ||
+          (observed.audio_output_control === true) !== pendingOffers.audioOutputControl ||
+          observed.talk_session_id !== (pendingOffers.talkEvents ? params.sessionId : undefined)
+        ) {
+          return;
+        }
+        acknowledge(pendingOffers);
+      }
+      if (
+        acknowledged?.captions === offers.captions &&
+        acknowledged.talkEvents === offers.talkEvents &&
+        acknowledged.audioOutputControl === offers.audioOutputControl
+      ) {
+        void flushTalk();
+        return;
+      }
+      if (!offers.talkEvents) {
+        outcomes.length = 0;
+      }
+      pendingOffers = offers;
       void params.session
         .updateApplicationData({
           ...own.applicationData,
@@ -204,19 +227,20 @@ export function createMatrixRtcConversationPresentation(params: {
           },
         })
         .then(() => {
-          publishing = false;
-          if (!closed) {
-            if (!acknowledged?.talkEvents && offers.talkEvents) {
-              deliveredActivitySequence = 0;
-            }
-            acknowledged = offers;
+          if (!closed && pendingOffers === offers) {
+            acknowledge(offers);
             publish();
             void flushTalk();
           }
         })
         .catch(() => {
-          publishing = false;
-          if (!closed) {
+          if (!closed && pendingOffers === offers) {
+            // Check the current sync projection before interpreting a failed HTTP write.
+            publish();
+            if (pendingOffers !== offers) {
+              return;
+            }
+            pendingOffers = undefined;
             if (acknowledged === undefined) {
               failReadiness();
             } else {
