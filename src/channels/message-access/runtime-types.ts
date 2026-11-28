@@ -199,7 +199,11 @@ export type ResolveChannelMessageIngressParams = {
    * revoke this evidence on membership, account, or owner changes. Not a grant
    * to historical context; missing/unknown evidence keeps disclosure disabled.
    */
-  privateAudience?: { assertCurrent: () => void };
+  privateAudience?: {
+    assertCurrent: () => void;
+    /** Verified device that produced this specific live input, used for target selection. */
+    sourceDeviceId?: string;
+  };
   policy: ChannelIngressPolicyInput;
   /** Raw direct-message allowlist entries. */
   allowFrom?: Array<string | number> | null;

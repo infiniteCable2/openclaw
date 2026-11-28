@@ -131,9 +131,13 @@ describe("Matrix Node access outside an Assistant Voice call", () => {
 
     expect(capture({ binding: { ...binding, privateRequester: undefined } })).toBeUndefined();
     expect(capture({ binding: { ...binding, allowCrossChannelAccess: false } })).toBeUndefined();
-    for (const command of ["location.get", "clock.timer.set", "network.device.stop.v1"]) {
+    for (const command of ["clock.timer.set", "network.device.stop.v1"]) {
       expect(capture({ command })).toBeUndefined();
     }
+    expect(capture({ command: "location.get" })).toBeDefined();
+    expect(
+      capture({ command: "location.get", isPrivateRequesterProfile: () => false }),
+    ).toBeUndefined();
     expect(capture({ isPrivateRequesterProfile: () => false })).toBeUndefined();
     expect(capture({ identity: { ...identity, agentId: "another-agent" } })).toBeUndefined();
     expect(capture({ nodeId: "another-node" })).toBeUndefined();

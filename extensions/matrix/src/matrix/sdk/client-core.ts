@@ -6,8 +6,9 @@ import type { MatrixSyncIngressHandler } from "../client/file-sync-store.js";
 import { formatMatrixErrorReason } from "../errors.js";
 import { MATRIX_REACTION_EVENT_TYPE } from "../reaction-common.js";
 import { MatrixClientBase } from "./client-base.js";
-import { matrixEventToRaw, parseMxc } from "./event-helpers.js";
+import { getMatrixEventProjection, matrixEventToRaw, parseMxc } from "./event-helpers.js";
 import { noop } from "./logger.js";
+import { resolveVerifiedMatrixMessageDevice } from "./message-source-device.js";
 import type { MatrixMessageWireDispatch } from "./message-wire-dispatch.js";
 import { captureMatrixSendCurrentness, withoutMatrixSendCurrentness } from "./send-currentness.js";
 import type { HttpMethod, QueryParams } from "./transport.js";
@@ -488,6 +489,26 @@ export abstract class MatrixClientCore extends MatrixClientBase {
       mappedEvents.map((event) => this.client.decryptEventIfNeeded(event, { isRetry: true })),
     );
     return mappedEvents.map((event) => matrixEventToRaw(event));
+  }
+
+  async getVerifiedMessageDeviceId(
+    roomId: string,
+    event: MatrixRawEvent,
+  ): Promise<string | undefined> {
+    const nativeEvent = getMatrixEventProjection(event)?.sdkEvent;
+    if (
+      !nativeEvent ||
+      nativeEvent.getRoomId() !== roomId ||
+      nativeEvent.getId() !== event.event_id ||
+      nativeEvent.getSender() !== event.sender
+    ) {
+      return undefined;
+    }
+    return await resolveVerifiedMatrixMessageDevice(
+      this.client.getCrypto(),
+      nativeEvent,
+      event.sender,
+    );
   }
 
   async setTyping(roomId: string, typing: boolean, timeoutMs: number): Promise<void> {

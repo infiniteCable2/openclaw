@@ -46,7 +46,7 @@ type MatrixMonitorAccessState = {
   resolveMessageIngress: (
     contextBinding: ChannelIngressContextBinding,
     conversation?: { kind: "direct" | "channel"; id: string; threadId?: string },
-    privateAudience?: { assertCurrent(): void },
+    privateAudience?: { assertCurrent(): void; sourceDeviceId?: string },
   ) => Promise<ResolvedChannelMessageIngress>;
 };
 
@@ -120,7 +120,7 @@ export async function resolveMatrixMonitorAccessState(params: {
   const resolveMessageIngress = async (
     contextBinding?: ChannelIngressContextBinding,
     conversation?: { kind: "direct" | "channel"; id: string; threadId?: string },
-    privateAudience?: { assertCurrent(): void },
+    privateAudience?: { assertCurrent(): void; sourceDeviceId?: string },
   ) =>
     await ingress.message({
       subject: { stableId: params.senderId },

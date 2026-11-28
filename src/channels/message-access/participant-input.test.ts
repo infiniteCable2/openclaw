@@ -168,6 +168,7 @@ function privateLinkedParticipant() {
     verifiedPrincipal: { channelId: "example", accountId: "default", senderId: "remote-alpha" },
     requesterProfile: { id: "person-alpha", displayName: null, isCurrent: () => current },
     privateAudience: {
+      sourceDeviceId: "paired-example-device",
       assertCurrent: () => {
         if (!outputOpen) {
           throw new Error("Private output closed");
@@ -236,12 +237,14 @@ it("uses the same current person for conversation metadata and audience without 
   expect(getRequesterProfile(context)?.operatorAuthority).toBeUndefined();
   const turn = createReplyTurnParticipants({ privateAudience: audience });
   expect(turn.isPrivateRequesterProfile(person.id)).toBe(true);
+  expect(turn.isPrivateSourceDevice("paired-example-device")).toBe(true);
   expect(input.identity).toEqual(remoteIdentity);
   expect(context.SenderId).toBe("remote-alpha");
   expect(context.InputProvenance).toEqual({ kind: "external_user", sourceChannel: "example" });
   closeOutput();
   expect(() => audience?.assertCurrent()).toThrow("Private output closed");
   expect(turn.isPrivateRequesterProfile(person.id)).toBe(false);
+  expect(turn.isPrivateSourceDevice("paired-example-device")).toBe(false);
   turn.close();
   expect(selectChannelConversationParticipant(input)).toEqual(person);
   revoke();

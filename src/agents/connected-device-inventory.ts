@@ -171,14 +171,15 @@ export function prepareConnectedDeviceInventory(
       }
       // Cross-channel permission can authorize a target without making it the source.
       if (
-        node.matrixCarrier &&
-        caller?.personalToolParticipants?.hasUnchangedPrivateInputSource() === true &&
-        captureMatrixNodeCarrierRunScope({
-          binding: node.matrixCarrier,
-          identity,
-          sessionKey,
-          nodeId: node.nodeId,
-        })?.()
+        caller?.personalToolParticipants?.isPrivateSourceDevice(node.nodeId) === true ||
+        (node.matrixCarrier &&
+          caller?.personalToolParticipants?.hasUnchangedPrivateInputSource() === true &&
+          captureMatrixNodeCarrierRunScope({
+            binding: node.matrixCarrier,
+            identity,
+            sessionKey,
+            nodeId: node.nodeId,
+          })?.())
       ) {
         device.sourceDevice = true;
       }

@@ -14,6 +14,7 @@ export const MATRIX_NODE_CARRIER_METHODS = [
 ] as const;
 const SHARED_READ_COMMANDS: ReadonlySet<unknown> = new Set([
   "device.status",
+  "location.get",
   NODE_NETWORK_DEVICE_READ_COMMAND,
   NODE_NETWORK_DEVICE_READ_V2_COMMAND,
   NODE_NETWORK_DEVICE_HISTORY_COMMAND,
@@ -31,7 +32,6 @@ const ANDROID_TOOLBOX_COMMANDS: ReadonlySet<unknown> = new Set([
   "clock.timer.set",
   "clock.timer.show",
   "device.sensors.read",
-  "location.get",
   "maps.search",
   "maps.directions",
   "maps.navigate",

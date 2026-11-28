@@ -8,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveMatrixAccountConfig } from "../account-config.js";
 import { resolveMatrixReplyToEventId } from "../relations.js";
 import { resolveMatrixAckReactionConfig } from "./ack-config.js";
 import { resolveMatrixAllowListMatch } from "./allowlist.js";
@@ -180,6 +181,24 @@ export async function resolveMatrixInboundContext(config: {
     roomId,
     senderId,
   });
+  const rtc =
+    privateAudience && isDirectMessage
+      ? resolveMatrixAccountConfig({ cfg, accountId }).rtc
+      : undefined;
+  const admission = rtc?.enabled
+    ? rtc.admissions?.find((entry) => entry.roomId === roomId)
+    : undefined;
+  const assignedDevices =
+    admission?.userId === senderId && admission.agentId === _route.agentId
+      ? admission.nodeDevices?.filter((entry) => entry.nodeId)
+      : undefined;
+  const matrixDeviceId = assignedDevices?.length
+    ? await client.getVerifiedMessageDeviceId(roomId, event)
+    : undefined;
+  const matched = matrixDeviceId
+    ? assignedDevices?.filter((entry) => entry.deviceId === matrixDeviceId)
+    : undefined;
+  const sourceDeviceId = matched?.length === 1 ? matched[0].nodeId : undefined;
   const channelIngress = await resolveMessageIngress(
     {
       agentId: _route.agentId,
@@ -193,7 +212,9 @@ export async function resolveMatrixInboundContext(config: {
       id: roomId,
       threadId: threadTarget,
     },
-    privateAudience,
+    privateAudience && sourceDeviceId
+      ? { assertCurrent: privateAudience.assertCurrent, sourceDeviceId }
+      : privateAudience,
   );
   const ctxPayload = core.channel.inbound.buildContext({
     channelIngress,

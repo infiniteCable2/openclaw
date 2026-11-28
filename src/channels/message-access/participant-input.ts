@@ -207,6 +207,8 @@ export function prepareBoundChannelPrivateAudience(
         accountId: params.accountId,
         nativeChannelId,
         participant: Object.freeze({ ...participant }),
+        sourceDeviceId:
+          requester && params.purpose !== "root-preparation" ? proof.sourceDeviceId : undefined,
         assertCurrent: () => {
           if (!params.owner.isLive() || params.owner.resolveGatewayContext?.() !== gateway) {
             throw new Error("Private audience ingress owner is no longer current");

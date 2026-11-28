@@ -10,6 +10,7 @@ const matrixEventProjections = new WeakMap<
     decryptionFailure: boolean;
     decryptionFailureReason: MatrixEvent["decryptionFailureReason"];
     originalContent: Record<string, unknown>;
+    sdkEvent: MatrixEvent;
   }
 >();
 
@@ -47,6 +48,7 @@ export function matrixEventToRaw(
     decryptionFailure: event.isDecryptionFailure(),
     decryptionFailureReason: event.decryptionFailureReason,
     originalContent,
+    sdkEvent: event,
   });
   return raw;
 }
