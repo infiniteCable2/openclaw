@@ -244,6 +244,26 @@ const matrixRtcSchema = z
             roomId: z.string().min(1),
             userId: z.string().min(1),
             agentId: z.string().min(1),
+            inputDevices: z
+              .array(
+                z
+                  .object({
+                    deviceId: z.string().regex(/^[^\s*\p{Cc}]{1,255}$/u),
+                    id: z.string().regex(/^input-[a-z0-9][a-z0-9_-]{0,57}$/u),
+                    name: z.string().trim().min(1).max(80).regex(/^[^\p{Cc}]+$/u),
+                    kind: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/u),
+                  })
+                  .strict(),
+              )
+              .min(1)
+              .max(16)
+              .refine(
+                (devices) =>
+                  new Set(devices.map(({ deviceId }) => deviceId)).size === devices.length &&
+                  new Set(devices.map(({ id }) => id)).size === devices.length,
+                { message: "Matrix input device IDs and inventory IDs must be unique within an admission" },
+              )
+              .optional(),
             nodeDevices: z
               .array(
                 z
@@ -288,7 +308,12 @@ const matrixRtcSchema = z
               )
               .optional(),
           })
-          .strict(),
+          .strict()
+          .refine(
+            ({ inputDevices, nodeDevices }) =>
+              !inputDevices?.some((input) => nodeDevices?.some((node) => node.deviceId === input.deviceId)),
+            { message: "A Matrix device can have only one inventory source binding", path: ["inputDevices"] },
+          ),
       )
       .optional(),
   })

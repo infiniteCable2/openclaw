@@ -33,6 +33,8 @@ import {
 import { getPluginRecordRegistry } from "../plugins/registry-lifecycle.js";
 export { prepareChannelIngressEvent } from "../channels/message/ingress-hooks.js";
 export { channelIngressRoutes } from "../channels/message-access/runtime.js";
+export { resolveChannelSourceDevice } from "../channels/source-device.js";
+export { pairedDeviceInventoryId } from "../infra/paired-device-inventory-id.js";
 export {
   meetsIdentifierAuthentication,
   type IdentifierAuthentication,

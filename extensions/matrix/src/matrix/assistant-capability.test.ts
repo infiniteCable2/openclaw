@@ -1,0 +1,72 @@
+import { describe, expect, it, vi } from "vitest";
+import type { CoreConfig } from "../types.js";
+import {
+  readMatrixAssistantCapabilityRequest,
+  type MatrixAssistantCapabilityRequest,
+} from "./assistant-capability-wire.js";
+import { registerMatrixAssistantCapability } from "./assistant-capability.js";
+import type { MatrixNodePeer } from "./sdk/matrix-node-carrier.js";
+
+const peer = { userId: "@example:example.test", deviceId: "EXAMPLE", deviceKey: "test-key" };
+const roomId = "!assistant:example.test";
+const request = {
+  v: 1,
+  kind: "request",
+  room_id: roomId,
+  request_id: "a".repeat(32),
+} satisfies MatrixAssistantCapabilityRequest;
+
+describe("Matrix Assistant capability", () => {
+  it("only parses the bounded, versioned request format", () => {
+    expect(readMatrixAssistantCapabilityRequest(request)).toEqual(request);
+    expect(readMatrixAssistantCapabilityRequest({ ...request, kind: "response" })).toBeUndefined();
+    expect(readMatrixAssistantCapabilityRequest({ ...request, request_id: "old" })).toBeUndefined();
+    expect(readMatrixAssistantCapabilityRequest({ ...request, assistant: true })).toBeUndefined();
+  });
+
+  it("offers an admitted encrypted DM even without Node pairing and rechecks before sending", async () => {
+    let receive!: (peer: MatrixNodePeer, request: MatrixAssistantCapabilityRequest) => void;
+    let allowed = true;
+    const send = vi.fn(async (_peer, _response, assertCurrent: () => void) => assertCurrent());
+    const isEncryptedDirectRoom = vi.fn(() => true);
+    const controller = new AbortController();
+    const cfg = {
+      channels: {
+        matrix: {
+          homeserver: "https://example.test",
+          userId: "@gateway:example.test",
+          rtc: {
+            enabled: true,
+            admissions: [{ roomId, userId: peer.userId, agentId: "example" }],
+          },
+        },
+      },
+    } satisfies CoreConfig;
+    registerMatrixAssistantCapability({
+      client: {
+        isEncryptedDirectRoom,
+        subscribeAssistantCapability(listener) {
+          receive = listener;
+          return () => {};
+        },
+        sendAssistantCapability: send,
+      },
+      accountId: "default",
+      currentConfig: () => allowed ? cfg : {},
+      signal: controller.signal,
+      matchesRoute: async () => true,
+      preparePrivateAudience: async () => ({ assertCurrent() {} }),
+    });
+    receive({ ...peer, userId: "@other:example.test" }, request);
+    receive(peer, { ...request, room_id: "!other:example.test" });
+    expect(send).not.toHaveBeenCalled();
+    receive(peer, request);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(send).toHaveBeenCalledWith(peer, {
+      ...request, kind: "response", assistant: true,
+    }, expect.any(Function));
+    const assertCurrent = send.mock.lastCall?.[2];
+    allowed = false;
+    expect(assertCurrent).toThrow("admission changed");
+  });
+});

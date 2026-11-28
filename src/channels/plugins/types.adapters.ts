@@ -91,6 +91,17 @@ export type ChannelConfigAdapter<ResolvedAccount> = {
     /** Operator's physical device label. The transport's name stays independent. */
     inventory?: Readonly<{ name: string; kind: string }>;
   }[];
+  /** Input-only inventory records. They never carry a Node or a tool grant. */
+  listPersonalInputDevices?: (
+    cfg: OpenClawConfig,
+    agentId: string,
+  ) => readonly {
+    accountId: string;
+    senderId: string;
+    id: string;
+    name: string;
+    kind: string;
+  }[];
   /** Operational account preparation; preferred over the synchronous compatibility hook. */
   resolveAccountAsync?: (
     cfg: OpenClawConfig,

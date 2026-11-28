@@ -53,6 +53,7 @@ function validateAdmission(value: MatrixRtcAdmission, index: number): MatrixRtcA
     roomId,
     userId,
     agentId,
+    ...(value.inputDevices ? { inputDevices: value.inputDevices } : {}),
     ...(value.nodeDevices ? { nodeDevices: value.nodeDevices } : {}),
   };
 }

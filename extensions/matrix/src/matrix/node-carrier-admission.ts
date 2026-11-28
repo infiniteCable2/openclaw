@@ -4,7 +4,7 @@ import { resolveMatrixAccountConfig } from "./account-config.js";
 import type { createDirectRoomTracker } from "./monitor/direct.js";
 import type { MatrixNodeCarrierFacade, MatrixNodePeer } from "./sdk/matrix-node-carrier.js";
 
-function resolveEnabledCarrierAccount(cfg: CoreConfig, accountId: string) {
+export function resolveEnabledMatrixRtcAccount(cfg: CoreConfig, accountId: string) {
   if (
     cfg.channels?.matrix?.enabled === false ||
     (!findMatrixAccountEntry(cfg, accountId) && !hasImplicitMatrixAccountConfig(cfg, accountId))
@@ -26,7 +26,7 @@ export function listMatrixPersonalNodeBindings(
   accountIds: readonly string[],
 ) {
   return accountIds.flatMap((accountId) => {
-    const account = resolveEnabledCarrierAccount(cfg, accountId);
+    const account = resolveEnabledMatrixRtcAccount(cfg, accountId);
     const rooms = new Set<string>();
     return (account?.rtc?.admissions ?? []).flatMap((row) => {
       // The live carrier selects the first admission for a room.
@@ -45,6 +45,26 @@ export function listMatrixPersonalNodeBindings(
   });
 }
 
+export function listMatrixPersonalInputDevices(
+  cfg: CoreConfig,
+  agentId: string,
+  accountIds: readonly string[],
+) {
+  return accountIds.flatMap((accountId) =>
+    (resolveEnabledMatrixRtcAccount(cfg, accountId)?.rtc?.admissions ?? []).flatMap((row) =>
+      row.agentId === agentId
+        ? (row.inputDevices ?? []).map(({ id, name, kind }) => ({
+            accountId,
+            senderId: row.userId,
+            id,
+            name,
+            kind,
+          }))
+        : [],
+    ),
+  );
+}
+
 export function createMatrixNodeCarrierAdmission(params: {
   currentConfig(): CoreConfig;
   accountId: string;
@@ -61,7 +81,7 @@ export function createMatrixNodeCarrierAdmission(params: {
     if (params.signal.aborted || !params.client.isEncryptedDirectRoom(roomId, peer.userId)) {
       return undefined;
     }
-    const account = resolveEnabledCarrierAccount(params.currentConfig(), params.accountId);
+    const account = resolveEnabledMatrixRtcAccount(params.currentConfig(), params.accountId);
     const row = account?.rtc?.admissions?.find((entry) => entry.roomId === roomId);
     const device = row?.nodeDevices?.find((entry) => entry.deviceId === peer.deviceId);
     return row?.userId === peer.userId && device

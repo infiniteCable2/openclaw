@@ -24,6 +24,7 @@ export type MatrixRtcIncomingMediaKey = {
   userId: string;
   deviceId: string;
   memberId: string;
+  verifiedDevice?: boolean;
   index: number;
   key: Uint8Array<ArrayBuffer>;
   receivedAt: number;
@@ -159,6 +160,9 @@ export function createMatrixRtcClientFacade(client: MatrixJsClient): MatrixRtcCl
             userId: message.sender,
             deviceId: member.claimed_device_id,
             memberId,
+            verifiedDevice:
+              encryptionInfo.senderVerified === true &&
+              encryptionInfo.senderDevice === member.claimed_device_id,
             index: keys.index,
             key,
             receivedAt: Date.now(),

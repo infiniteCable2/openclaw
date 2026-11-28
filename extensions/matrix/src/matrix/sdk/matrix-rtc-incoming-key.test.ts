@@ -16,6 +16,7 @@ function createHarness() {
 function incomingKeyPayload(params: {
   encrypted: boolean;
   senderDevice?: string;
+  senderVerified?: boolean;
   keyBytes?: number;
 }) {
   return {
@@ -34,7 +35,7 @@ function incomingKeyPayload(params: {
           sender: "@owner:example.test",
           senderDevice: params.senderDevice ?? "OWNERDEVICE",
           senderCurve25519KeyBase64: "curve-key",
-          senderVerified: false,
+          senderVerified: params.senderVerified ?? false,
         }
       : null,
   };
@@ -58,6 +59,7 @@ describe("MatrixRTC incoming key facade", () => {
         userId: "@owner:example.test",
         deviceId: "OWNERDEVICE",
         memberId: "owner-member",
+        verifiedDevice: false,
         index: 7,
         key: Uint8Array.from({ length: keyBytes }, () => 3),
         sentAt: 123,
@@ -65,6 +67,22 @@ describe("MatrixRTC incoming key facade", () => {
     );
     dispose();
     expect(harness.emitter.listenerCount(ClientEvent.ReceivedToDeviceMessage)).toBe(0);
+  });
+
+  it("marks the caller only when SDK verification identifies that media-key sender device", () => {
+    const harness = createHarness();
+    const listener = vi.fn();
+    harness.facade.onIncomingMediaKey(listener);
+
+    const event = incomingKeyPayload({ encrypted: true, senderVerified: true });
+    harness.emitter.emit(ClientEvent.ReceivedToDeviceMessage, event);
+    harness.emitter.emit(ClientEvent.ReceivedToDeviceMessage, {
+      ...event,
+      encryptionInfo: { ...event.encryptionInfo, senderDevice: undefined },
+    });
+
+    expect(listener).toHaveBeenNthCalledWith(1, expect.objectContaining({ verifiedDevice: true }));
+    expect(listener).toHaveBeenNthCalledWith(2, expect.objectContaining({ verifiedDevice: false }));
   });
 
   it.each([16, 32])("rejects clear or device-mismatched %i-byte media keys", (keyBytes) => {

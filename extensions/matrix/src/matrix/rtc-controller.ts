@@ -307,6 +307,7 @@ export function registerMatrixRtcController(params: {
         params.logger.info("matrix rtc: transport verified");
 
         const meetingSessionId = randomUUID();
+        let callerDeviceVerified = false;
         const agentProfile = resolveMatrixRtcAgentProfile(params.config, admission.agentId);
         const speechProfile = resolveTalkSpeechAgentProfile(cfg, admission.agentId);
         const { bindings, nodeInvokeScope } = createMatrixRtcConversationBindings({
@@ -319,6 +320,7 @@ export function registerMatrixRtcController(params: {
             conversationId: meetingSessionId,
             sourceSessionKey: route.sessionKey,
             remoteMembership: remote,
+            isCallerDeviceVerified: () => callerDeviceVerified,
             preparePrivateAudience: params.preparePrivateAudience,
             assertCurrent: () => {
               assertCurrentMembership();
@@ -506,6 +508,7 @@ export function registerMatrixRtcController(params: {
             index: incoming.index,
             key: Uint8Array.from(incoming.key),
           };
+          callerDeviceVerified ||= incoming.verifiedDevice === true;
           acceptMediaKey(mediaKey);
           params.logger.info("matrix rtc: encrypted remote media key accepted");
         };

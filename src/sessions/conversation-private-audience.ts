@@ -7,6 +7,9 @@ import { captureConsistentConversationParticipant } from "./session-participant-
 
 const audienceInput = Symbol.for("openclaw.conversationPrivateAudience");
 
+/** An inventory reference for display and interpretation, never command authority. */
+export type ConversationSourceDeviceLabel = Readonly<{ id?: string; name: string; kind: string }>;
+
 /** Process-local, host-bound recipient evidence. Never a historical read permission. */
 export type ConversationPrivateAudience = Readonly<{
   agentId: string;
@@ -17,6 +20,7 @@ export type ConversationPrivateAudience = Readonly<{
   participant: SessionParticipantIdentity;
   /** Live input attribution. Idle read-ahead and recovery do not carry this field. */
   sourceDeviceId?: string;
+  sourceDeviceLabel?: ConversationSourceDeviceLabel;
   /** Original native principal basis for fresh requalification after restart, never a grant. */
   restartSource?: ConversationRecipientRestartSource;
   assertCurrent(): void;
@@ -157,6 +161,10 @@ export function collectConversationPrivateAudiences(
   const sourceDeviceId = values.every((value) => value?.sourceDeviceId === first.sourceDeviceId)
     ? first.sourceDeviceId
     : undefined;
+  const sourceDeviceLabel =
+    values.every((value) => isDeepStrictEqual(value?.sourceDeviceLabel, first.sourceDeviceLabel))
+      ? first.sourceDeviceLabel
+      : undefined;
   return Object.freeze({
     agentId: first.agentId,
     sessionKey: first.sessionKey,
@@ -166,6 +174,7 @@ export function collectConversationPrivateAudiences(
     participant,
     restartSource,
     sourceDeviceId,
+    sourceDeviceLabel,
     assertCurrent: check,
     retain() {
       check();

@@ -148,8 +148,9 @@ Room allowlist keys (`groups`, legacy `rooms`) should be room IDs or aliases. Pl
   the exact Matrix device, native Node, agent and active session. Enable
   `allowCrossChannelAccess` for an explicitly shared Node to keep a separate
   encrypted link open outside calls. Private cross-channel turns can read device
-  status and assigned go-e charger data over that link. All other commands
-  require the current call from that device and their existing command grants.
+  status, explicitly enabled location and sensor data, and assigned go-e charger
+  data over that link. Commands that require the current Assistant Voice
+  session keep their existing admission and command grants.
   The optional `inventory: { name: "Example Phone", kind: "phone" }` on a pinned
   entry sets the physical device label and category in private device inventory.
   The paired device ID and transport name remain independent of that label.
@@ -157,6 +158,11 @@ Room allowlist keys (`groups`, legacy `rooms`) should be room IDs or aliases. Pl
   inventory can report approved features under `waitingActions`. The list
   describes the pairing. Live Android grants and the current turn determine
   which tools appear under `actions` and can run.
+  An admission can also list `inputDevices` with `deviceId`, an `input-`-prefixed `id`, `name`,
+  and `kind` for Matrix clients that only identify an input source. The
+  configured inventory entry appears in eligible private conversations with
+  an empty action list. The verified source is per-turn context and grants no
+  commands.
   This requires a client that supports the encrypted Matrix Node carrier.
 
 ### Access and policy
@@ -227,6 +233,12 @@ Room allowlist keys (`groups`, legacy `rooms`) should be room IDs or aliases. Pl
 ## MatrixRTC audio calls
 
 MatrixRTC call handling is an explicit opt-in. It uses the shared OpenClaw meeting audio engine for streaming transcription, agent turns, and queued speech output, while a separately installed native media bridge handles LiveKit audio and per-participant MatrixRTC encryption keys.
+
+The Matrix Assistant room picker can confirm a configured encrypted direct
+chat before launching a call or pairing a Node. The room state
+`io.openclaw.assistant.capability.v1` supplies the Gateway's Matrix device ID
+for routing. The picker confirms the matched room only after a fresh encrypted,
+verified to-device reply. The running call has its own admission checks.
 
 Assistant Voice clients that offer `talk_events: true` in the version 1 `io.openclaw.conversation` membership receive the native Talk session ID with the ready response. OpenClaw sends activity and input outcomes as encrypted `io.openclaw.conversation.talk` events to the admitted caller device, scoped to the current room and call request. The SDK queues this optional display information independently of audio. Clients without the offer continue using the existing readiness behavior.
 

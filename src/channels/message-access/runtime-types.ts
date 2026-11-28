@@ -1,4 +1,5 @@
 import type { AccessGroupConfig } from "../../config/types.access-groups.js";
+import type { ConversationSourceDeviceLabel } from "../../sessions/conversation-private-audience.js";
 import type { InboundEventKind } from "../inbound-event/kind.js";
 import type { IdentifierAuthentication } from "./identifier-authentication.js";
 import type {
@@ -203,6 +204,7 @@ export type ResolveChannelMessageIngressParams = {
     assertCurrent: () => void;
     /** Verified device that produced this specific live input, used for target selection. */
     sourceDeviceId?: string;
+    sourceDeviceLabel?: ConversationSourceDeviceLabel;
   };
   policy: ChannelIngressPolicyInput;
   /** Raw direct-message allowlist entries. */

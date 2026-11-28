@@ -13,6 +13,7 @@ export const MATRIX_NODE_CARRIER_METHODS = [
   "node.pluginTools.update",
 ] as const;
 const SHARED_READ_COMMANDS: ReadonlySet<unknown> = new Set([
+  "device.sensors.read",
   "device.status",
   "location.get",
   NODE_NETWORK_DEVICE_READ_COMMAND,
@@ -31,7 +32,6 @@ const ANDROID_TOOLBOX_COMMANDS: ReadonlySet<unknown> = new Set([
   "clock.timer.dismiss",
   "clock.timer.set",
   "clock.timer.show",
-  "device.sensors.read",
   "maps.search",
   "maps.directions",
   "maps.navigate",

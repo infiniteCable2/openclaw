@@ -22,6 +22,7 @@ import {
   type MatrixResolvedAllowlistEntry,
 } from "./monitor/config.js";
 import type { createDirectRoomTracker } from "./monitor/direct.js";
+import { resolveMatrixInputDevice } from "./input-device.js";
 import { projectMatrixInboundRoute, resolveMatrixBindingRef } from "./monitor/route.js";
 import { findMatrixRtcAdmission, resolveMatrixRtcConfig } from "./rtc-config.js";
 import { resolveMatrixSenderParticipant } from "./sender-identity.js";
@@ -47,6 +48,8 @@ type MatrixRtcInputSourceParams = {
   /** Final native conversation target, selected before any original input is admitted. */
   dispatchSessionKey: string;
   remoteMembership: Pick<CallMembership, "userId" | "deviceId" | "memberId" | "rtcBackendIdentity">;
+  /** The controller observed a media key authenticated to this exact caller device. */
+  isCallerDeviceVerified?: () => boolean;
   /** Revalidate the original SDK session, membership, slot and controller call incarnation. */
   assertCurrent: () => void;
   /** Account-owned room privacy, deliberately independent of the call's audio lifetime. */
@@ -217,7 +220,8 @@ export function createMatrixRtcConversationInputSource(
       dangerouslyAllowNameMatching: account.dangerouslyAllowNameMatching,
       accessGroups: cfg.accessGroups,
     });
-    return { cfg, allowlists, dmPolicy, policyKey, route: route?.route, routeParams };
+    const sourceDevice = resolveMatrixInputDevice(admission, membership.deviceId);
+    return { cfg, allowlists, dmPolicy, policyKey, sourceDevice, route: route?.route, routeParams };
   };
   // Validate the account immediately; connection preparation then checks the
   // native dispatch owner before acquiring providers, without a synthetic input.
@@ -259,6 +263,10 @@ export function createMatrixRtcConversationInputSource(
     assertCurrent();
     const privateAudience = await preparePrivateAudience({ roomId, senderId });
     assertCurrent();
+    const sourceDevice =
+      privateAudience && messageId !== undefined && params.isCallerDeviceVerified?.()
+        ? selected.sourceDevice
+        : undefined;
     const scope = {
       channelId: "matrix",
       accountId,
@@ -279,7 +287,13 @@ export function createMatrixRtcConversationInputSource(
       subject: { stableId: senderId },
       conversation: scope.conversation,
       contextBinding: scope.binding,
-      privateAudience,
+      privateAudience:
+        privateAudience && sourceDevice
+          ? {
+              assertCurrent: privateAudience.assertCurrent,
+              ...sourceDevice,
+            }
+          : privateAudience,
       event: { kind: "conversation", authMode: "inbound", mayPair: false },
       policy: { dmPolicy: selected.dmPolicy, groupPolicy: "disabled" },
       accessGroups: selected.cfg.accessGroups,

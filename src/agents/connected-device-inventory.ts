@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { listChannelPlugins } from "../channels/plugins/index.js";
 import type { listConnectedNodePluginTools } from "../gateway/node-plugin-tool-snapshot.js";
 import { captureMatrixNodeCarrierRunScope } from "../gateway/server/matrix-node-carrier-authority.js";
+import { pairedDeviceInventoryId } from "../infra/paired-device-inventory-id.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
 import type { createPluginToolAllowlist } from "../plugins/tool-grant-allowlist.js";
@@ -43,10 +43,6 @@ type PairedDeviceActions = DeviceActions & {
   waitingActions?: readonly string[];
   sourceDevice?: true;
 };
-
-function pairedDeviceInventoryId(nodeId: string): string {
-  return "paired-" + createHash("sha256").update(nodeId).digest("hex").slice(0, 24);
-}
 
 /** Assemble discovery from the same approved tools and native conversation as dispatch. */
 export function prepareConnectedDeviceInventory(
@@ -111,7 +107,10 @@ export function prepareConnectedDeviceInventory(
     }
     const config = scope.gateway.getRuntimeConfig();
     return listChannelPlugins().some((plugin) =>
-      Boolean(plugin.config.listPersonalNodeBindings?.(config, scope.agentId).length),
+      Boolean(
+        plugin.config.listPersonalNodeBindings?.(config, scope.agentId).length ||
+        plugin.config.listPersonalInputDevices?.(config, scope.agentId).length,
+      ),
     );
   };
 
@@ -122,16 +121,18 @@ export function prepareConnectedDeviceInventory(
     signal?: AbortSignal,
   ) => {
     const scope = readPersonalInventoryScope();
-    const nodes = scope
+    const [nodes, inputDevices] = scope
       ? await import("../gateway/personal-node-inventory.js")
-          .then(({ readPersonalNodeInventory }) => readPersonalNodeInventory(scope))
+          .then(({ readPersonalInputDevices, readPersonalNodeInventory }) =>
+            Promise.all([readPersonalNodeInventory(scope), readPersonalInputDevices(scope)]),
+          )
           .catch((error: unknown) => {
             log.debug(
               `Paired device lookup failed: ${error instanceof Error ? error.name : "unknown"}`,
             );
-            return [];
+            return [[], []] as const;
           })
-      : [];
+      : [[], []] as const;
     signal?.throwIfAborted();
     if (
       !isCallerCurrent() ||
@@ -185,12 +186,22 @@ export function prepareConnectedDeviceInventory(
       }
       paired.set(node.nodeId, device);
     }
-    return [...paired].flatMap(([nodeId, info]) => {
+    const pairedDevices = [...paired].flatMap(([nodeId, info]) => {
       const id = pairedDeviceInventoryId(nodeId);
       return requested === undefined || requested === id
         ? [{ id, ...info, kind: info.kind ?? "paired_device" }]
         : [];
     });
+    return [
+      ...pairedDevices,
+      ...inputDevices
+        .filter((device) => requested === undefined || device.id === requested)
+        .map((device) => ({
+          ...device,
+          actions: [],
+          actionAvailability: "no_actions_available" as const,
+        })),
+    ];
   };
 
   return {
@@ -285,7 +296,14 @@ export function prepareConnectedDeviceInventory(
           if (requested !== undefined && typeof requested !== "string") {
             return result;
           }
-          const devices = await projectDevices(isCallable, requested, false, signal);
+          const managedIds = new Set(
+            result.details.devices.flatMap((entry: unknown) =>
+              isRecord(entry) && typeof entry.id === "string" ? [entry.id] : [],
+            ),
+          );
+          const devices = (await projectDevices(isCallable, requested, false, signal)).filter(
+            (entry) => !managedIds.has(entry.id),
+          );
           return devices.length
             ? {
                 ...result,
@@ -325,13 +343,18 @@ export function prepareConnectedDeviceInventory(
       return bindAgentToolAvailability(
         {
           name: CONNECTED_DEVICE_INVENTORY,
-          label: "Paired Devices",
+          label: "Connected Device Inventory",
           description:
-            "List assigned paired devices, their action availability and callable tools. " +
+            "List assigned paired or input-only devices, their action availability and callable tools. " +
             PAIRED_DEVICE_GUIDANCE,
           parameters: {
             type: "object",
-            properties: { device: { type: "string", pattern: "^paired-[a-f0-9]{24}$" } },
+            properties: {
+              device: {
+                type: "string",
+                pattern: "^(?:paired-[a-f0-9]{24}|input-[a-z0-9][a-z0-9_-]{0,57})$",
+              },
+            },
             additionalProperties: false,
           },
           async execute(_toolCallId, args, signal) {
@@ -340,7 +363,7 @@ export function prepareConnectedDeviceInventory(
             }
             const requested = isRecord(args) ? args.device : undefined;
             if (requested !== undefined && typeof requested !== "string") {
-              throw new Error("Device must be a paired device ID.");
+              throw new Error("Device must be an ID from this inventory.");
             }
             return jsonResult({
               devices: await projectDevices(isCallable, requested, true, signal),

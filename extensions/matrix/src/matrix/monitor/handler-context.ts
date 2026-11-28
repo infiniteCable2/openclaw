@@ -9,6 +9,7 @@ import {
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveMatrixAccountConfig } from "../account-config.js";
+import { resolveMatrixInputDevice } from "../input-device.js";
 import { resolveMatrixReplyToEventId } from "../relations.js";
 import { resolveMatrixAckReactionConfig } from "./ack-config.js";
 import { resolveMatrixAllowListMatch } from "./allowlist.js";
@@ -188,17 +189,12 @@ export async function resolveMatrixInboundContext(config: {
   const admission = rtc?.enabled
     ? rtc.admissions?.find((entry) => entry.roomId === roomId)
     : undefined;
-  const assignedDevices =
-    admission?.userId === senderId && admission.agentId === _route.agentId
-      ? admission.nodeDevices?.filter((entry) => entry.nodeId)
+  const sourceDevice =
+    admission?.userId === senderId &&
+    admission.agentId === _route.agentId &&
+    (admission.inputDevices?.length || admission.nodeDevices?.some((entry) => entry.nodeId))
+      ? resolveMatrixInputDevice(admission, await client.getVerifiedMessageDeviceId(roomId, event))
       : undefined;
-  const matrixDeviceId = assignedDevices?.length
-    ? await client.getVerifiedMessageDeviceId(roomId, event)
-    : undefined;
-  const matched = matrixDeviceId
-    ? assignedDevices?.filter((entry) => entry.deviceId === matrixDeviceId)
-    : undefined;
-  const sourceDeviceId = matched?.length === 1 ? matched[0]?.nodeId : undefined;
   const channelIngress = await resolveMessageIngress(
     {
       agentId: _route.agentId,
@@ -212,8 +208,11 @@ export async function resolveMatrixInboundContext(config: {
       id: roomId,
       threadId: threadTarget,
     },
-    privateAudience && sourceDeviceId
-      ? { assertCurrent: privateAudience.assertCurrent, sourceDeviceId }
+    privateAudience && sourceDevice
+      ? {
+          assertCurrent: privateAudience.assertCurrent,
+          ...sourceDevice,
+        }
       : privateAudience,
   );
   const ctxPayload = core.channel.inbound.buildContext({

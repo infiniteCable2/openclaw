@@ -322,6 +322,53 @@ describe("MatrixRTC text-free conversation admission", () => {
       expect(() => proof!.assertCurrent()).toThrow("Private room audience revoked");
     });
   });
+
+  it("attributes real inputs to one verified caller device without changing room privacy", async () => {
+    await withSource(async ({ matrix, createSource, resolve, endCall, revokeAudience }) => {
+      const nodeId = "a".repeat(64);
+      const devices = [{ deviceId: remoteMembership.deviceId, nodeId }];
+      matrix.rtc!.admissions![0]!.nodeDevices = devices;
+      let deviceVerified = false;
+      const source = createSource({ isCallerDeviceVerified: () => deviceVerified });
+
+      await source.admitInput(input);
+      expect(resolve.mock.lastCall?.[0].privateAudience?.sourceDeviceId).toBeUndefined();
+      deviceVerified = true;
+      await source.prepareConnection?.();
+      expect(resolve.mock.lastCall?.[0].privateAudience?.sourceDeviceId).toBeUndefined();
+      await source.admitInput({ ...input, inputId: "verified" });
+      const proof = resolve.mock.lastCall?.[0].privateAudience;
+      expect(proof?.sourceDeviceId).toBe(nodeId);
+
+      devices.push({ deviceId: remoteMembership.deviceId, nodeId: "b".repeat(64) });
+      await source.admitInput({ ...input, inputId: "ambiguous" });
+      expect(resolve.mock.lastCall?.[0].privateAudience?.sourceDeviceId).toBeUndefined();
+      endCall();
+      expect(() => proof!.assertCurrent()).not.toThrow();
+      revokeAudience();
+      expect(() => proof!.assertCurrent()).toThrow("Private room audience revoked");
+    });
+  });
+
+  it("projects an input-only device without attaching Node authority", async () => {
+    await withSource(async ({ matrix, createSource, resolve }) => {
+      matrix.rtc!.admissions![0]!.inputDevices = [{
+        deviceId: remoteMembership.deviceId,
+        id: "input-example",
+        name: "Example browser",
+        kind: "computer",
+      }];
+      const source = createSource({ isCallerDeviceVerified: () => true });
+      await source.admitInput(input);
+      const proof = resolve.mock.lastCall?.[0].privateAudience;
+      expect(proof?.sourceDeviceId).toBeUndefined();
+      expect(proof?.sourceDeviceLabel).toEqual({
+        id: "input-example",
+        name: "Example browser",
+        kind: "computer",
+      });
+    });
+  });
   it("admits each user, steering and greeting input through the original native owner", async () => {
     await withSource(async ({ source, resolve, admit, readStore, dispatchSessionKey }) => {
       const admissions = [];

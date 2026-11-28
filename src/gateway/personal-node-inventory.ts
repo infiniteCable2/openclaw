@@ -10,6 +10,42 @@ import { resolveNodeCommandAllowlist } from "./node-command-policy.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 import { isMatrixNodeCarrierCommand } from "./server/matrix-node-carrier-policy.js";
 
+export async function readPersonalInputDevices(params: {
+  gateway: GatewayRequestContext;
+  agentId: string;
+  profileId: string;
+}) {
+  const { gateway, agentId, profileId } = params;
+  const config = gateway.getRuntimeConfig();
+  const assignments = listChannelPlugins().flatMap((plugin) =>
+    (plugin.config.listPersonalInputDevices?.(config, agentId) ?? []).map((device) => ({
+      device,
+      channelId: plugin.id,
+    })),
+  );
+  const devices = new Map<string, { id: string; name: string; kind: string } | undefined>();
+  if (!assignments.length) {
+    return [];
+  }
+  const links = await listCanonicalUserChannelIdentities(profileId);
+  const linked = new Set(links.map((link) => userChannelIdentitySubject(link.identity)));
+  if (gateway.getRuntimeConfig() !== config) {
+    return [];
+  }
+  for (const { device: { accountId, senderId, id, name, kind }, channelId } of assignments) {
+    if (linked.has(userChannelIdentitySubject({ channelId, accountId, senderId }))) {
+      const previous = devices.get(id);
+      devices.set(
+        id,
+        !devices.has(id) || (previous?.name === name && previous.kind === kind)
+          ? { id, name, kind }
+          : undefined,
+      );
+    }
+  }
+  return [...devices.values()].filter((device) => device !== undefined);
+}
+
 /** A configured pairing may be listed across the same person's private conversations. */
 export async function readPersonalNodeInventory(params: {
   gateway: GatewayRequestContext;

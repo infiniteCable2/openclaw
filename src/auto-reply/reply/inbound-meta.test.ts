@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildCurrentInboundPrompt } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import type { SessionEntry, SessionGoalStatus } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { bindConversationPrivateAudience } from "../../sessions/conversation-private-audience.js";
 import { withEnv } from "../../test-utils/env.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { TemplateContext } from "../templating.js";
@@ -47,6 +48,38 @@ function parseUntrustedJsonBlock(text: string, label: string): unknown {
 function parseConversationInfoPayload(text: string): Record<string, unknown> {
   return parseUntrustedJsonBlock(text, "Conversation info:") as Record<string, unknown>;
 }
+
+it("presents a verified input device directly in current-turn metadata", () => {
+  const ctx: TemplateContext = {
+    ChatType: "direct",
+    OriginatingChannel: "matrix",
+    MessageSid: "example-message",
+  };
+  const read = () => parseConversationInfoPayload(buildInboundUserContextPrefix(ctx));
+  expect(read().source_device).toBeUndefined();
+  let current = true;
+  bindConversationPrivateAudience(ctx, {
+    agentId: "main",
+    sessionKey: "example-session",
+    channelId: "matrix",
+    accountId: "default",
+    nativeChannelId: "example-room",
+    participant: { type: "profile", id: "example-profile" },
+    sourceDeviceLabel: { id: "input-example", name: "Example phone", kind: "phone" },
+    assertCurrent() {
+      if (!current) {
+        throw new Error("revoked");
+      }
+    },
+  });
+  expect(read().source_device).toEqual({
+    id: "input-example",
+    name: "Example phone",
+    kind: "phone",
+  });
+  current = false;
+  expect(read().source_device).toBeUndefined();
+});
 
 function parseReplyPayload(text: string): Record<string, unknown> {
   return parseUntrustedJsonBlock(text, "Reply target of current user message:") as Record<

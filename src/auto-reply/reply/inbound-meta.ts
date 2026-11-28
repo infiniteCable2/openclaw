@@ -12,6 +12,7 @@ import { resolveSessionGoalDisplayState } from "../../config/sessions/goals.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { buildDeliveryFormatPrompt } from "../../infra/outbound/delivery-format-prompt.js";
+import { readConversationPrivateAudience } from "../../sessions/conversation-private-audience.js";
 import type { EnvelopeFormatOptions } from "../envelope.js";
 import { formatAgentEnvelopeTimestamp } from "../envelope.js";
 import { getRequesterProfile } from "../requester-profile.js";
@@ -371,6 +372,22 @@ export function buildInboundMetaSystemPrompt(
   return deliveryFormat ? `${messageContext}\n${deliveryFormat}` : messageContext;
 }
 
+function readInboundSourceDevice(ctx: TemplateContext) {
+  const source = readConversationPrivateAudience(ctx);
+  if (!source?.sourceDeviceLabel) {
+    return undefined;
+  }
+  try {
+    source.assertCurrent();
+  } catch {
+    return undefined;
+  }
+  const name = normalizePromptMetadataString(source.sourceDeviceLabel.name);
+  const kind = normalizePromptMetadataString(source.sourceDeviceLabel.kind);
+  const id = normalizePromptMetadataString(source.sourceDeviceLabel.id);
+  return name && kind ? { ...(id && { id }), name, kind } : undefined;
+}
+
 /** Builds per-turn context with host-generated structural facts and untrusted human content. */
 export function buildInboundUserContextPrefix(
   ctx: TemplateContext,
@@ -486,6 +503,7 @@ export function buildInboundUserContextPrefix(
         : undefined,
     timestamp: timestampStr,
     source_modality: resolveInboundSourceModality(ctx),
+    source_device: readInboundSourceDevice(ctx),
     group_subject: normalizePromptMetadataString(ctx.GroupSubject),
     group_channel: normalizePromptMetadataString(ctx.GroupChannel),
     group_space: normalizePromptMetadataString(ctx.GroupSpace),

@@ -14,7 +14,7 @@ import {
   type ResolvedMatrixAccount,
 } from "./matrix/accounts.js";
 import { normalizeMatrixAllowList } from "./matrix/monitor/allowlist.js";
-import { listMatrixPersonalNodeBindings } from "./matrix/node-carrier-admission.js";
+import { listMatrixPersonalInputDevices, listMatrixPersonalNodeBindings } from "./matrix/node-carrier-admission.js";
 import { createMatrixSetupWizardProxy, matrixSetupContract } from "./setup-core.js";
 
 const matrixSetupWizard = createMatrixSetupWizardProxy(async () => ({
@@ -82,6 +82,8 @@ export const matrixPluginBase = {
     resolveAccountAsync: adaptScopedAccountAccessor(resolveMatrixAccountAsync),
     listPersonalNodeBindings: (cfg, agentId) =>
       listMatrixPersonalNodeBindings(cfg, agentId, listMatrixAccountIds(cfg)),
+    listPersonalInputDevices: (cfg, agentId) =>
+      listMatrixPersonalInputDevices(cfg, agentId, listMatrixAccountIds(cfg)),
     isConfigured: (account) => account.configured,
     describeAccount: (account) =>
       describeAccountSnapshot({
