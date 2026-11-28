@@ -198,7 +198,7 @@ export async function resolveMatrixInboundContext(config: {
   const matched = matrixDeviceId
     ? assignedDevices?.filter((entry) => entry.deviceId === matrixDeviceId)
     : undefined;
-  const sourceDeviceId = matched?.length === 1 ? matched[0].nodeId : undefined;
+  const sourceDeviceId = matched?.length === 1 ? matched[0]?.nodeId : undefined;
   const channelIngress = await resolveMessageIngress(
     {
       agentId: _route.agentId,
