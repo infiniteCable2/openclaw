@@ -161,10 +161,11 @@ export function collectConversationPrivateAudiences(
   const sourceDeviceId = values.every((value) => value?.sourceDeviceId === first.sourceDeviceId)
     ? first.sourceDeviceId
     : undefined;
-  const sourceDeviceLabel =
-    values.every((value) => isDeepStrictEqual(value?.sourceDeviceLabel, first.sourceDeviceLabel))
-      ? first.sourceDeviceLabel
-      : undefined;
+  const sourceDeviceLabel = values.every((value) =>
+    isDeepStrictEqual(value?.sourceDeviceLabel, first.sourceDeviceLabel),
+  )
+    ? first.sourceDeviceLabel
+    : undefined;
   return Object.freeze({
     agentId: first.agentId,
     sessionKey: first.sessionKey,

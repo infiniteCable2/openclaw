@@ -132,7 +132,7 @@ export function prepareConnectedDeviceInventory(
             );
             return [[], []] as const;
           })
-      : [[], []] as const;
+      : ([[], []] as const);
     signal?.throwIfAborted();
     if (
       !isCallerCurrent() ||

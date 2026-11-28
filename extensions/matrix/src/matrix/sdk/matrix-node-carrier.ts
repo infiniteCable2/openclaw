@@ -138,11 +138,7 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
     subscribe(listener: (peer: MatrixNodePeer, message: MatrixNodeCarrierMessage) => void) {
       return subscribe(readVerifiedMatrixNodeEvent, listener);
     },
-    send(
-      peer: MatrixNodePeer,
-      message: MatrixNodeCarrierMessage,
-      assertCurrent: () => void,
-    ) {
+    send(peer: MatrixNodePeer, message: MatrixNodeCarrierMessage, assertCurrent: () => void) {
       return send(MATRIX_NODE_CARRIER_EVENT, peer, message, assertCurrent);
     },
     subscribeAssistantCapability(

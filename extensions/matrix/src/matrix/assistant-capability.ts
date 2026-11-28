@@ -34,7 +34,7 @@ export function registerMatrixAssistantCapability(params: {
     pending.add(key);
     void (async () => {
       const audience = await params.preparePrivateAudience({ roomId, senderId: peer.userId });
-      if (!audience || !await params.matchesRoute(roomId, peer.userId, admission.agentId)) {
+      if (!audience || !(await params.matchesRoute(roomId, peer.userId, admission.agentId))) {
         return;
       }
       const assertCurrent = () => {

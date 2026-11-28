@@ -32,7 +32,10 @@ export async function readPersonalInputDevices(params: {
   if (gateway.getRuntimeConfig() !== config) {
     return [];
   }
-  for (const { device: { accountId, senderId, id, name, kind }, channelId } of assignments) {
+  for (const {
+    device: { accountId, senderId, id, name, kind },
+    channelId,
+  } of assignments) {
     if (linked.has(userChannelIdentitySubject({ channelId, accountId, senderId }))) {
       const previous = devices.get(id);
       devices.set(

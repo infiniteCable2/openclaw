@@ -352,12 +352,14 @@ describe("MatrixRTC text-free conversation admission", () => {
 
   it("projects an input-only device without attaching Node authority", async () => {
     await withSource(async ({ matrix, createSource, resolve }) => {
-      matrix.rtc!.admissions![0]!.inputDevices = [{
-        deviceId: remoteMembership.deviceId,
-        id: "input-example",
-        name: "Example browser",
-        kind: "computer",
-      }];
+      matrix.rtc!.admissions![0]!.inputDevices = [
+        {
+          deviceId: remoteMembership.deviceId,
+          id: "input-example",
+          name: "Example browser",
+          kind: "computer",
+        },
+      ];
       const source = createSource({ isCallerDeviceVerified: () => true });
       await source.admitInput(input);
       const proof = resolve.mock.lastCall?.[0].privateAudience;

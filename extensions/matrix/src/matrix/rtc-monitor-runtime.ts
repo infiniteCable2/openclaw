@@ -67,33 +67,36 @@ export async function registerMatrixRtcMonitor(
           dmSessionScope: params.accountConfig.dm?.sessionScope,
           resolveAgentRoute: params.runtime.channel.routing.resolveAgentRoute,
         });
-        return route.route.agentId === agentId && route.bindingOwnerAvailable &&
-          !route.configuredBinding && !route.pluginId;
+        return (
+          route.route.agentId === agentId &&
+          route.bindingOwnerAvailable &&
+          !route.configuredBinding &&
+          !route.pluginId
+        );
       },
     });
     disposeAssistantRoomAvailable = params.client.matrixRtc.onRoomAvailable(publishHints);
-    const node =
-      host?.attachGateway
-        ? registerMatrixNodeCarrier({
+    const node = host?.attachGateway
+      ? registerMatrixNodeCarrier({
+          client,
+          signal: params.abortSignal,
+          attachGateway: host.attachGateway,
+          admit: createMatrixNodeCarrierAdmission({
+            currentConfig,
+            accountId: params.accountId,
             client,
             signal: params.abortSignal,
-            attachGateway: host.attachGateway,
-            admit: createMatrixNodeCarrierAdmission({
-              currentConfig,
-              accountId: params.accountId,
-              client,
-              signal: params.abortSignal,
-              preparePrivateAudience: params.preparePrivateAudience,
-              bindNodeConnection: (peer, roomId, agentId) =>
-                rtc.bindNodeConnection({
-                  roomId,
-                  agentId,
-                  userId: peer.userId,
-                  deviceId: peer.deviceId,
-                }),
-            }),
-          })
-        : undefined;
+            preparePrivateAudience: params.preparePrivateAudience,
+            bindNodeConnection: (peer, roomId, agentId) =>
+              rtc.bindNodeConnection({
+                roomId,
+                agentId,
+                userId: peer.userId,
+                deviceId: peer.deviceId,
+              }),
+          }),
+        })
+      : undefined;
     return {
       startExisting() {
         rtc.startExisting();

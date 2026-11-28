@@ -52,7 +52,7 @@ describe("Matrix Assistant capability", () => {
         sendAssistantCapability: send,
       },
       accountId: "default",
-      currentConfig: () => allowed ? cfg : {},
+      currentConfig: () => (allowed ? cfg : {}),
       signal: controller.signal,
       matchesRoute: async () => true,
       preparePrivateAudience: async () => ({ assertCurrent() {} }),
@@ -62,9 +62,15 @@ describe("Matrix Assistant capability", () => {
     expect(send).not.toHaveBeenCalled();
     receive(peer, request);
     await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
-    expect(send).toHaveBeenCalledWith(peer, {
-      ...request, kind: "response", assistant: true,
-    }, expect.any(Function));
+    expect(send).toHaveBeenCalledWith(
+      peer,
+      {
+        ...request,
+        kind: "response",
+        assistant: true,
+      },
+      expect.any(Function),
+    );
     const assertCurrent = send.mock.lastCall?.[2];
     allowed = false;
     expect(assertCurrent).toThrow("admission changed");

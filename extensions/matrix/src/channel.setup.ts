@@ -14,7 +14,10 @@ import {
   type ResolvedMatrixAccount,
 } from "./matrix/accounts.js";
 import { normalizeMatrixAllowList } from "./matrix/monitor/allowlist.js";
-import { listMatrixPersonalInputDevices, listMatrixPersonalNodeBindings } from "./matrix/node-carrier-admission.js";
+import {
+  listMatrixPersonalInputDevices,
+  listMatrixPersonalNodeBindings,
+} from "./matrix/node-carrier-admission.js";
 import { createMatrixSetupWizardProxy, matrixSetupContract } from "./setup-core.js";
 
 const matrixSetupWizard = createMatrixSetupWizardProxy(async () => ({

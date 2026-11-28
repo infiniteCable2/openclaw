@@ -16,13 +16,13 @@ import {
   resolveMatrixAccountAllowlistConfig,
   resolveMatrixAccountConfig,
 } from "./account-config.js";
+import { resolveMatrixInputDevice } from "./input-device.js";
 import { normalizeMatrixUserId } from "./monitor/allowlist.js";
 import {
   resolveMatrixMonitorLiveUserAllowlist,
   type MatrixResolvedAllowlistEntry,
 } from "./monitor/config.js";
 import type { createDirectRoomTracker } from "./monitor/direct.js";
-import { resolveMatrixInputDevice } from "./input-device.js";
 import { projectMatrixInboundRoute, resolveMatrixBindingRef } from "./monitor/route.js";
 import { findMatrixRtcAdmission, resolveMatrixRtcConfig } from "./rtc-config.js";
 import { resolveMatrixSenderParticipant } from "./sender-identity.js";
