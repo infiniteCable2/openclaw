@@ -47,7 +47,10 @@ const RECENT_INVITE_TTL_MS = 30_000;
 const MAX_DM_ROOMS = 1024;
 const MAX_DM_MEMBER_FLAGS = 2048;
 
-/** The full native state response includes invitees, unlike joined_members. */
+/**
+ * The full native state response includes invitees, unlike joined_members.
+ * False is a refusal from room state. Undefined means the evidence is unreadable.
+ */
 function privateAudienceMemberFlag(
   state: unknown,
   selfUserId: string,
@@ -87,15 +90,20 @@ function privateAudienceMemberFlag(
         return undefined;
       }
       if (event.type === "m.room.history_visibility") {
-        if (
-          typeof content.history_visibility !== "string" ||
-          !["shared", "invited", "joined"].includes(content.history_visibility)
-        ) {
+        if (typeof content.history_visibility !== "string") {
           return undefined;
         }
+        if (!["shared", "invited", "joined"].includes(content.history_visibility)) {
+          return false;
+        }
         history = content.history_visibility;
-      } else if (content.join_rule !== "invite" && content.join_rule !== "knock") {
-        return undefined;
+      } else {
+        if (typeof content.join_rule !== "string") {
+          return undefined;
+        }
+        if (content.join_rule !== "invite" && content.join_rule !== "knock") {
+          return false;
+        }
       }
     } else if (event.type === "m.room.member") {
       if (
@@ -116,6 +124,9 @@ function privateAudienceMemberFlag(
       thirdPartyInvite = true;
     }
   }
+  if (!members.has(selfUserId) || !members.has(remoteUserId)) {
+    return undefined;
+  }
   if (
     !isStrictDirectMembership({
       selfUserId,
@@ -130,7 +141,7 @@ function privateAudienceMemberFlag(
           ([id, membership]) => membership === "invite" && id !== selfUserId && id !== remoteUserId,
         )))
   ) {
-    return undefined;
+    return false;
   }
   return selfMemberFlag;
 }
@@ -320,6 +331,7 @@ export function createDirectRoomTracker(client: MatrixClient, opts: DirectRoomTr
       params: Pick<DirectMessageCheck, "roomId" | "senderId"> & {
         selfUserId?: string;
         throwOnReadError?: true;
+        purpose?: "assistant-capability";
       },
     ): Promise<{ assertCurrent(): void } | undefined> => {
       const { roomId, senderId } = params;
@@ -345,12 +357,19 @@ export function createDirectRoomTracker(client: MatrixClient, opts: DirectRoomTr
         }
         return undefined;
       };
+      // A Capability reply still needs its own fresh read. Only a confirmed
+      // refusal or a shared lifecycle invalidation revokes an existing proof.
+      const unavailable = () => (params.purpose === "assistant-capability" ? undefined : deny());
       try {
         // Caller hints and routing caches cannot establish a private audience.
         const selfUserId = await client.getUserId();
+        if (!current()) {
+          return undefined;
+        }
+        if (!resolveMatrixSenderParticipant({ stableId: selfUserId })) {
+          return unavailable();
+        }
         if (
-          !current() ||
-          !resolveMatrixSenderParticipant({ stableId: selfUserId }) ||
           senderId === selfUserId ||
           (selected.selfUserId !== undefined && selected.selfUserId !== selfUserId) ||
           (params.selfUserId !== undefined && params.selfUserId !== selfUserId)
@@ -363,12 +382,24 @@ export function createDirectRoomTracker(client: MatrixClient, opts: DirectRoomTr
           `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state`,
         );
         const memberFlag = privateAudienceMemberFlag(state, selfUserId, senderId);
-        if (!current() || memberFlag === undefined || memberFlag === false) {
+        if (!current()) {
+          return undefined;
+        }
+        if (memberFlag === undefined) {
+          return unavailable();
+        }
+        if (memberFlag === false) {
           return deny();
         }
         if (memberFlag !== true) {
           const updated = await client.dms.update();
-          if (!current() || !updated || !client.dms.isDm(roomId)) {
+          if (!current()) {
+            return undefined;
+          }
+          if (!updated) {
+            return unavailable();
+          }
+          if (!client.dms.isDm(roomId)) {
             return deny();
           }
         }
@@ -383,7 +414,7 @@ export function createDirectRoomTracker(client: MatrixClient, opts: DirectRoomTr
         };
       } catch (error) {
         const stillCurrent = current();
-        deny();
+        unavailable();
         if (stillCurrent && params.throwOnReadError) {
           throw new MatrixPrivateAudienceReadError(error);
         }

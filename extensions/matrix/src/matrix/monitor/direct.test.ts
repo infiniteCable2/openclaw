@@ -367,6 +367,38 @@ describe("createDirectRoomTracker", () => {
     },
   );
 
+  it("declines a fresh Capability response on unreadable state without revoking the existing proof", async () => {
+    const client = createMockClient({ isDm: true });
+    const tracker = createDirectRoomTracker(client);
+    const proof = await tracker.preparePrivateAudience(DEFAULT_DIRECT_CHECK);
+    expect(proof).toBeDefined();
+    client.doRequest
+      .mockRejectedValueOnce(new Error("state unavailable"))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce([]);
+
+    for (let i = 0; i < 3; i++) {
+      await expect(
+        tracker.preparePrivateAudience({ ...DEFAULT_DIRECT_CHECK, purpose: "assistant-capability" }),
+      ).resolves.toBeUndefined();
+      expect(() => proof?.assertCurrent()).not.toThrow();
+    }
+    expect(client.doRequest).toHaveBeenCalledTimes(4);
+  });
+
+  it("revokes the existing proof when a fresh Capability read finds another member", async () => {
+    const client = createMockClient({ isDm: true });
+    const tracker = createDirectRoomTracker(client);
+    const proof = await tracker.preparePrivateAudience(DEFAULT_DIRECT_CHECK);
+    expect(proof).toBeDefined();
+    client.setMembersForTest(["@alice:example.org", "@bot:example.org", "@extra:example.org"]);
+
+    await expect(
+      tracker.preparePrivateAudience({ ...DEFAULT_DIRECT_CHECK, purpose: "assistant-capability" }),
+    ).resolves.toBeUndefined();
+    expect(() => proof?.assertCurrent()).toThrow("no longer current");
+  });
+
   it("does not turn refused or concurrently revoked privacy into a retryable read failure", async () => {
     const client = createMockClient({ isDm: true, roomState: [] });
     const tracker = createDirectRoomTracker(client);
