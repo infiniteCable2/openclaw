@@ -26,6 +26,7 @@ import {
 } from "./rtc-admission.js";
 import {
   createMatrixRtcConversationPresentation,
+  offersMatrixRtcOpeningAudio,
   readMatrixRtcConversationRequest,
 } from "./rtc-assistant.js";
 import { requestMatrixRtcCredentials, type MatrixRtcMembershipIdentity } from "./rtc-auth.js";
@@ -44,6 +45,7 @@ import {
 import { createMatrixRtcConversationBindings } from "./rtc-conversation-bindings.js";
 import { createMatrixRtcMediaTransport, type MatrixRtcMediaKey } from "./rtc-media-transport.js";
 import { resolveMatrixRtcMode } from "./rtc-mode.js";
+import { MATRIX_RTC_OPENING_AUDIO } from "./rtc-opening-input.js";
 import type { MatrixClient } from "./sdk.js";
 import type { MatrixRtcIncomingMediaKey } from "./sdk/matrix-rtc.js";
 
@@ -432,6 +434,7 @@ export function registerMatrixRtcController(params: {
           logger: params.logger,
           assertCurrent: assertCurrentMembership,
           getAudioTransport: () => mediaTransportRef.current,
+          getOpeningInput: () => call.engine?.openingAudio,
           onEnd: () => endCall(roomId, call),
           dispose: (close) => disposeCallbacks.push(close),
         });
@@ -567,8 +570,20 @@ export function registerMatrixRtcController(params: {
         });
         mediaTransportRef.current = mediaTransport;
         call.transport = mediaTransport;
+        if (assistantReadiness) {
+          disposeCallbacks.push(() => {
+            try {
+              const health = call.engine?.getHealth();
+              params.logger.info(
+                `matrix rtc: assistant audio intake bridgeBytes=${mediaTransport.receivedInputBytes} talkAcceptedBytes=${health?.lastInputBytes ?? 0} talkSuppressedBytes=${health?.suppressedInputBytes ?? 0}`,
+              );
+            } catch {
+              // Diagnostics must not interrupt media teardown.
+            }
+          });
+        }
         params.logger.info("matrix rtc: media transport connected");
-        assertCurrentMembership();
+        const currentCaller = assertCurrentMembership();
         // Key events continue during bridge startup. Reconcile the latest map
         // before starting audio; subsequent accepted rotations go straight through.
         for (const key of keys.values()) {
@@ -585,6 +600,9 @@ export function registerMatrixRtcController(params: {
           requesterSessionKey: route.sessionKey,
           ttsContext,
           transport: mediaTransport,
+          ...(callerDeviceVerified && offersMatrixRtcOpeningAudio(currentCaller)
+            ? { openingAudio: MATRIX_RTC_OPENING_AUDIO }
+            : {}),
           logger: params.logger,
           consultAgent: bindings.consultAgent,
           nativeInput: bindings.nativeInput,

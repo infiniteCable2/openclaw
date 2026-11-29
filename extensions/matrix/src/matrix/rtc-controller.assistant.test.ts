@@ -81,8 +81,9 @@ it.each([
 function assistantHarness(
   mode: "compatibility" | "matrix_2_0" = "matrix_2_0",
   captions: unknown = true,
+  options?: Parameters<typeof createHarness>[1],
 ) {
-  const h = createHarness(mode, { greeting: true });
+  const h = createHarness(mode, { greeting: true, ...options });
   h.remoteMembership.applicationData = { [MATRIX_RTC_CONVERSATION_KEY]: { ...request, captions } };
   h.setRoomKnown(true);
   h.session.memberships = [h.remoteMembership];
@@ -142,6 +143,79 @@ function assistantHarness(
   };
   return { ...h, start, syncOwn, event, ready };
 }
+
+it.each([
+  { verified: true, requested: true, supported: true },
+  { verified: true, requested: true, supported: false },
+  { verified: false, requested: true, supported: true },
+  { verified: true, requested: false, supported: true },
+])(
+  "negotiates opening audio for an admitted caller %j",
+  async ({ verified, requested, supported }) => {
+    const h = assistantHarness("matrix_2_0", true, { verifyInitialRemoteKey: verified });
+    h.remoteMembership.applicationData = {
+      [MATRIX_RTC_CONVERSATION_KEY]: { ...request, talk_events: true, opening_audio: requested },
+    };
+    const input = {
+      append: vi.fn(() => 480),
+      startLive: vi.fn(() => true),
+      discard: vi.fn(() => true),
+    };
+    mocks.startMeetingAgentRealtimeEngine.mockImplementationOnce(async (params) => ({
+      stop: vi.fn(async () => {}),
+      ...(supported && params.openingAudio ? { openingAudio: input } : {}),
+    }));
+    try {
+      h.start();
+      await flushPromises();
+      await h.ready();
+      const engine = mocks.startMeetingAgentRealtimeEngine.mock.calls[0]![0];
+      if (verified && requested) {
+        expect(engine.openingAudio).toEqual({
+          prefix: {
+            sampleRate: 48_000,
+            frameSamples: 480,
+            maxSamples: 384_000,
+            maxBatchSamples: 3840,
+          },
+          maxLiveBytes: 96_000,
+        });
+      } else {
+        expect(engine.openingAudio).toBeUndefined();
+      }
+      const active = verified && requested && supported;
+      const published =
+        h.session.updateApplicationData.mock.calls[0]![0][MATRIX_RTC_CONVERSATION_KEY];
+      expect(published).toMatchObject({ state: "ready" });
+      expect((published as Record<string, unknown>).opening_audio).toBe(active ? true : undefined);
+
+      const payload = {
+        version: 1,
+        room_id: roomId,
+        request_id: request.request_id,
+        talk_session_id: engine.meetingSessionId,
+        type: "opening_append",
+        direction: "input",
+        medium: "audio",
+        start_sample: 0,
+        end_sample: 480,
+        pcm: Buffer.alloc(960).toString("base64"),
+      };
+      const deliver = (content: Record<string, unknown>) =>
+        h.sdkEmitter.emit(ClientEvent.ReceivedToDeviceMessage, {
+          message: { type: MATRIX_RTC_CONVERSATION_MEDIA_EVENT, sender: ownerId, content },
+          encryptionInfo: { sender: ownerId, senderDevice: "OWNERDEVICE", senderVerified: true },
+        });
+      deliver({ ...payload, type: "opening_probe" });
+      await flushPromises();
+      deliver(payload);
+      expect(input.append).toHaveBeenCalledTimes(active ? 1 : 0);
+      expect(h.sdkClient.encryptAndSendToDevice).toHaveBeenCalledTimes(active ? 2 : 0);
+    } finally {
+      await h.controller.stop();
+    }
+  },
+);
 
 it("controls only audio output from the verified current caller and keeps text captions", async () => {
   const h = assistantHarness();

@@ -6,6 +6,10 @@ import {
 import type { TalkEvent } from "openclaw/plugin-sdk/realtime-voice";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  createMatrixRtcOpeningInputReceiver,
+  type MatrixRtcOpeningInput,
+} from "./rtc-opening-input.js";
+import {
   MATRIX_RTC_CONVERSATION_MEDIA_EVENT,
   type MatrixRtcClientFacade,
 } from "./sdk/matrix-rtc.js";
@@ -14,6 +18,7 @@ export const MATRIX_RTC_CONVERSATION_KEY = "io.openclaw.conversation";
 const ASSISTANT_PURPOSE = "assistant-voice";
 const TALK_EVENT_TYPE = "io.openclaw.conversation.talk";
 const MAX_PENDING_OUTCOMES = 8;
+const OPENING_AUDIO_TIMEOUT_MS = 15_000;
 
 function presentationOffers(membership: Pick<CallMembership, "applicationData">) {
   const value = membership.applicationData[MATRIX_RTC_CONVERSATION_KEY];
@@ -24,7 +29,13 @@ function presentationOffers(membership: Pick<CallMembership, "applicationData">)
     captions,
     talkEvents,
     audioOutputControl: captions && talkEvents && marker?.audio_output_control === true,
+    openingAudio:
+      talkEvents && marker?.purpose === ASSISTANT_PURPOSE && marker?.opening_audio === true,
   };
+}
+
+export function offersMatrixRtcOpeningAudio(membership: Pick<CallMembership, "applicationData">) {
+  return presentationOffers(membership).openingAudio;
 }
 
 /** Presentation only: the controller must first admit the native Matrix membership. */
@@ -56,6 +67,7 @@ export function createMatrixRtcConversationPresentation(params: {
   self: { userId: string; deviceId: string };
   assertCurrent(): CallMembership;
   getAudioTransport(): { setAudioOutputAvailable(available: boolean): Promise<void> } | undefined;
+  getOpeningInput?: () => MatrixRtcOpeningInput | undefined;
   onEnd(): unknown;
   dispose(close: () => void): void;
   roomId: string;
@@ -102,6 +114,13 @@ export function createMatrixRtcConversationPresentation(params: {
   let audioGeneration = 0;
   let audioAvailable = true;
   let audioApplication = Promise.resolve();
+  let openingTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearOpeningTimer = () => {
+    if (openingTimer) {
+      clearTimeout(openingTimer);
+      openingTimer = undefined;
+    }
+  };
   const outcomes: TalkEvent[] = [];
   const target = { userId: params.caller.userId, deviceId: params.caller.deviceId };
   const flushTalk = async () => {
@@ -167,7 +186,11 @@ export function createMatrixRtcConversationPresentation(params: {
     }
     try {
       const currentCaller = params.assertCurrent();
-      const offers = presentationOffers(currentCaller);
+      const callerOffers = presentationOffers(currentCaller);
+      const offers = {
+        ...callerOffers,
+        openingAudio: !!params.getOpeningInput?.() && callerOffers.openingAudio,
+      };
       // SDK updateApplicationData requires our own membership to have returned via sync.
       // The request also distinguishes previous legacy calls with the same user/device.
       const own = params.session.memberships.find((membership) => {
@@ -197,6 +220,7 @@ export function createMatrixRtcConversationPresentation(params: {
           observed.captions !== pendingOffers.captions ||
           (observed.talk_events === true) !== pendingOffers.talkEvents ||
           (observed.audio_output_control === true) !== pendingOffers.audioOutputControl ||
+          (observed.opening_audio === true) !== pendingOffers.openingAudio ||
           observed.talk_session_id !== (pendingOffers.talkEvents ? params.sessionId : undefined)
         ) {
           return;
@@ -206,7 +230,8 @@ export function createMatrixRtcConversationPresentation(params: {
       if (
         acknowledged?.captions === offers.captions &&
         acknowledged.talkEvents === offers.talkEvents &&
-        acknowledged.audioOutputControl === offers.audioOutputControl
+        acknowledged.audioOutputControl === offers.audioOutputControl &&
+        acknowledged.openingAudio === offers.openingAudio
       ) {
         void flushTalk();
         return;
@@ -224,6 +249,7 @@ export function createMatrixRtcConversationPresentation(params: {
             captions: offers.captions,
             ...(offers.talkEvents ? { talk_events: true, talk_session_id: params.sessionId } : {}),
             ...(offers.audioOutputControl ? { audio_output_control: true } : {}),
+            ...(offers.openingAudio ? { opening_audio: true } : {}),
           },
         })
         .then(() => {
@@ -258,20 +284,62 @@ export function createMatrixRtcConversationPresentation(params: {
   // after that update, rechecking the current caller and lifecycle in publish().
   const onMembershipsChanged = () => queueMicrotask(publish);
   params.session.on(MatrixRTCSessionEvent.MembershipsChanged, onMembershipsChanged);
+  const openingInput = params.getOpeningInput
+    ? createMatrixRtcOpeningInputReceiver({
+        getInput: () => {
+          try {
+            return !closed &&
+              acknowledged?.openingAudio &&
+              presentationOffers(params.assertCurrent()).openingAudio
+              ? params.getOpeningInput?.()
+              : undefined;
+          } catch {
+            return undefined;
+          }
+        },
+        send: (reply) =>
+          params.client.sendEncryptedToDevice(target, MATRIX_RTC_CONVERSATION_MEDIA_EVENT, {
+            version: 1,
+            room_id: params.roomId,
+            request_id: requestId,
+            talk_session_id: params.sessionId,
+            direction: "input",
+            medium: "audio",
+            ...reply,
+          }),
+        onSendFailure: () =>
+          params.logger.warn("matrix rtc: assistant opening audio acknowledgement failed"),
+        onSettled: clearOpeningTimer,
+      })
+    : undefined;
   const stopMedia = params.client.onConversationMedia((peer, content) => {
-    const { generation, available } = content;
     if (
       closed ||
-      !acknowledged?.audioOutputControl ||
       peer.userId !== target.userId ||
       peer.deviceId !== target.deviceId ||
       content.version !== 1 ||
       content.room_id !== params.roomId ||
       content.request_id !== requestId ||
       content.talk_session_id !== params.sessionId ||
+      content.medium !== "audio"
+    ) {
+      return;
+    }
+    if (content.direction === "input") {
+      try {
+        openingInput?.receive(content);
+      } catch {
+        params.logger.warn("matrix rtc: assistant opening audio input failed");
+        close();
+        void params.onEnd();
+      }
+      return;
+    }
+    const { generation, available } = content;
+    if (
+      !acknowledged?.audioOutputControl ||
       content.type !== "availability" ||
       content.direction !== "output" ||
-      content.medium !== "audio" ||
       typeof generation !== "number" ||
       !Number.isSafeInteger(generation) ||
       generation < 1 ||
@@ -322,6 +390,8 @@ export function createMatrixRtcConversationPresentation(params: {
       return;
     }
     closed = true;
+    clearOpeningTimer();
+    openingInput?.close();
     stopMedia();
     latestActivity = undefined;
     outcomes.length = 0;
@@ -484,7 +554,21 @@ export function createMatrixRtcConversationPresentation(params: {
     applicationData: { [MATRIX_RTC_CONVERSATION_KEY]: preparing },
     speechCallbacks,
     started() {
+      if (started || closed) {
+        return;
+      }
       started = true;
+      if (params.getOpeningInput?.()) {
+        openingTimer = setTimeout(() => {
+          openingTimer = undefined;
+          if (!closed) {
+            params.logger.warn("matrix rtc: assistant opening audio handoff timed out");
+            close();
+            void params.onEnd();
+          }
+        }, OPENING_AUDIO_TIMEOUT_MS);
+        openingTimer.unref?.();
+      }
       publish();
     },
   };

@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { RealtimeTranscriptionSession } from "../../realtime-transcription/provider-types.js";
 import { createSpeechSttAudioConverter, type SpeechInputAudioFormat } from "./audio-format.js";
+import { createSpeechOpeningAudioJoin } from "./opening-audio-join.js";
 import type { resolveSpeechTranscriptionProvider } from "./support.js";
-import type { SpeechAudioTransport } from "./transport.js";
+import type {
+  SpeechAudioTransport,
+  SpeechOpeningAudioInput,
+  SpeechOpeningAudioRequest,
+} from "./transport.js";
 
 /** Accepted capture boundaries retain the converter and provider until settlement. */
 export function createSpeechTranscriptionInput(params: {
@@ -32,6 +37,10 @@ export function createSpeechTranscriptionInput(params: {
   let converter = createConverter();
   let finishing: Promise<void> | undefined;
   let captureId: string | undefined;
+  let opening:
+    | { captureId: string; join: ReturnType<typeof createSpeechOpeningAudioJoin> }
+    | undefined;
+  let openingPrepared = false;
   const completed = new Map<string, Promise<void>>();
   const requireCaptureId = (id?: string) => {
     if (params.inputEndMode === "client" && !id?.trim()) {
@@ -48,28 +57,108 @@ export function createSpeechTranscriptionInput(params: {
     }
     return captureId;
   };
+  const sendAudio = (audio: Buffer, metadata?: { captureId: string }, beforeSend?: () => void) => {
+    requireCaptureId(metadata?.captureId);
+    if (finishing) {
+      throw new Error("Talk input boundary is still being processed");
+    }
+    if (metadata?.captureId && completed.has(metadata.captureId)) {
+      throw new Error("Talk input capture has already ended");
+    }
+    const id = capture(metadata?.captureId);
+    if (params.acceptAudio(audio)) {
+      beforeSend?.();
+      params.onAudio?.(id);
+      const session = params.getSession();
+      if (session) {
+        const converted = converter.process(audio);
+        if (converted.byteLength > 0) {
+          session.sendAudio(converted);
+        }
+      }
+    }
+  };
   return {
     providerAudioFormat,
     get supportsInputEnd() {
       return typeof params.getSession()?.finishInput === "function";
     },
     sendAudio(audio: Buffer, metadata?: { captureId: string }) {
-      requireCaptureId(metadata?.captureId);
-      if (finishing) {
-        throw new Error("Talk input boundary is still being processed");
+      if (!opening) {
+        sendAudio(audio, metadata);
+        return;
       }
-      if (metadata?.captureId && completed.has(metadata.captureId)) {
-        throw new Error("Talk input capture has already ended");
+      if (metadata && metadata.captureId !== opening.captureId) {
+        throw new Error("Talk audio does not match the opening capture");
       }
-      const id = capture(metadata?.captureId);
-      if (params.acceptAudio(audio)) {
-        params.onAudio?.(id);
-        params.getSession()?.sendAudio(converter.process(audio));
+      opening.join.sendLive(audio);
+    },
+    prepareOpeningAudio(
+      options: SpeechOpeningAudioRequest & {
+        captureId: string;
+        onOverflow: () => void;
+      },
+    ): SpeechOpeningAudioInput | undefined {
+      params.assertCurrent();
+      const session = params.getSession();
+      const beginOpeningAudio = session?.beginOpeningAudio?.bind(session);
+      if (
+        !beginOpeningAudio ||
+        openingPrepared ||
+        captureId ||
+        finishing ||
+        completed.size > 0 ||
+        !options.captureId.trim() ||
+        params.inputAudioFormat === "g711-ulaw-8khz"
+      ) {
+        return undefined;
       }
+      const liveSampleRate = params.inputAudioFormat === "pcm16-16khz" ? 16_000 : 24_000;
+      const providerSampleRate = providerAudioFormat === "pcm16-16khz" ? 16_000 : 8_000;
+      const join = createSpeechOpeningAudioJoin({
+        prefix: options.prefix,
+        liveSampleRate,
+        maxLiveBytes: options.maxLiveBytes,
+        onOverflow: options.onOverflow,
+        onAudio: (pcm, openingSamples) =>
+          sendAudio(
+            pcm,
+            { captureId: options.captureId },
+            openingSamples === undefined
+              ? undefined
+              : () =>
+                  beginOpeningAudio(
+                    Math.ceil((openingSamples * providerSampleRate) / liveSampleRate),
+                  ),
+          ),
+      });
+      openingPrepared = true;
+      opening = { captureId: options.captureId, join };
+      const switchToLive = (release: () => boolean) => {
+        params.assertCurrent();
+        if (!params.isReady() || opening?.join !== join || !release()) {
+          return false;
+        }
+        opening = undefined;
+        return true;
+      };
+      return {
+        append(startSample: number, endSample: number, pcm: Buffer) {
+          params.assertCurrent();
+          return params.isReady() && opening?.join === join
+            ? join.append(startSample, endSample, pcm)
+            : undefined;
+        },
+        startLive: (startSample: number) => switchToLive(() => join.startLive(startSample)),
+        discard: () => switchToLive(join.discard),
+      };
     },
     async finishInput(options?: { captureId?: string }) {
       params.assertCurrent();
       requireCaptureId(options?.captureId);
+      if (opening) {
+        throw new Error("Talk opening audio has not switched to live capture");
+      }
       const duplicate = options?.captureId ? completed.get(options.captureId) : undefined;
       if (duplicate) {
         return duplicate;
@@ -117,6 +206,8 @@ export function createSpeechTranscriptionInput(params: {
       }
     },
     async close() {
+      opening?.join.close();
+      opening = undefined;
       const pending = finishing;
       try {
         params.getSession()?.close();

@@ -368,6 +368,10 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             sessionKey,
             isPrivateRequesterProfile:
               privateRequester && identity ? isPrivateRequesterProfile : undefined,
+            getPublishedActions: () => {
+              const live = context.nodeRegistry.getForPairingGeneration(nodeId, generation.key);
+              return live?.connId === connId ? live : undefined;
+            },
             isRequestCurrent: () =>
               !invocationLifecycle.aborted &&
               (invokeDeadlineAtMs === undefined || performance.now() < invokeDeadlineAtMs) &&
@@ -382,7 +386,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             respondError(
               respond,
               ErrorCodes.FORBIDDEN,
-              "Matrix node invoke requires a current admitted agent run for this room and node",
+              "Matrix node invoke requires a current admitted agent run and an available action",
               { details: { code: "NOT_AUTHORIZED", nodeCommandDispatched: false } },
             );
             return;

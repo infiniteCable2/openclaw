@@ -100,6 +100,34 @@ describe("Matrix Node carrier", () => {
     ).toBeUndefined();
   });
 
+  it.each([false, true])(
+    "binds the profile actions request only to a shared authorized link (%s)",
+    async (allowCrossChannelAccess) => {
+      const request = { ...open, profile_actions: true } as const;
+      expect(readVerifiedMatrixNodeEvent(envelope(request, false))).toBeUndefined();
+      expect(readMatrixNodeCarrierMessage({ ...request, profile_actions: false })).toBeUndefined();
+      expect(readMatrixNodeCarrierMessage({ ...request, kind: "close" })).toBeUndefined();
+      const incoming = readVerifiedMatrixNodeEvent(envelope(request));
+      expect(incoming?.message).toEqual(request);
+      const h = start(async () => ({
+        agentId: "example",
+        expectedNodeId: "a".repeat(64),
+        allowCrossChannelAccess,
+        assertCurrent: () => {},
+        assertInvokeSession: () => {},
+      }));
+      try {
+        h.dispatch(peer, incoming!.message);
+        await nextTask();
+        expect(h.attachGateway.mock.calls[0]?.[0].profileActions).toBe(
+          allowCrossChannelAccess ? true : undefined,
+        );
+      } finally {
+        h.abort.abort();
+      }
+    },
+  );
+
   it("sends ciphertext only to the pinned key, including after a device key replacement", async () => {
     let key = "replacement";
     const sendToDevice = vi.fn(async () => ({}));

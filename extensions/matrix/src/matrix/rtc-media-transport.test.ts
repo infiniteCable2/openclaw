@@ -35,7 +35,7 @@ function createTransportFixture(options: { backpressure?: boolean; input?: Writa
     control,
     tempDir: "/tmp/openclaw-matrix-rtc-test",
   });
-  return { child, control, controlWrite, stdin, transport };
+  return { child, control, controlWrite, stdin, stdout, transport };
 }
 
 function acknowledgeClear(control: net.Socket, generation: number) {
@@ -53,6 +53,19 @@ function acknowledgeGate(control: net.Socket, gate: "normal" | "duck" | "paused"
 }
 
 describe("MatrixRTC media output framing", () => {
+  it("counts decoded input bytes without changing the PCM delivered to Talk", () => {
+    const { stdout, transport } = createTransportFixture();
+    const received: Buffer[] = [];
+    const fragment = Buffer.from([1, 0, 2, 0, 3, 0]);
+    expect(transport.receivedInputBytes).toBe(0);
+    transport.startInput((chunk) => received.push(chunk));
+    stdout.emit("data", fragment.subarray(0, 3));
+    stdout.emit("data", fragment.subarray(3));
+    expect(transport.receivedInputBytes).toBe(fragment.byteLength);
+    expect(Buffer.concat(received)).toEqual(fragment);
+    expect(received).toHaveLength(2);
+  });
+
   it("aborts and clears audio while muted and resumes using a new signal", async () => {
     const { control, controlWrite, stdin, transport } = createTransportFixture();
     const initial = transport.audioOutputSignal();

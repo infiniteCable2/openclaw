@@ -13,6 +13,25 @@ export type SpeechAudioTransportHealth = Partial<SpeechOutputLoopbackHealth> & {
 };
 export type SpeechOutputGate = "normal" | "duck" | "paused";
 
+/** Optional bounded PCM16 prefix for the first input of an admitted call. */
+export type SpeechOpeningAudioRequest = {
+  prefix: {
+    sampleRate: number;
+    frameSamples: number;
+    maxSamples: number;
+    maxBatchSamples: number;
+  };
+  maxLiveBytes: number;
+};
+
+/** Control for one speech capture, revoked with its owning session. */
+export type SpeechOpeningAudioInput = {
+  /** Copies accepted PCM before returning its contiguous sample position. */
+  append(startSample: number, endSample: number, pcm: Buffer): number | undefined;
+  startLive(startSample: number): boolean;
+  discard(): boolean;
+};
+
 export type SpeechVideoFrame = {
   data: Buffer;
   mimeType: "image/jpeg" | "image/png";

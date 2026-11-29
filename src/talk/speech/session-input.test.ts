@@ -1,23 +1,28 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RealtimeTranscriptionSession } from "../../realtime-transcription/provider-types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { convertPcmToMulaw8k } from "../audio-codec.js";
 import { createSpeechTranscriptionInput } from "./session-input.js";
 
 function fixture(
   finishInput: NonNullable<RealtimeTranscriptionSession["finishInput"]>,
   inputEndMode?: "server" | "client",
+  inputAudioFormat: "pcm16-16khz" | "pcm16-24khz" = "pcm16-16khz",
+  supportsOpening = true,
+  providerInputFormat: "pcm16-16khz" | "g711-ulaw-8khz" = "pcm16-16khz",
 ) {
   const session = {
     connect: async () => {},
     close: vi.fn(),
     sendAudio: vi.fn(),
+    ...(supportsOpening ? { beginOpeningAudio: vi.fn() } : {}),
     isConnected: () => true,
     finishInput,
   };
   const started = vi.fn();
   const ended = vi.fn();
   const input = createSpeechTranscriptionInput({
-    inputAudioFormat: "pcm16-16khz",
+    inputAudioFormat,
     inputEndMode,
     transcription: {
       provider: {
@@ -25,7 +30,7 @@ function fixture(
         label: "Synthetic",
         isConfigured: () => true,
         createSession: () => session,
-        resolveInputAudioFormat: () => "pcm16-16khz",
+        resolveInputAudioFormat: () => providerInputFormat,
       },
       providerConfig: {},
     },
@@ -40,6 +45,24 @@ function fixture(
 }
 
 describe("speech capture boundary identity", () => {
+  it("flushes the PCM tail exactly once before ending a G.711 capture", async () => {
+    const finish = vi.fn();
+    const { input, session } = fixture(finish, "client", "pcm16-24khz", true, "g711-ulaw-8khz");
+    const capture = { captureId: "capture-a" };
+    const pcm = Buffer.from(Array.from({ length: 960 }, (_unused, index) => index % 251));
+    input.sendAudio(pcm.subarray(0, 1), capture);
+    expect(session.sendAudio).not.toHaveBeenCalled();
+    input.sendAudio(pcm.subarray(1), capture);
+    expect(session.sendAudio.mock.calls[0]?.[0].length).toBeLessThan(160);
+    await input.finishInput(capture);
+    await input.finishInput(capture);
+    expect(session.sendAudio).toHaveBeenCalledTimes(2);
+    expect(Buffer.concat(session.sendAudio.mock.calls.map(([audio]) => audio))).toEqual(
+      convertPcmToMulaw8k(pcm, 24_000),
+    );
+    expect(finish).toHaveBeenCalledExactlyOnceWith(capture);
+  });
+
   it("requires capture identity before accepting any client-ended audio or boundary", async () => {
     const finish = vi.fn();
     const { input, session, started } = fixture(finish, "client");
@@ -105,5 +128,97 @@ describe("speech capture boundary identity", () => {
     await expect(input.finishInput({ captureId: "capture-a" })).rejects.toBe(error);
     expect(finish).toHaveBeenCalledOnce();
     expect(ended).toHaveBeenCalledExactlyOnceWith("capture-a", undefined, true);
+  });
+});
+
+describe("opening and live capture", () => {
+  const limits = {
+    captureId: "opening-capture",
+    prefix: { frameSamples: 480, maxSamples: 960, maxBatchSamples: 480, sampleRate: 48_000 },
+    maxLiveBytes: 640,
+  };
+
+  it("starts continuous live input immediately when the provider lacks opening support", () => {
+    const { input, session } = fixture(vi.fn(), "server", "pcm16-24khz", false);
+    expect(input.prepareOpeningAudio({ ...limits, onOverflow: vi.fn() })).toBeUndefined();
+    input.sendAudio(Buffer.alloc(960, 1));
+    expect(session.sendAudio).toHaveBeenCalledOnce();
+  });
+
+  it("sends the resampled prefix before early and subsequent live audio in one capture", async () => {
+    const finish = vi.fn();
+    const { input, session, started } = fixture(finish, "client");
+    const opening = input.prepareOpeningAudio({ ...limits, onOverflow: vi.fn() })!;
+    const capture = { captureId: limits.captureId };
+    const earlyLive = Buffer.alloc(320, 2);
+    input.sendAudio(earlyLive, capture);
+    earlyLive.fill(9);
+    await expect(input.finishInput(capture)).rejects.toThrow("not switched to live capture");
+    expect(opening.startLive(480)).toBe(false);
+    expect(session.sendAudio).not.toHaveBeenCalled();
+    expect(opening.append(0, 480, Buffer.alloc(960, 1))).toBe(480);
+    expect(opening.startLive(480)).toBe(true);
+    expect(opening.startLive(480)).toBe(false);
+    input.sendAudio(Buffer.alloc(320, 3), capture);
+    expect(session.sendAudio.mock.calls).toEqual([
+      [Buffer.alloc(320, 1)],
+      [Buffer.alloc(320, 2)],
+      [Buffer.alloc(320, 3)],
+    ]);
+    expect(started).toHaveBeenCalledExactlyOnceWith(limits.captureId);
+    expect(session.beginOpeningAudio).toHaveBeenCalledExactlyOnceWith(160);
+    expect(finish).not.toHaveBeenCalled();
+    await input.finishInput(capture);
+    expect(finish).toHaveBeenCalledExactlyOnceWith(capture);
+  });
+
+  it("keeps real live frames when the caller explicitly discards the prefix", () => {
+    const { input, session } = fixture(vi.fn());
+    const opening = input.prepareOpeningAudio({ ...limits, onOverflow: vi.fn() })!;
+    expect(opening.append(0, 480, Buffer.alloc(960, 1))).toBe(480);
+    input.sendAudio(Buffer.alloc(320, 2));
+    expect(opening.discard()).toBe(true);
+    expect(opening.discard()).toBe(false);
+    expect(session.sendAudio.mock.calls).toEqual([[Buffer.alloc(320, 2)]]);
+  });
+
+  it("keeps converter continuity at the 48 kHz to 24 kHz media handoff", async () => {
+    const joined = fixture(vi.fn(), "client", "pcm16-24khz");
+    const liveOnly = fixture(vi.fn(), "client", "pcm16-24khz");
+    const capture = { captureId: limits.captureId };
+    const opening = joined.input.prepareOpeningAudio({ ...limits, onOverflow: vi.fn() })!;
+    const liveA = Buffer.alloc(480, 2);
+    const liveB = Buffer.alloc(480, 3);
+    expect(opening.append(0, 480, Buffer.alloc(960, 1))).toBe(480);
+    joined.input.sendAudio(liveA, capture);
+    expect(opening.startLive(480)).toBe(true);
+    joined.input.sendAudio(liveB, capture);
+    await joined.input.finishInput(capture);
+
+    liveOnly.input.sendAudio(Buffer.concat([Buffer.alloc(480, 1), liveA, liveB]), capture);
+    await liveOnly.input.finishInput(capture);
+    const sttAudio = Buffer.concat(joined.session.sendAudio.mock.calls.map(([pcm]) => pcm));
+    expect(sttAudio).toHaveLength(960);
+    expect(joined.session.beginOpeningAudio).toHaveBeenCalledExactlyOnceWith(160);
+    expect(sttAudio).toEqual(
+      Buffer.concat(liveOnly.session.sendAudio.mock.calls.map(([pcm]) => pcm)),
+    );
+  });
+
+  it("stops forwarding on live overflow and invalidates retained controls on close", async () => {
+    const { input, session } = fixture(vi.fn());
+    const onOverflow = vi.fn();
+    const opening = input.prepareOpeningAudio({ ...limits, onOverflow })!;
+    expect(opening.append(0, 480, Buffer.alloc(960, 1))).toBe(480);
+    input.sendAudio(Buffer.alloc(320, 2));
+    input.sendAudio(Buffer.alloc(322, 3));
+    expect(onOverflow).toHaveBeenCalledOnce();
+    expect(opening.startLive(480)).toBe(false);
+    expect(opening.discard()).toBe(false);
+    expect(session.beginOpeningAudio).not.toHaveBeenCalled();
+    expect(session.sendAudio).not.toHaveBeenCalled();
+    await input.close();
+    expect(opening.append(0, 480, Buffer.alloc(960, 1))).toBeUndefined();
+    expect(session.close).toHaveBeenCalledOnce();
   });
 });

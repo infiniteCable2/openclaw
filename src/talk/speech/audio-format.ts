@@ -19,36 +19,30 @@ export function resolveSpeechAudioFormat(audioFormat: SpeechAudioFormat) {
     : REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ;
 }
 
-function convertSpeechInputForStt(audio: Buffer, audioFormat: SpeechInputAudioFormat): Buffer {
-  if (audioFormat === "g711-ulaw-8khz") {
-    return audio;
-  }
-  return convertPcmToMulaw8k(audio, audioFormat === "pcm16-16khz" ? 16_000 : 24_000);
-}
+const sttSampleRates: Record<SpeechInputAudioFormat, number> = {
+  "g711-ulaw-8khz": 8_000,
+  "pcm16-16khz": 16_000,
+  "pcm16-24khz": 24_000,
+};
 
-/** Keep sample-phase continuity when a realtime provider accepts linear 16 kHz input. */
+/** Preserve PCM samples and resampler phase across transport packets in one capture. */
 export function createSpeechSttAudioConverter(
   audioFormat: SpeechInputAudioFormat,
   inputFormat: "g711-ulaw-8khz" | "pcm16-16khz",
 ): { process(audio: Buffer): Buffer; flush(): Buffer } {
-  if (inputFormat === "g711-ulaw-8khz") {
-    return {
-      process: (audio) => convertSpeechInputForStt(audio, audioFormat),
-      flush: () => Buffer.alloc(0),
-    };
-  }
-  if (audioFormat === "g711-ulaw-8khz") {
-    const resampler = createStreamingPcmResampler(8_000, 16_000);
-    return {
-      process: (audio) => resampler.process(mulawToPcm(audio)),
-      flush: () => resampler.flush(),
-    };
-  }
-  if (audioFormat === "pcm16-16khz") {
+  if (audioFormat === inputFormat) {
     return { process: (audio) => audio, flush: () => Buffer.alloc(0) };
   }
-  const resampler = createStreamingPcmResampler(24_000, 16_000);
-  return { process: (audio) => resampler.process(audio), flush: () => resampler.flush() };
+  const resampler = createStreamingPcmResampler(
+    sttSampleRates[audioFormat],
+    sttSampleRates[inputFormat],
+  );
+  const encode = (pcm: Buffer) => (inputFormat === "g711-ulaw-8khz" ? pcmToMulaw(pcm) : pcm);
+  return {
+    process: (audio) =>
+      encode(resampler.process(audioFormat === "g711-ulaw-8khz" ? mulawToPcm(audio) : audio)),
+    flush: () => encode(resampler.flush()),
+  };
 }
 
 export function convertSpeechTtsAudio(

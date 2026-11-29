@@ -194,6 +194,7 @@ export async function startSpeechSession(
     },
   });
   const { stop, stopAfterFailure } = lifecycle;
+  let openingAudio: SpeechSessionHandle["openingAudio"];
 
   const bargeInGate = createSpeechBargeInGate({
     transport: params.transport,
@@ -469,6 +470,9 @@ export async function startSpeechSession(
 
   const handle: SpeechSessionHandle = {
     providerId: resolved.provider.id,
+    get openingAudio() {
+      return realtimeReady && !stopped ? openingAudio : undefined;
+    },
     get supportsInputEnd() {
       return transcriptionInput.supportsInputEnd;
     },
@@ -659,6 +663,13 @@ export async function startSpeechSession(
 
     if (params.config.inputEndMode === "client" && !transcriptionInput.supportsInputEnd) {
       throw new Error("Client-ended transcription session must implement finishInput");
+    }
+    if (params.openingAudio && !params.initialGreeting && params.config.inputEndMode !== "client") {
+      openingAudio = transcriptionInput.prepareOpeningAudio({
+        ...params.openingAudio,
+        captureId: params.sessionId,
+        onOverflow: () => stopAfterFailure("opening audio buffer"),
+      });
     }
     harness.emit({
       type: "session.started",

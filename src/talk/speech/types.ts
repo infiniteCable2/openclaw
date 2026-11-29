@@ -23,7 +23,12 @@ import type { TalkEvent, TalkEventInput } from "../talk-events.js";
 import type { SpeechAudioFormat, SpeechInputAudioFormat } from "./audio-format.js";
 import type { PreparedSpeechGreeting } from "./greeting.js";
 import type { SpeechPlaybackObservation } from "./playback-observation.js";
-import type { SpeechAudioTransport, SpeechAudioTransportHealth } from "./transport.js";
+import type {
+  SpeechAudioTransport,
+  SpeechAudioTransportHealth,
+  SpeechOpeningAudioInput,
+  SpeechOpeningAudioRequest,
+} from "./transport.js";
 import type { SpeechWaitingAudioConfig } from "./waiting-audio.js";
 
 /** Alternative native realtime-provider strategy under the same speech owner. */
@@ -49,7 +54,7 @@ export type SpeechRealtimeToolCallParams = Partial<SpeechInputIdentity> & {
 };
 export type SpeechRealtimeSessionHandle = Pick<
   SpeechSessionHandle,
-  "providerId" | "speak" | "getHealth" | "stop"
+  "providerId" | "speak" | "getHealth" | "stop" | "openingAudio"
 >;
 
 export type SpeechRuntimeSurface = {
@@ -76,6 +81,7 @@ export type SpeechSessionStartParams = {
   ttsContext?: { agentId?: string; channelId?: string; accountId?: string };
   logPrefix?: "node";
   transport: SpeechAudioTransport;
+  openingAudio?: SpeechOpeningAudioRequest;
   logger: RuntimeLogger;
   providers?: RealtimeTranscriptionProviderPlugin[];
   signal?: AbortSignal;
@@ -180,6 +186,7 @@ type SpeechOutputCancellationResult = {
 };
 export type SpeechSessionHandle = {
   providerId: string;
+  readonly openingAudio?: SpeechOpeningAudioInput;
   readonly supportsInputEnd: boolean;
   finishInput: (options?: { captureId?: string }) => Promise<void>;
   /** Replay observations only; never starts input, output or native work. */

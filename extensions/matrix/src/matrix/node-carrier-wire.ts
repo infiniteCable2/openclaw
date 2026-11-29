@@ -8,17 +8,23 @@ export type MatrixNodeCarrierAddress = {
   link_id: string;
 };
 
-export type MatrixNodeCarrierMessage = MatrixNodeCarrierAddress &
-  (
-    | { kind: "open" }
-    | { kind: "close" }
-    | {
-        kind: "frame";
-        seq: number;
-        frame: Record<string, unknown>;
-        expires_at_ms?: number;
-      }
-  );
+export type MatrixNodeCarrierOpen = MatrixNodeCarrierAddress & {
+  kind: "open";
+  profile_actions?: true;
+};
+
+export type MatrixNodeCarrierMessage =
+  | MatrixNodeCarrierOpen
+  | (MatrixNodeCarrierAddress &
+      (
+        | { kind: "close" }
+        | {
+            kind: "frame";
+            seq: number;
+            frame: Record<string, unknown>;
+            expires_at_ms?: number;
+          }
+      ));
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -45,6 +51,9 @@ export function readMatrixNodeCarrierMessage(value: unknown): MatrixNodeCarrierM
     link_id: value.link_id,
   };
   const fieldCount = Object.keys(value).length;
+  if (fieldCount === 5 && value.kind === "open" && value.profile_actions === true) {
+    return { ...address, kind: "open", profile_actions: true };
+  }
   if (fieldCount === 4 && (value.kind === "open" || value.kind === "close")) {
     return { ...address, kind: value.kind };
   }

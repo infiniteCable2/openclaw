@@ -56,6 +56,12 @@ export type RealtimeTranscriptionSession = {
   connect(): Promise<void>;
   sendAudio(audio: Buffer): void;
   /**
+   * Optional first-capture support. Call before sending audio to mark the first
+   * live sample in the provider's input format. Acoustic turn completion uses
+   * silence from live samples only; bounded transcription work may start sooner.
+   */
+  beginOpeningAudio?(liveStartSample: number): void;
+  /**
    * Finalize retained real audio at an explicit capture boundary, not disconnect.
    * close() must cancel/unblock outstanding finish work so teardown can join it.
    */

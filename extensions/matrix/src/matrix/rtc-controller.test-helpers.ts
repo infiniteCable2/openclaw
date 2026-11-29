@@ -8,6 +8,10 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { vi } from "vitest";
 import type { CoreConfig } from "../types.js";
 
+type OpeningAudio = Awaited<
+  ReturnType<typeof import("openclaw/plugin-sdk/meeting-runtime").startMeetingAgentRealtimeEngine>
+>["openingAudio"];
+
 const mocks = vi.hoisted(() => ({
   createMeetingRealtimeEngineBindingsV2: vi.fn((_params: MeetingRealtimeBindingsV2Params) => ({
     platform: {},
@@ -38,7 +42,9 @@ const mocks = vi.hoisted(() => ({
       _params: Parameters<
         typeof import("openclaw/plugin-sdk/meeting-runtime").startMeetingAgentRealtimeEngine
       >[0],
-    ) => ({ stop: vi.fn(async () => undefined) }),
+    ): Promise<{ stop: () => Promise<void>; openingAudio?: OpeningAudio }> => ({
+      stop: vi.fn(async () => undefined),
+    }),
   ),
   requestMatrixRtcCredentials: vi.fn(async () => ({
     url: "wss://rtc.example.test",
@@ -100,6 +106,7 @@ export function createHarness(
   options: {
     emitInitialKeys?: boolean;
     emitInitialRemoteKey?: boolean;
+    verifyInitialRemoteKey?: boolean;
     remoteKeyMemberId?: string;
     greeting?: boolean;
     greetingOnFailure?: "continue" | "reject";
@@ -171,7 +178,7 @@ export function createHarness(
               sender: ownerId,
               senderDevice: remoteMembership.deviceId,
               senderCurve25519KeyBase64: "curve-key",
-              senderVerified: false,
+              senderVerified: options.verifyInitialRemoteKey ?? false,
             },
           });
         }

@@ -190,7 +190,11 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
       if (!nonce) {
         throw new Error("native carrier challenge unavailable");
       }
-      expect(sent[0]?.payload).toMatchObject({ matrixForegroundCallsOnly: true });
+      expect(sent[0]?.payload).toMatchObject(
+        overrides.profileActions
+          ? { matrixProfileActions: true }
+          : { matrixForegroundCallsOnly: true },
+      );
       const signedAt = Date.now();
       const role = connectOverrides.role ?? "node";
       const scopes = connectOverrides.scopes ?? [];
@@ -339,6 +343,8 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
 
       checkpoint = "reconnect-with-upgraded-toolbox";
       const current = open({
+        allowCrossChannelAccess: true,
+        profileActions: true,
         privateRequester: { profileId: "fixture-owner", isCurrent: () => true },
       });
       const reconnected = await current.connect({ deviceToken }, { commands: upgradedToolbox });
@@ -655,6 +661,21 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
           >,
           assertCurrent() {},
         });
+        const removedHistory = await current.request("node.pluginTools.update", {
+          tools: tools.filter(({ command }) => command !== goHistory),
+        });
+        expect(removedHistory.ok).toBe(true);
+        const unpublished = await owner.run(() =>
+          invoke(runtimeIdentity, { command: goHistory, params: { ...target, limit: 1 } }, guard),
+        );
+        expect(unpublished?.[2]).toMatchObject({
+          code: "FORBIDDEN",
+          details: { nodeCommandDispatched: false },
+        });
+        expect(current.sent.filter((frame) => frame.event === "node.invoke.request")).toHaveLength(
+          initialCount,
+        );
+        expect((await current.request("node.pluginTools.update", { tools })).ok).toBe(true);
         for (const [command, params] of [
           [goHistory, { ...target, limit: 0 }],
           [goHistory, { ...target, limit: 21 }],

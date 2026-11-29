@@ -1,7 +1,12 @@
+import { isManagedGoENodeCommand } from "../../infra/node-commands.js";
 import { readMatrixConversationRunOrigin } from "../../talk/matrix-conversation-run-origin.js";
 import type { AgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
-import { isMatrixNodeCarrierSharedReadCommand } from "./matrix-node-carrier-policy.js";
+import type { NodeSession } from "../node-session.types.js";
+import {
+  isMatrixNodeCarrierCommand,
+  isMatrixNodeCarrierSharedReadCommand,
+} from "./matrix-node-carrier-policy.js";
 
 export type MatrixNodeCarrierBinding = Readonly<{
   agentId: string;
@@ -12,6 +17,7 @@ export type MatrixNodeCarrierBinding = Readonly<{
 
   privateRequester?: Readonly<{ profileId: string; isCurrent(): boolean }>;
   allowCrossChannelAccess?: boolean;
+  profileActions?: boolean;
   isCurrent: () => boolean;
 }>;
 
@@ -19,6 +25,11 @@ const dispatchBindings = new WeakMap<
   () => boolean,
   { binding: MatrixNodeCarrierBinding; command: string }
 >();
+
+type PublishedActionCatalog = Pick<
+  NodeSession,
+  "commands" | "declaredNodePluginTools" | "nodePluginTools" | "nodePluginToolsPublished"
+>;
 
 export function captureMatrixNodeCarrierRunScope(params: {
   binding: MatrixNodeCarrierBinding;
@@ -52,7 +63,9 @@ export function captureMatrixNodeCarrierRunScope(params: {
     allowCrossChannelAccess &&
     privateRequester &&
     isPrivateRequesterProfile &&
-    isMatrixNodeCarrierSharedReadCommand(params.command);
+    (binding.profileActions
+      ? isMatrixNodeCarrierCommand(params.command)
+      : isMatrixNodeCarrierSharedReadCommand(params.command));
   if (!sharesCallRoute && !mayUseSharedLink) {
     return undefined;
   }
@@ -76,7 +89,11 @@ export function captureMatrixNodeCarrierRunScope(params: {
           // separate private-profile grant can authorize this target then.
         }
       }
-      return Boolean(mayUseSharedLink && isPrivateRequesterProfile(privateRequester.profileId));
+      return Boolean(
+        mayUseSharedLink &&
+        privateRequester.isCurrent() &&
+        isPrivateRequesterProfile(privateRequester.profileId),
+      );
     } catch {
       return false;
     }
@@ -92,6 +109,7 @@ export function captureMatrixNodeCarrierDispatch(params: {
   sessionKey?: string;
   isPrivateRequesterProfile?: (profileId: string) => boolean;
   isRequestCurrent: () => boolean;
+  getPublishedActions?: () => PublishedActionCatalog | undefined;
 }): (() => boolean) | undefined {
   const { binding, identity, validate, command } = params;
   const scope = captureMatrixNodeCarrierRunScope(params);
@@ -100,7 +118,21 @@ export function captureMatrixNodeCarrierDispatch(params: {
   }
   const isCurrent = () => {
     try {
-      return params.isRequestCurrent() && validate?.(identity) === true && scope();
+      if (!params.isRequestCurrent() || validate?.(identity) !== true || !scope()) {
+        return false;
+      }
+      if (!binding.profileActions) {
+        return true;
+      }
+      const catalog = params.getPublishedActions?.();
+      if (catalog?.nodePluginToolsPublished !== true || !catalog.commands.includes(command)) {
+        return false;
+      }
+      // Managed go-e calls already pass the private device policy and stay off the agent tool surface.
+      const actions = isManagedGoENodeCommand(command)
+        ? catalog.declaredNodePluginTools
+        : catalog.nodePluginTools;
+      return actions.some((action) => action.command === command);
     } catch {
       return false;
     }

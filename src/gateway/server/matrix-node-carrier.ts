@@ -23,6 +23,7 @@ export type MatrixNodeCarrierOwner = {
   expectedNodeId?: string;
   privateRequesterSenderId?: string;
   allowCrossChannelAccess?: boolean;
+  profileActions?: boolean;
   /** Throws unless the Gateway-verified session still owns this live RTC admission. */
   assertInvokeSession?(sessionKey: string): void;
   roomId: string;
@@ -67,6 +68,8 @@ export function attachMatrixNodeCarrier(
     }
   };
   current();
+  const supportsProfileActions =
+    owner.allowCrossChannelAccess === true && owner.expectedNodeId !== undefined;
   const binding: MatrixNodeCarrierBinding = Object.freeze({
     agentId: owner.agentId,
     roomId: owner.roomId,
@@ -75,6 +78,7 @@ export function attachMatrixNodeCarrier(
     assertInvokeSession: owner.assertInvokeSession?.bind(owner),
     privateRequester: owner.privateRequester,
     allowCrossChannelAccess: owner.allowCrossChannelAccess,
+    profileActions: supportsProfileActions && owner.profileActions === true,
     isCurrent: () => {
       current();
       return true;
@@ -123,7 +127,15 @@ export function attachMatrixNodeCarrier(
         }
         json = JSON.stringify({
           ...message,
-          payload: { ...payload, matrixForegroundCallsOnly: true },
+          payload: {
+            ...payload,
+            ...(binding.profileActions
+              ? { matrixProfileActions: true }
+              : {
+                  matrixForegroundCallsOnly: true,
+                  ...(supportsProfileActions ? { matrixSupportsProfileActions: true } : {}),
+                }),
+          },
         });
       }
       const bytes = Buffer.byteLength(json);

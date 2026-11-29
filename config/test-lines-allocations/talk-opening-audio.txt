@@ -1,0 +1,2 @@
+# Receiver contract: ordered handoff, retries, size limit, and cancellation for a bounded PCM prefix.
+65

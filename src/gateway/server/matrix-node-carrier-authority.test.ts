@@ -117,7 +117,7 @@ describe("Matrix Node access outside an Assistant Voice call", () => {
       allowCrossChannelAccess: true,
       isCurrent: () => live,
     };
-    const attempt = {
+    const attempt: Parameters<typeof captureMatrixNodeCarrierDispatch>[0] = {
       binding,
       identity,
       validate: () => true,
@@ -125,6 +125,7 @@ describe("Matrix Node access outside an Assistant Voice call", () => {
       command: "device.status",
       isPrivateRequesterProfile: (requested: string) => requested === profileId,
       isRequestCurrent: () => requestCurrent,
+      getPublishedActions: () => undefined,
     };
     const capture = (overrides: Partial<typeof attempt> = {}) =>
       captureMatrixNodeCarrierDispatch({ ...attempt, ...overrides });
@@ -134,6 +135,56 @@ describe("Matrix Node access outside an Assistant Voice call", () => {
     for (const command of ["clock.timer.set", "network.device.stop.v1"]) {
       expect(capture({ command })).toBeUndefined();
     }
+    let ownerCurrent = true;
+    const actionsBinding: MatrixNodeCarrierBinding = {
+      ...binding,
+      profileActions: true,
+      privateRequester: { profileId: "owner", isCurrent: () => ownerCurrent },
+    };
+    const timer = {
+      command: "clock.timer.set",
+      name: "set_timer",
+      pluginId: "android-toolbox",
+      description: "Test timer",
+    };
+    const chargerAction = { ...timer, command: "network.device.read.v2", name: "read_charger" };
+    let catalog = {
+      commands: [timer.command, chargerAction.command],
+      declaredNodePluginTools: [timer],
+      nodePluginTools: [timer],
+      nodePluginToolsPublished: true as const,
+    };
+    const invokeAction = (command: string) =>
+      capture({ command, binding: actionsBinding, getPublishedActions: () => catalog });
+    const action = invokeAction("clock.timer.set");
+    expect(action?.()).toBe(true);
+    expect(invokeAction("system.run")).toBeUndefined();
+    expect(capture({ binding: actionsBinding })).toBeUndefined();
+    expect(invokeAction(chargerAction.command)).toBeUndefined();
+    catalog.declaredNodePluginTools = [timer, chargerAction];
+    const charger = invokeAction(chargerAction.command);
+    expect(charger?.()).toBe(true);
+    catalog.commands = [timer.command];
+    expect(charger?.()).toBe(false);
+    catalog = {
+      ...catalog,
+      commands: [timer.command, chargerAction.command],
+      declaredNodePluginTools: [timer],
+    };
+    expect(() =>
+      assertMatrixNodeCarrierDispatch(actionsBinding, "node", chargerAction.command, charger),
+    ).toThrow("authority closed");
+    expect(action?.()).toBe(true);
+    expect(
+      capture({
+        command: "clock.timer.set",
+        binding: actionsBinding,
+        nodeId: "another-node",
+        getPublishedActions: () => catalog,
+      }),
+    ).toBeUndefined();
+    ownerCurrent = false;
+    expect(action?.()).toBe(false);
     expect(capture({ command: "location.get" })).toBeDefined();
     expect(
       capture({ command: "location.get", isPrivateRequesterProfile: () => false }),

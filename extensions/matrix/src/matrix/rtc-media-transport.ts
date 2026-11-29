@@ -148,6 +148,7 @@ export class NativeMatrixRtcAudioTransport implements MeetingRealtimeAudioTransp
   #stopping = false;
   #stopped = false;
   #inputStarted = false;
+  #receivedInputBytes = 0;
   #outputGeneration = 0;
   #audioOutput = new AbortController();
   #clearTail = Promise.resolve();
@@ -303,12 +304,19 @@ export class NativeMatrixRtcAudioTransport implements MeetingRealtimeAudioTransp
     }
   }
 
+  get receivedInputBytes(): number {
+    return this.#receivedInputBytes;
+  }
+
   startInput(onAudio: (audio: Buffer) => void): void {
     if (this.#inputStarted) {
       throw new Error("MatrixRTC media input already started");
     }
     this.#inputStarted = true;
-    this.#child.stdout.on("data", (chunk: Buffer) => onAudio(Buffer.from(chunk)));
+    this.#child.stdout.on("data", (chunk: Buffer) => {
+      this.#receivedInputBytes += chunk.byteLength;
+      onAudio(Buffer.from(chunk));
+    });
     this.#child.stdout.resume();
   }
 

@@ -4,6 +4,7 @@ import {
   readMatrixNodeCarrierMessage,
   type MatrixNodeCarrierAddress,
   type MatrixNodeCarrierMessage,
+  type MatrixNodeCarrierOpen,
 } from "./node-carrier-wire.js";
 import type { MatrixNodeCarrierFacade, MatrixNodePeer } from "./sdk/matrix-node-carrier.js";
 
@@ -34,6 +35,7 @@ export type MatrixNodeCarrierAttach = (owner: {
   roomId: string;
   privateRequesterSenderId?: string;
   allowCrossChannelAccess?: boolean;
+  profileActions?: boolean;
   signal: AbortSignal;
   assertCurrent(): void;
   assertInvokeSession(sessionKey: string): void;
@@ -98,7 +100,9 @@ export function registerMatrixNodeCarrier(params: {
     }
   }
 
-  async function open(peer: MatrixNodePeer, address: MatrixNodeCarrierAddress) {
+  async function open(peer: MatrixNodePeer, request: MatrixNodeCarrierOpen) {
+    const { version, room_id, link_id } = request;
+    const address: MatrixNodeCarrierAddress = { version, room_id, link_id };
     if (params.signal.aborted || links.has(address.link_id)) {
       return;
     }
@@ -158,6 +162,10 @@ export function registerMatrixNodeCarrier(params: {
         admission.assertCurrent();
       };
       assertCurrent();
+      const allowProfileActions =
+        request.profile_actions === true &&
+        admission.allowCrossChannelAccess &&
+        admission.expectedNodeId;
       const gateway = await params.attachGateway({
         peerKey: createHash("sha256")
           .update(JSON.stringify([address.room_id, peer.userId, peer.deviceId, peer.deviceKey]))
@@ -167,6 +175,7 @@ export function registerMatrixNodeCarrier(params: {
         roomId: address.room_id,
         privateRequesterSenderId: admission.privateRequesterSenderId,
         allowCrossChannelAccess: admission.allowCrossChannelAccess,
+        ...(allowProfileActions ? { profileActions: true } : {}),
         signal: link.controller.signal,
         assertCurrent,
         assertInvokeSession(sessionKey) {
@@ -229,8 +238,7 @@ export function registerMatrixNodeCarrier(params: {
 
   function receive(peer: MatrixNodePeer, message: MatrixNodeCarrierMessage) {
     if (message.kind === "open") {
-      const { version, room_id, link_id } = message;
-      void open(peer, { version, room_id, link_id });
+      void open(peer, message);
       return;
     }
     const link = links.get(message.link_id);

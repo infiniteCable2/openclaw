@@ -1,0 +1,2 @@
+# PCM packet-boundary invariance for G.711 and a single converter flush at the provider boundary.
+44
