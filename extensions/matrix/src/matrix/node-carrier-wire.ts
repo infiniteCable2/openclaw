@@ -18,6 +18,7 @@ export type MatrixNodeCarrierMessage =
   | (MatrixNodeCarrierAddress &
       (
         | { kind: "close" }
+        | { kind: "heartbeat"; seq: number }
         | {
             kind: "frame";
             seq: number;
@@ -56,6 +57,15 @@ export function readMatrixNodeCarrierMessage(value: unknown): MatrixNodeCarrierM
   }
   if (fieldCount === 4 && (value.kind === "open" || value.kind === "close")) {
     return { ...address, kind: value.kind };
+  }
+  if (
+    fieldCount === 5 &&
+    value.kind === "heartbeat" &&
+    typeof value.seq === "number" &&
+    Number.isSafeInteger(value.seq) &&
+    value.seq >= 0
+  ) {
+    return { ...address, kind: "heartbeat", seq: value.seq };
   }
   if (
     value.kind === "frame" &&

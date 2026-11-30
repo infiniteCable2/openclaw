@@ -12,6 +12,7 @@ import type { EncryptedFile } from "./sdk/types.js";
 const MAX_LINKS = 8;
 const MAX_PENDING_SENDS = 8;
 const OPEN_TIMEOUT_MS = 20_000;
+const HEARTBEAT_LEASE_MS = 90_000;
 
 type GatewayLink = {
   assertCurrent?(): void;
@@ -61,6 +62,10 @@ type Link = {
   assertCurrent?: () => void;
   disposeLifetime?: () => void;
   gateway?: GatewayLink;
+  authenticated: boolean;
+  heartbeatSequence: number;
+  heartbeatSending?: boolean;
+  heartbeatLease?: ReturnType<typeof setTimeout>;
   clock?: { utcMs: number; monotonicMs: number };
   inbound: number;
   outbound: number;
@@ -97,6 +102,7 @@ export function registerMatrixNodeCarrier(params: {
     link.disposeLifetime?.();
     link.controller.abort();
     clearTimeout(link.deadline);
+    clearTimeout(link.heartbeatLease);
     link.gateway?.close();
     const assertCurrent = link.assertCurrent;
     if (notify && assertCurrent && !params.signal.aborted) {
@@ -115,6 +121,7 @@ export function registerMatrixNodeCarrier(params: {
     if (params.signal.aborted || links.has(address.link_id)) {
       return;
     }
+    let predecessor: Link | undefined;
     for (const previous of links.values()) {
       if (
         previous.address.room_id !== address.room_id ||
@@ -126,11 +133,16 @@ export function registerMatrixNodeCarrier(params: {
       try {
         previous.assertCurrent?.();
         previous.gateway?.assertCurrent?.();
-        return;
       } catch {
         // Pinning or revoking an owner can invalidate the previously attached link.
         retire(previous, false);
+        continue;
       }
+      // A verified device can recover a lost transport with one pending native handshake.
+      if (!samePeer(previous.peer, peer) || !previous.authenticated) {
+        return;
+      }
+      predecessor = previous;
     }
     if (links.size >= MAX_LINKS) {
       return;
@@ -140,10 +152,12 @@ export function registerMatrixNodeCarrier(params: {
       peer,
       controller: new AbortController(),
       deadline: setTimeout(() => {
-        if (!link.gateway) {
+        if (!link.gateway || (predecessor && !link.authenticated)) {
           retire(link, false);
         }
       }, OPEN_TIMEOUT_MS).unref(),
+      authenticated: false,
+      heartbeatSequence: 0,
       inbound: 0,
       outbound: 0,
       pendingSends: 0,
@@ -205,12 +219,13 @@ export function registerMatrixNodeCarrier(params: {
         sendFrame(nativeJson, invoke) {
           const deadlineAtMs = invoke?.deadlineAtMs;
           const frame = asOptionalObjectRecord(JSON.parse(nativeJson));
-          if (frame?.type === "event" && frame.event === "connect.challenge") {
-            const payload = frame.payload;
-            const clock = payload && typeof payload === "object" && "ts" in payload && payload.ts;
+          const payload = asOptionalObjectRecord(frame?.payload);
+          if (frame?.type === "event" && frame.event === "connect.challenge" && payload) {
+            const clock = payload.ts;
             if (!link.clock && typeof clock === "number" && Number.isSafeInteger(clock)) {
               link.clock = { utcMs: clock, monotonicMs: performance.now() };
             }
+            frame.payload = { ...payload, matrixCarrierHeartbeat: true };
           }
           const expiresAtMs =
             deadlineAtMs !== undefined && link.clock
@@ -226,6 +241,20 @@ export function registerMatrixNodeCarrier(params: {
           if (!isCurrent(link) || !message || link.pendingSends >= MAX_PENDING_SENDS) {
             retire(link, false);
             return Promise.reject(new Error("Matrix node transport send refused"));
+          }
+          if (
+            !link.authenticated &&
+            frame?.type === "res" &&
+            frame.ok === true &&
+            payload?.type === "hello-ok"
+          ) {
+            link.authenticated = true;
+            // Native registration has installed the new connection before emitting hello-ok.
+            if (predecessor) {
+              clearTimeout(link.deadline);
+              retire(predecessor, false);
+              predecessor = undefined;
+            }
           }
           link.outbound++;
           link.pendingSends++;
@@ -250,10 +279,41 @@ export function registerMatrixNodeCarrier(params: {
         return;
       }
       link.gateway = gateway;
-      clearTimeout(link.deadline);
+      if (!predecessor) {
+        clearTimeout(link.deadline);
+      }
     } catch {
       retire(link, false);
     }
+  }
+
+  function echoHeartbeat(
+    link: Link,
+    message: Extract<MatrixNodeCarrierMessage, { kind: "heartbeat" }>,
+  ) {
+    if (!link.authenticated || link.heartbeatSending || message.seq !== link.heartbeatSequence) {
+      return;
+    }
+    const assertCurrent = () => {
+      if (!isCurrent(link)) {
+        throw new Error("Matrix node transport link is closed");
+      }
+      const assertOwnerCurrent = link.gateway?.assertCurrent ?? link.assertCurrent;
+      assertOwnerCurrent?.();
+    };
+    link.heartbeatSequence++;
+    clearTimeout(link.heartbeatLease);
+    link.heartbeatLease = setTimeout(() => retire(link, false), HEARTBEAT_LEASE_MS).unref();
+    link.heartbeatSending = true;
+    void Promise.resolve()
+      .then(() => {
+        assertCurrent();
+        return params.client.send(link.peer, message, assertCurrent);
+      })
+      .catch(() => retire(link, false))
+      .finally(() => {
+        link.heartbeatSending = false;
+      });
   }
 
   function receive(peer: MatrixNodePeer, message: MatrixNodeCarrierMessage) {
@@ -272,6 +332,10 @@ export function registerMatrixNodeCarrier(params: {
     }
     if (message.kind === "close") {
       retire(link, false);
+      return;
+    }
+    if (message.kind === "heartbeat") {
+      echoHeartbeat(link, message);
       return;
     }
     if (message.seq < link.inbound) {

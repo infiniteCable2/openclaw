@@ -300,6 +300,127 @@ describe("Matrix Node carrier", () => {
     ).toBeUndefined();
   });
 
+  it("decodes an exact heartbeat from the verified device", () => {
+    const heartbeat = { ...address, kind: "heartbeat", seq: 0 } as const;
+    expect(readVerifiedMatrixNodeEvent(envelope(heartbeat))).toEqual({ peer, message: heartbeat });
+    expect(readVerifiedMatrixNodeEvent(envelope(heartbeat, false))).toBeUndefined();
+    for (const invalid of [
+      { ...heartbeat, seq: -1 },
+      { ...heartbeat, seq: 0.5 },
+      { ...heartbeat, frame: {} },
+    ]) {
+      expect(readMatrixNodeCarrierMessage(invalid)).toBeUndefined();
+    }
+  });
+
+  it("keeps the registered link until a replacement completes the native handshake", async () => {
+    const carrier = start();
+    const original = { receive: vi.fn(), close: vi.fn() };
+    const replacement = { receive: vi.fn(), close: vi.fn() };
+    carrier.attachGateway
+      .mockResolvedValueOnce(original)
+      .mockResolvedValueOnce(gateway)
+      .mockResolvedValue(replacement);
+    const next = { ...open, link_id: "ad6d9ac5-2b12-428c-8e5b-e06c6a48fdbc" };
+    const third = { ...open, link_id: "4b342a65-cfb1-4bbb-93fb-8a21b4863eeb" };
+    const hello = '{"type":"res","ok":true,"payload":{"type":"hello-ok"}}';
+    const request = { kind: "frame", seq: 0, frame: { type: "req" } } as const;
+    try {
+      carrier.dispatch(peer, open);
+      await nextTask();
+      await carrier.attachGateway.mock.calls[0]![0].sendFrame(hello);
+      carrier.dispatch({ ...peer, deviceKey: "other key" }, next);
+      expect(admit).toHaveBeenCalledOnce();
+      carrier.dispatch(peer, next);
+      carrier.dispatch(peer, third);
+      await nextTask();
+      expect(carrier.attachGateway).toHaveBeenCalledTimes(2);
+      carrier.dispatch(peer, { ...open, ...request });
+      expect(original.receive).toHaveBeenCalledOnce();
+      expect(original.close).not.toHaveBeenCalled();
+
+      carrier.attachGateway.mock.calls[1]![0].onClose();
+      expect(gateway.close).toHaveBeenCalledOnce();
+      expect(original.close).not.toHaveBeenCalled();
+      carrier.dispatch(peer, third);
+      await nextTask();
+      await carrier.attachGateway.mock.calls[2]![0].sendFrame(hello);
+      expect(original.close).toHaveBeenCalledOnce();
+      carrier.dispatch(peer, { ...open, kind: "close" });
+      carrier.dispatch(peer, { ...next, kind: "close" });
+      carrier.dispatch(peer, { ...third, ...request });
+      expect(replacement.receive).toHaveBeenCalledOnce();
+      expect(replacement.close).not.toHaveBeenCalled();
+    } finally {
+      carrier.abort.abort();
+    }
+  });
+
+  it("renews the lease only for an authenticated peer's next heartbeat", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const carrier = start();
+    const heartbeat = { ...address, kind: "heartbeat", seq: 0 } as const;
+    try {
+      carrier.dispatch(peer, open);
+      await nextTask();
+      carrier.dispatch(peer, heartbeat);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(send).not.toHaveBeenCalled();
+      expect(gateway.close).not.toHaveBeenCalled();
+      await carrier.attachGateway.mock.calls[0]![0].sendFrame(
+        '{"type":"res","ok":true,"payload":{"type":"hello-ok"}}',
+      );
+      carrier.dispatch({ ...peer, deviceKey: "other key" }, heartbeat);
+      carrier.dispatch(peer, { ...heartbeat, seq: 1 });
+      await nextTask();
+      expect(send).toHaveBeenCalledOnce();
+
+      carrier.dispatch(peer, heartbeat);
+      await vi.advanceTimersByTimeAsync(80_000);
+      expect(send).toHaveBeenLastCalledWith(peer, heartbeat, expect.any(Function));
+      const next = { ...heartbeat, seq: 1 };
+      carrier.dispatch(peer, next);
+      await vi.advanceTimersByTimeAsync(89_000);
+      expect(send).toHaveBeenLastCalledWith(peer, next, expect.any(Function));
+      expect(gateway.close).not.toHaveBeenCalled();
+      carrier.dispatch(peer, next);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(gateway.close).toHaveBeenCalledOnce();
+    } finally {
+      carrier.abort.abort();
+      vi.useRealTimers();
+    }
+  });
+
+  it("releases a stalled replacement slot while leaving the live link usable", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const carrier = start();
+    const candidate = { receive: vi.fn(), close: vi.fn() };
+    carrier.attachGateway.mockResolvedValueOnce(gateway).mockResolvedValue(candidate);
+    const next = { ...open, link_id: "ad6d9ac5-2b12-428c-8e5b-e06c6a48fdbc" };
+    const retry = { ...open, link_id: "4b342a65-cfb1-4bbb-93fb-8a21b4863eeb" };
+    try {
+      carrier.dispatch(peer, open);
+      await nextTask();
+      await carrier.attachGateway.mock.calls[0]![0].sendFrame(
+        '{"type":"res","ok":true,"payload":{"type":"hello-ok"}}',
+      );
+      carrier.dispatch(peer, next);
+      await nextTask();
+      expect(carrier.attachGateway).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(candidate.close).toHaveBeenCalledOnce();
+      expect(gateway.close).not.toHaveBeenCalled();
+      carrier.dispatch(peer, retry);
+      await nextTask();
+      expect(carrier.attachGateway).toHaveBeenCalledTimes(3);
+    } finally {
+      carrier.abort.abort();
+      vi.useRealTimers();
+    }
+  });
+
   it("reconnects the same device after an Assistant Voice call ends without a Matrix close", async () => {
     let call = new AbortController();
     const carrier = start(async () => ({ ...(await admit()), signal: call.signal }));
@@ -346,7 +467,15 @@ describe("Matrix Node carrier", () => {
       );
       expect(send).toHaveBeenCalledWith(
         peer,
-        expect.objectContaining({ kind: "frame", seq: 0 }),
+        expect.objectContaining({
+          kind: "frame",
+          seq: 0,
+          frame: {
+            type: "event",
+            event: "connect.challenge",
+            payload: { ts: challengeTime, matrixCarrierHeartbeat: true },
+          },
+        }),
         expect.any(Function),
       );
       await owner.sendFrame(JSON.stringify({ type: "event", event: "node.invoke.request" }), {
