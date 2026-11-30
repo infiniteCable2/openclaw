@@ -1,4 +1,5 @@
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
+import { resolveManagedInputDevice } from "../managed-input-device.js";
 import type { GatewayClient, GatewayRequestContext } from "../server-methods/shared-types.js";
 import type { TalkOperatorRunSource } from "./client-agent-runtime.js";
 
@@ -34,7 +35,19 @@ export function createTalkOperatorRunSource(params: {
         !client.connectionSignal?.aborted
           ? client.internal.operatorDeviceTokenIdentity?.deviceId
           : undefined;
-      return source && sourceDeviceId ? { ...source, sourceDeviceId } : source;
+      if (!source || !sourceDeviceId) {
+        return source;
+      }
+      return {
+        ...source,
+        sourceDeviceId,
+        resolveSourceDeviceLabel: (agentId) =>
+          resolveManagedInputDevice(context.getRuntimeConfig(), {
+            deviceId: sourceDeviceId,
+            profileId: source.authority.profileId,
+            agentId,
+          }),
+      };
     } catch (error) {
       try {
         source?.release();

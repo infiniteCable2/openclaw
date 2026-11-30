@@ -141,14 +141,34 @@ it("attributes only the original authenticated, current operator device", async 
   const result = { authority, release: vi.fn() };
   mocks.capture.mockResolvedValue(result);
   const original = sourceFixture("original-talk-client");
+  const inventoryDevice = { id: "living-room-speaker", name: "Example speaker", kind: "speaker" };
+  original.context.getRuntimeConfig = () => ({
+    plugins: {
+      entries: {
+        "device-management": {
+          config: {
+            devices: [{ ...inventoryDevice, provider: "speaker", grants: { main: ["read"] } }],
+          },
+        },
+        speaker: {
+          config: {
+            devices: [{ id: inventoryDevice.id, nodeId: "original-device", profileId: "speaker" }],
+          },
+        },
+      },
+    },
+  });
   original.client.internal = {
     authenticatedOperator: true,
     operatorDeviceTokenIdentity: { deviceId: "original-device", key: "fixture-key" },
   };
   const capture = createTalkOperatorRunSource(original);
-  await expect(capture({ assertCurrent() {} })).resolves.toMatchObject({
+  const context = await capture({ assertCurrent() {} });
+  expect(context).toMatchObject({
     sourceDeviceId: "original-device",
   });
+  expect(context?.resolveSourceDeviceLabel?.("main")).toEqual(inventoryDevice);
+  expect(context?.resolveSourceDeviceLabel?.("unassigned")).toBeUndefined();
   original.client.invalidated = true;
   await expect(capture({ assertCurrent() {} })).resolves.toBe(result);
 });

@@ -161,11 +161,6 @@ export function collectConversationPrivateAudiences(
   const sourceDeviceId = values.every((value) => value?.sourceDeviceId === first.sourceDeviceId)
     ? first.sourceDeviceId
     : undefined;
-  const sourceDeviceLabel = values.every((value) =>
-    isDeepStrictEqual(value?.sourceDeviceLabel, first.sourceDeviceLabel),
-  )
-    ? first.sourceDeviceLabel
-    : undefined;
   return Object.freeze({
     agentId: first.agentId,
     sessionKey: first.sessionKey,
@@ -175,7 +170,14 @@ export function collectConversationPrivateAudiences(
     participant,
     restartSource,
     sourceDeviceId,
-    sourceDeviceLabel,
+    get sourceDeviceLabel() {
+      const label = first.sourceDeviceLabel;
+      return held.every(
+        (value, index) => index === 0 || isDeepStrictEqual(value?.sourceDeviceLabel, label),
+      )
+        ? label
+        : undefined;
+    },
     assertCurrent: check,
     retain() {
       check();

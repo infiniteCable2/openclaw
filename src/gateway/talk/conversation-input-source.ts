@@ -314,7 +314,15 @@ export function createGatewayTalkConversationInputSource(input: {
               const sourceDeviceId = humanInput ? capturedSource.sourceDeviceId : undefined;
               bindConversationPrivateAudience(
                 context,
-                sourceDeviceId ? Object.freeze({ ...audience, sourceDeviceId }) : audience,
+                sourceDeviceId
+                  ? Object.freeze({
+                      ...audience,
+                      sourceDeviceId,
+                      get sourceDeviceLabel() {
+                        return capturedSource.resolveSourceDeviceLabel?.(audience.agentId);
+                      },
+                    })
+                  : audience,
               );
             }
             context.CommandInterpretationSuppressed = true;

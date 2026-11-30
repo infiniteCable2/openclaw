@@ -10,6 +10,7 @@ import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writ
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
+import type { ConversationSourceDeviceLabel } from "../../sessions/conversation-private-audience.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
 import {
@@ -44,7 +45,12 @@ export type TalkOperatorRunSource = (invocation: {
   assertCurrent: () => void;
   signal?: AbortSignal;
 }) => Promise<
-  | { authority: AdmittedRunOperatorAuthority; release: () => void; sourceDeviceId?: string }
+  | {
+      authority: AdmittedRunOperatorAuthority;
+      release: () => void;
+      sourceDeviceId?: string;
+      resolveSourceDeviceLabel?(agentId: string): ConversationSourceDeviceLabel | undefined;
+    }
   | undefined
 >;
 

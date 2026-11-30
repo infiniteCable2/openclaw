@@ -56,7 +56,7 @@ it("presents a verified input device directly in current-turn metadata", () => {
     MessageSid: "example-message",
   };
   const read = () => parseConversationInfoPayload(buildInboundUserContextPrefix(ctx));
-  expect(read().source_device).toBeUndefined();
+  expect(read().sourceDevice).toBeUndefined();
   let current = true;
   bindConversationPrivateAudience(ctx, {
     agentId: "main",
@@ -72,13 +72,13 @@ it("presents a verified input device directly in current-turn metadata", () => {
       }
     },
   });
-  expect(read().source_device).toEqual({
+  expect(read().sourceDevice).toEqual({
     id: "input-example",
     name: "Example phone",
     kind: "phone",
   });
   current = false;
-  expect(read().source_device).toBeUndefined();
+  expect(read().sourceDevice).toBeUndefined();
 });
 
 function parseReplyPayload(text: string): Record<string, unknown> {

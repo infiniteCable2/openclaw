@@ -374,18 +374,22 @@ export function buildInboundMetaSystemPrompt(
 
 function readInboundSourceDevice(ctx: TemplateContext) {
   const source = readConversationPrivateAudience(ctx);
-  if (!source?.sourceDeviceLabel) {
+  if (!source) {
     return undefined;
   }
   try {
+    const label = source.sourceDeviceLabel;
+    if (!label) {
+      return undefined;
+    }
     source.assertCurrent();
+    const name = normalizePromptMetadataString(label.name);
+    const kind = normalizePromptMetadataString(label.kind);
+    const id = normalizePromptMetadataString(label.id);
+    return name && kind ? { ...(id && { id }), name, kind } : undefined;
   } catch {
     return undefined;
   }
-  const name = normalizePromptMetadataString(source.sourceDeviceLabel.name);
-  const kind = normalizePromptMetadataString(source.sourceDeviceLabel.kind);
-  const id = normalizePromptMetadataString(source.sourceDeviceLabel.id);
-  return name && kind ? { ...(id && { id }), name, kind } : undefined;
 }
 
 /** Builds per-turn context with host-generated structural facts and untrusted human content. */
@@ -503,7 +507,7 @@ export function buildInboundUserContextPrefix(
         : undefined,
     timestamp: timestampStr,
     source_modality: resolveInboundSourceModality(ctx),
-    source_device: readInboundSourceDevice(ctx),
+    sourceDevice: readInboundSourceDevice(ctx),
     group_subject: normalizePromptMetadataString(ctx.GroupSubject),
     group_channel: normalizePromptMetadataString(ctx.GroupChannel),
     group_space: normalizePromptMetadataString(ctx.GroupSpace),

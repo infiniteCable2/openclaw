@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
 import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { buildInboundUserContextPrefix } from "../../auto-reply/reply/inbound-meta.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import { deriveSessionMetaPatch } from "../../config/sessions/metadata.js";
 import type { SessionParticipantIdentity } from "../../config/sessions/session-participant-identity.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readConversationPrivateAudience } from "../../sessions/conversation-private-audience.js";
 import { applyInputProvenanceToUserMessage } from "../../sessions/input-provenance.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
@@ -15,6 +17,7 @@ import {
   consumeConversationInputAdmission,
   prepareConversationReplyContext,
 } from "../../talk/conversation-input-admission.js";
+import { resolveManagedInputDevice } from "../managed-input-device.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 
 const mocks = vi.hoisted(() => ({ prepareFacts: vi.fn(), openRecipient: vi.fn() }));
@@ -47,8 +50,9 @@ function fixture(
   participant?: SessionParticipantIdentity,
   chatType?: ChatType,
   profileId = "operator-alpha",
+  config: OpenClawConfig = {},
 ) {
-  const gateway = createDirectChatContext({ getRuntimeConfig: () => ({}) });
+  const gateway = createDirectChatContext({ getRuntimeConfig: () => config });
   const release = vi.fn();
   const releaseFacts = vi.fn();
   const connection = new AbortController();
@@ -86,11 +90,13 @@ function fixture(
     authority,
     release,
     sourceDeviceId: "original-endpoint",
+    resolveSourceDeviceLabel: (agentId: string) =>
+      resolveManagedInputDevice(config, { deviceId: "original-endpoint", profileId, agentId }),
   }));
   const source = createGatewayTalkConversationInputSource({
     target,
     conversationId: scope.conversationId,
-    getRuntimeConfig: () => ({}),
+    getRuntimeConfig: () => config,
     captureOperatorAuthority,
     authority: { senderIsOwner: false },
     participant,
@@ -306,7 +312,24 @@ describe("native Gateway speech participant", () => {
 
   it("carries the original authenticated person through the actual native input handoff", async () => {
     const original = { type: "profile" as const, id: "operator-alpha" };
-    const fixtureValue = fixture(original, "direct");
+    const device = { id: "example-speaker", name: "Example speaker", kind: "speaker" };
+    const grants: Record<string, string[]> = { researcher: ["read"] };
+    const fixtureValue = fixture(original, "direct", original.id, {
+      plugins: {
+        entries: {
+          "device-management": {
+            config: {
+              devices: [{ ...device, provider: "example", grants }],
+            },
+          },
+          example: {
+            config: {
+              devices: [{ id: device.id, nodeId: "original-endpoint", profileId: original.id }],
+            },
+          },
+        },
+      },
+    });
     original.id = "changed-after-source-creation";
     const admission = await fixtureValue.source.admitInput(scope);
     const input = consumeConversationInputAdmission(admission, scope);
@@ -324,7 +347,15 @@ describe("native Gateway speech participant", () => {
         sessionKey: target.canonicalKey,
         participant: { type: "profile", id: "operator-alpha" },
         sourceDeviceId: "original-endpoint",
+        sourceDeviceLabel: device,
       });
+      const prompt = buildInboundUserContextPrefix(context);
+      expect(prompt).toContain(
+        `"sourceDevice": ${JSON.stringify(device, null, 2).replaceAll("\n", "\n  ")}`,
+      );
+      expect(prompt).not.toContain("original-endpoint");
+      delete grants.researcher;
+      expect(buildInboundUserContextPrefix(context)).not.toContain('"sourceDevice"');
       fixtureValue.closeAudio();
       expect(() => audience?.assertCurrent()).not.toThrow();
       expect(() => input.assertCurrent()).not.toThrow();
