@@ -142,6 +142,29 @@ describe("native speech presentation stream", () => {
     ]);
   });
 
+  it.each(["", envelope.slice(0, 10)])(
+    "keeps admitted text when the terminal envelope is truncated to %j",
+    async (truncated) => {
+      const final = message(truncated);
+      const stream = await open(() =>
+        source(
+          [
+            { type: "text_delta", contentIndex: 0, delta: envelope },
+            { type: "text_end", contentIndex: 0, content: truncated, partial: final },
+            { type: "done", reason: "stop", message: final },
+          ],
+          final,
+        ),
+      );
+      expect(await collect(stream)).toMatchObject([
+        { type: "text_delta", delta: plain },
+        { type: "text_end", content: plain, partial: { content: [{ type: "text", text: plain }] } },
+        { type: "done", message: { content: [{ type: "text", text: plain }] } },
+      ]);
+      expect((await stream.result()).content).toEqual([{ type: "text", text: plain }]);
+    },
+  );
+
   it("preserves native producer completion independently of consumer iteration", async () => {
     const raw = createAssistantMessageEventStream();
     const completion = getEventStreamCompletion(raw);
@@ -223,10 +246,122 @@ describe("native speech presentation stream", () => {
     expect(await collect(stream)).toMatchObject([{ delta: "" }, { delta: "{ordinary}" }]);
   });
 
-  it("rejects a final invalid explicit envelope instead of leaking its serialized controls", async () => {
+  it("suppresses an invalid envelope with no complete reply instead of leaking its controls", async () => {
     const final = message('{"type":"speech","text":7}');
     const stream = await open(() => source([], final));
-    await expect(stream.result()).rejects.toThrow();
+    await expect(stream.result()).resolves.toMatchObject({ content: [{ type: "text", text: "" }] });
+  });
+
+  it.each([
+    '{"type":"speech","text":"Hello there.","expression":{"parts":[',
+    '{"type":"speech","text":"Hello there.","expression":{"parts":[{"text":"Different."}]}}',
+  ])("settles a streamed reply as plain text when its speech envelope is invalid", async (raw) => {
+    const final = message(raw);
+    const stream = await open(() =>
+      source(
+        [
+          { type: "text_start", contentIndex: 0, partial: message("") },
+          { type: "text_delta", contentIndex: 0, delta: raw, partial: final },
+          { type: "text_end", contentIndex: 0, content: raw, partial: final },
+          { type: "done", reason: "stop", message: final },
+        ],
+        final,
+      ),
+    );
+    const expected = [{ type: "text", text: plain }];
+    const events = await collect(stream);
+    expect(events[1]).toMatchObject({ type: "text_delta", delta: "" });
+    expect(events[2]).toMatchObject({ type: "text_end", content: plain });
+    expect(events[3]).toMatchObject({ type: "done", message: { content: expected } });
+    expect(await stream.result()).toMatchObject({ content: expected });
+    const last = events.at(-1);
+    if (last?.type === "done") {
+      expect(last.message.content).toEqual(expected);
+    }
+  });
+
+  it("preserves admitted text when a later delta adds invalid framing", async () => {
+    const raw = envelope + " trailing";
+    const final = message(raw);
+    const stream = await open(() =>
+      source(
+        [
+          { type: "text_delta", contentIndex: 0, delta: envelope, partial: message(envelope) },
+          { type: "text_delta", contentIndex: 0, delta: " trailing", partial: final },
+          { type: "text_end", contentIndex: 0, content: raw, partial: final },
+        ],
+        final,
+      ),
+    );
+    expect(await collect(stream)).toMatchObject([
+      { delta: plain },
+      { delta: "", partial: { content: [{ text: plain }] } },
+      { content: plain },
+    ]);
+    expect((await stream.result()).content).toEqual([{ type: "text", text: plain }]);
+  });
+
+  it.each([
+    {
+      lastDelta: envelope.slice(0, -1),
+      end: envelope.slice(0, -1),
+      stopReason: "length" as const,
+    },
+    { lastDelta: envelope, end: '{"type":"speech","text":"Hello', stopReason: "stop" as const },
+  ])(
+    "reports invalid JSON once with the terminal reason and block lengths",
+    async ({ lastDelta, end, stopReason }) => {
+      const final = { ...message(end), stopReason };
+      const warnings: unknown[] = [];
+      const stream = await wrapStreamFnWithSpeechPresentation(
+        () =>
+          source(
+            [
+              {
+                type: "text_delta",
+                contentIndex: 0,
+                delta: lastDelta,
+                partial: message(lastDelta),
+              },
+              { type: "text_end", contentIndex: 0, content: end, partial: final },
+              { type: "done", reason: stopReason, message: final },
+            ],
+            final,
+          ),
+        () => {},
+        { onFallback: (diagnostic) => warnings.push(diagnostic) },
+      )({} as never, { messages: [] });
+      await collect(stream);
+      expect((await stream.result()).content).toEqual([{ type: "text", text: plain }]);
+      expect(warnings).toEqual([
+        {
+          reason: "invalid_json",
+          observedAt: "text_end",
+          settledAt: "done",
+          stopReason,
+          contentIndex: 0,
+          inputChars: end.length,
+          lastDeltaChars: lastDelta.length,
+          textEndChars: end.length,
+          terminalChars: end.length,
+          textAvailable: true,
+        },
+      ]);
+    },
+  );
+
+  it("can deliver recovered text even when logging fails", async () => {
+    const final = message('{"type":"speech","text":"Hello there."');
+    const stream = await wrapStreamFnWithSpeechPresentation(
+      () => source([], final),
+      () => {},
+      {
+        onFallback() {
+          throw new Error("log unavailable");
+        },
+      },
+    )({} as never, { messages: [] });
+    await expect(stream.result()).resolves.toMatchObject({ content: [{ text: plain }] });
   });
 
   it("checks current admission before a captured invocation and after a delayed stream resolution", async () => {

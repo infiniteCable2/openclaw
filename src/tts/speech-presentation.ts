@@ -5,11 +5,20 @@ import { parseSpeechExpression } from "./expression.js";
 const MAX_PRESENTATION_BYTES = 65_536;
 const MAX_SPEECH_TEXT = 16_384;
 const PRESENTATION_PREFIX = ["{", '"type"', ":", '"speech"'] as const;
+const LEADING_SPEECH_TEXT =
+  /^\s*\{\s*"type"\s*:\s*"speech"\s*,\s*"text"\s*:\s*("(?:[^"\\]|\\.)*")(?=\s*(?:[,}]|$))/u;
+
+export type SpeechPresentationFallbackReason =
+  | "invalid_json"
+  | "invalid_envelope"
+  | "invalid_expression"
+  | "size_limit";
 
 export type ParsedSpeechPresentation = {
   text: string;
   speech?: AssistantDeliveryTtsFacts;
   pending?: true;
+  fallback?: SpeechPresentationFallbackReason;
 };
 
 function classifyPresentationPrefix(text: string): "ordinary" | "pending" | "speech" {
@@ -30,16 +39,37 @@ function classifyPresentationPrefix(text: string): "ordinary" | "pending" | "spe
   return "speech";
 }
 
+function boundedSpeechText(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_SPEECH_TEXT;
+}
+
+/** Recover only the complete, leading text literal promised by the model contract. */
+function recoverSpeechText(text: string): string {
+  const literal = LEADING_SPEECH_TEXT.exec(text)?.[1];
+  if (!literal) {
+    return "";
+  }
+  try {
+    const value: unknown = JSON.parse(literal);
+    return boundedSpeechText(value) ? value : "";
+  } catch {
+    return "";
+  }
+}
+
 /** Admit only the explicit native presentation envelope, never backend markup or quoted examples. */
 export function parseSpeechPresentation(
   text: string,
-  options: { final?: boolean; expressionEnabled?: boolean } = {},
+  options: { final?: boolean; expressionEnabled?: boolean; allowTextFallback?: boolean } = {},
 ): ParsedSpeechPresentation {
   const classification = classifyPresentationPrefix(text);
   if (classification === "ordinary" || (classification === "pending" && options.final !== false)) {
     return { text };
   }
   if (Buffer.byteLength(text, "utf8") > MAX_PRESENTATION_BYTES) {
+    if (options.allowTextFallback) {
+      return { text: "", fallback: "size_limit" };
+    }
     throw new Error("Speech presentation exceeds its JSON size budget");
   }
   if (classification === "pending") {
@@ -53,34 +83,48 @@ export function parseSpeechPresentation(
     if (options.final === false) {
       return { text: "", pending: true };
     }
+    if (options.allowTextFallback) {
+      return { text: recoverSpeechText(text), fallback: "invalid_json" };
+    }
     throw new Error("Speech presentation requires one complete JSON object");
   }
   if (
     !isRecord(value) ||
     value.type !== "speech" ||
     Object.keys(value).some((key) => key !== "type" && key !== "text" && key !== "expression") ||
-    typeof value.text !== "string" ||
-    value.text.length === 0 ||
-    value.text.length > MAX_SPEECH_TEXT
+    !boundedSpeechText(value.text)
   ) {
+    if (options.allowTextFallback) {
+      if (options.final === false) {
+        return { text: "", pending: true };
+      }
+      const usableText =
+        isRecord(value) && value.type === "speech" && boundedSpeechText(value.text)
+          ? value.text
+          : "";
+      return { text: usableText, fallback: "invalid_envelope" };
+    }
     throw new Error("Speech presentation requires bounded text and optional expression only");
   }
   // A stale model instruction cannot re-enable controls after the channel disables them.
   if (options.expressionEnabled === false) {
     return { text: value.text };
   }
-  const expression =
-    value.expression === undefined
-      ? undefined
-      : parseSpeechExpression(value.expression, value.text);
-  return {
-    text: value.text,
-    speech: {
-      tagged: true,
-      text: value.text,
-      ...(expression ? { expression } : {}),
-    },
-  };
+  const plain = { text: value.text };
+  if (value.expression === undefined) {
+    return { ...plain, speech: { tagged: true, ...plain } };
+  }
+  try {
+    const expression = parseSpeechExpression(value.expression, value.text);
+    return { ...plain, speech: { tagged: true, ...plain, expression } };
+  } catch (error) {
+    if (!options.allowTextFallback) {
+      throw error;
+    }
+    return options.final === false
+      ? { text: "", pending: true }
+      : { ...plain, fallback: "invalid_expression" };
+  }
 }
 
 /** Slice by the native chunker's source offsets; boundary events belong to the following slice. */
