@@ -56,6 +56,43 @@ Dangerous or privacy-heavy commands require a one-time persistent opt-in with `g
 
 Plugin-owned node commands can add a Gateway node-invoke policy. That policy runs after the allowlist check and before forwarding to the node, so raw `node.invoke`, CLI helpers, and dedicated agent tools share the same plugin permission boundary. Dangerous plugin node commands still require explicit `gateway.nodes.commands.allow` opt-in.
 
+The Gateway reserves `network.probe.v1` and `network.transport.v1` for a host-owned
+network integration. A generic node invocation would need to establish the
+agent's network grant, the paired node's active network, and its allowed
+destinations. Adding either command to `gateway.nodes.commands.allow` leaves it
+private.
+
+### Enrolled local network discovery
+
+`gateway.nodes.localNetwork.contexts` is opt-in. Each context has an `id`,
+an exact paired `nodeId`, an independently enrolled opaque `linkId`, a
+canonical RFC1918 IPv4 `subnet` from /24 through /30, and `grants` keyed by
+`agentId`. An `admin` grant may discover advertised HTTP or HTTPS services
+on that link and probe one host within its subnet. An `approved` grant may
+probe only the explicit `addresses` in its grant. Standard pairing approval
+and the Gateway command allowlist apply in addition to these restrictions.
+
+An authenticated native node reports its active link through `node.event`
+using event `network.lan.link.v1`. The active payload has `state: "active"`,
+`context`, `linkId`, `subnet`, `epoch` (32 lowercase hexadecimal digits),
+and a strictly increasing `sequence` for the connection. The node refreshes
+the receipt within 30 seconds and sends `{ state: "lost", sequence }` after
+the network disconnects or changes. The enrolled link identity is independent
+of the subnet so another network reusing the same IPv4 range cannot inherit
+the grant. Device implementations must select the exact locally enrolled
+network and keep each operation bound to that live interface and epoch.
+
+Through the admitted agent runtime, `network.lan.discover.v1` accepts
+`{ context, service }`, where `service` is `http` or `https`, and
+`network.lan.probe.v1` accepts `{ context, address }`. The Gateway sends
+the enrolled `linkId`, `subnet`, and live `epoch` to the same paired
+connection. The node verifies that binding before acting. Discovery returns
+`{ epoch, complete, services }` with up to 24 `{address, port, instance?}`
+observations. Probe returns `{ epoch, address, status }` with status
+`reachable` or `unconfirmed`. Element must implement the enrolled Android
+network owner before this can be used over its verified Matrix Node
+connection. Charger-specific reads require a separate device adapter.
+
 After a node expands its declared commands, capabilities, or permissions,
 reconnect it, inspect `openclaw nodes pending`, and approve the widened surface
 with `openclaw nodes approve <nodeRequestId>`. Removing declarations does not

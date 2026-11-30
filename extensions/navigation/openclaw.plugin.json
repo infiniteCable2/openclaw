@@ -1,0 +1,59 @@
+{
+  "id": "navigation",
+  "name": "Navigation",
+  "description": "Plan routes with ordered stops through Google Routes for a separate navigation app handoff.",
+  "categories": ["integrations"],
+  "enabledByDefault": false,
+  "activation": {
+    "onStartup": false
+  },
+  "contracts": {
+    "tools": ["navigation_plan_route"]
+  },
+  "toolMetadata": {
+    "navigation_plan_route": {
+      "optional": true,
+      "configSignals": [
+        {
+          "rootPath": "plugins.entries.navigation.config",
+          "required": ["apiKey"]
+        }
+      ]
+    }
+  },
+  "configContracts": {
+    "secretInputs": {
+      "bundledDefaultEnabled": false,
+      "paths": [
+        {
+          "path": "apiKey",
+          "expected": "string",
+          "ownerKind": "capability"
+        }
+      ]
+    }
+  },
+  "uiHints": {
+    "apiKey": {
+      "label": "Google Routes API key",
+      "help": "Select a SecretRef for a Google Maps Platform key restricted to the Routes API.",
+      "sensitive": true
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "apiKey": {
+        "type": "object",
+        "required": ["source", "provider", "id"],
+        "additionalProperties": false,
+        "properties": {
+          "source": { "type": "string", "enum": ["env", "store", "file", "exec"] },
+          "provider": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "id": { "type": "string", "minLength": 1, "maxLength": 1024 }
+        }
+      }
+    }
+  }
+}

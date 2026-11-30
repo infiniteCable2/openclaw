@@ -20,6 +20,7 @@ import {
   isValidPortalIngressDomain,
   portalIngressConflictsWithOrigin,
 } from "./gateway-portal-ingress.js";
+import { GatewayLocalNetworkSchema } from "./zod-schema.gateway-local-network.js";
 import { GatewayOpenClawIdConfigSchema } from "./zod-schema.gateway-openclaw-id.js";
 import {
   GatewayRemoteConfigSchema,
@@ -580,6 +581,7 @@ export const GatewayConfigSchema = z
       .optional(),
     nodes: z
       .strictObject({
+        localNetwork: GatewayLocalNetworkSchema.optional(),
         /** Browser routing policy for node-hosted browser proxies. */
         browser: z
           .strictObject({

@@ -1,10 +1,11 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { listConnectedNodePluginTools } from "../../gateway/node-plugin-tool-snapshot.js";
 import {
+  MATRIX_NODE_SCREENSHOT_COMMAND,
   NODE_MCP_TOOLS_CALL_COMMAND,
   NODE_NETWORK_DEVICE_HISTORY_COMMAND,
-  NODE_NETWORK_DEVICE_STOP_COMMAND,
   NODE_NETWORK_DEVICE_READ_V2_COMMAND,
+  NODE_NETWORK_DEVICE_STOP_COMMAND,
 } from "../../infra/node-commands.js";
 import { addSafeTimeoutDelayGraceMs } from "../../utils/timer-delay.js";
 import { readPositiveIntegerParam } from "./common.js";
@@ -15,6 +16,7 @@ const DEDICATED_TOOL_INVOKE_COMMANDS = new Map([
   ["computer.act", "computer"],
   ["mobile.ui.observe", "mobile_ui"],
   ["mobile.ui.act", "mobile_ui"],
+  [MATRIX_NODE_SCREENSHOT_COMMAND, "android_screen_capture"],
   ["browser.proxy", "browser"],
   ["browser.proxy.upload.v1", "browser"],
   [NODE_NETWORK_DEVICE_READ_V2_COMMAND, "goe_status"],

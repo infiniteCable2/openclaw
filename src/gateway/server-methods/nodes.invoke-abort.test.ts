@@ -296,7 +296,13 @@ describe("node.invoke caller cancellation", () => {
     expect(invoke.mock.calls[0]?.[0].isDispatchAuthorized?.()).toBe(true);
   });
 
-  it.each(["system.run", NODE_WORKER_SUPERVISOR_STATUS_COMMAND])(
+  const guardedCommands = [
+    "system.run",
+    NODE_WORKER_SUPERVISOR_STATUS_COMMAND,
+    "network.probe.v1",
+    "network.transport.v1",
+  ];
+  it.each(guardedCommands)(
     "does not let trusted duplex hooks bypass the %s dispatch guard",
     async (command) => {
       const privateControl = command !== "system.run";

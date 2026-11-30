@@ -520,6 +520,18 @@ applicable policy also requires fresh publication admission.
     dispatch through the supplied `invokeNode` callback, which revalidates the
     current connection and pairing before forwarding the command.
 
+    In a host-admitted agent invocation owned by the same plugin,
+    `createArtifactDownload({ artifactId, isCurrent })` may be available on
+    the policy context for a directly connected paired native node. It resolves
+    the exact artifact ID in the admitted session and issues one bounded
+    download descriptor for the selected node. The optional `isCurrent`
+    callback can further restrict the grant as plugin-owned permission changes.
+    Pass the relative `path` only through the node command. The node resolves
+    it relative to its paired Gateway and sends its paired **node** bearer token
+    with GET or HEAD. Download before returning from the node command because
+    the grant ends when policy work settles. Keep the path out of tool results.
+    Neither an agent-provided path nor an external URL is a valid artifact ID.
+
     `allow-always` remains one policy decision unless the node-invoke policy explicitly declares `standingApproval: { kind: "placement", scope: "<capability>" }`. That opt-in permits later launches only for a high-risk command on the same current managed placement, node pairing, environment owner, workspace, and semantic capability scope, for at most 30 days and never across Gateway restart. Use a stable, content-free scope for a capability whose approval deliberately covers later argument changes. Do not opt in when the approved target or other request arguments must remain exact.
 
     A node command may declare `prepare(context)` for asynchronous native startup.

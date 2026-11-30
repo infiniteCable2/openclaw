@@ -1,0 +1,16 @@
+{
+  "name": "@openclaw/navigation",
+  "version": "2026.11.1",
+  "private": true,
+  "description": "OpenClaw server-side route planning plugin.",
+  "type": "module",
+  "dependencies": {
+    "typebox": "1.4.3"
+  },
+  "devDependencies": {
+    "@openclaw/plugin-sdk": "workspace:*"
+  },
+  "openclaw": {
+    "extensions": ["./index.ts"]
+  }
+}

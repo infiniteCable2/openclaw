@@ -1,7 +1,19 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
+import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import {
+  claimConversationInputExecution,
+  consumeConversationInputAdmission,
+  createConversationInputAdmission,
+} from "../../talk/conversation-input-admission.js";
+import {
+  bindMatrixConversationInputOrigin,
+  retainMatrixConversationRunOrigin,
+} from "../../talk/matrix-conversation-run-origin.js";
+import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
+import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 const listNodesMock = vi.fn();
 const callGatewayToolMock = vi.fn();
@@ -114,6 +126,94 @@ it("selects the connected Android node advertising mobileUI", async () => {
   await createMobileUiTool().execute("observe-1", { action: "observe" });
 
   expect(invokeBodies(OBSERVE)[0]).toMatchObject({ nodeId: "android-ready", params: {} });
+});
+
+it("admits capless Matrix mobile UI only for its local, live conversation", async () => {
+  const node = androidMobileUiNode({ caps: [] });
+  listNodesMock.mockResolvedValue([node]);
+  installGatewayBehavior();
+  const tool = createMobileUiTool();
+  const agentId = "main";
+  const roomId = "!mobile-ui:example.test";
+  const accountId = "fixture";
+  const sessionKey = "agent:main:matrix:group:fixture";
+  const instance = createOperationalRunInstanceRef("matrix-mobile-ui-fixture");
+  const scope = {
+    agentId,
+    conversationId: "fixture-call",
+    inputId: "fixture-input",
+    purpose: "user",
+  } as const;
+  const proof = createConversationInputAdmission({
+    scope,
+    source: { channelId: "matrix", accountId, nativeChannelId: roomId, sessionKey },
+    assertCurrent() {},
+    assertInputCurrent() {},
+  });
+  const input = consumeConversationInputAdmission(proof, scope);
+  claimConversationInputExecution(input);
+  const presentation = {};
+  bindMatrixConversationInputOrigin(presentation, input);
+  const release = retainMatrixConversationRunOrigin(presentation, instance, {
+    runId: instance.runId,
+    abortSignal: new AbortController().signal,
+    assertCurrent() {},
+  });
+  const binding = {
+    agentId,
+    roomId,
+    accountId,
+    expectedNodeId: node.nodeId,
+    isCurrent: () => true,
+    assertInvokeSession(key: string) {
+      if (key !== sessionKey) {
+        throw new Error("wrong session");
+      }
+    },
+  };
+  const gateway = {
+    nodeRegistry: { get: () => ({ client: { matrixNodeCarrier: binding } }) },
+  } as unknown as GatewayRequestContext;
+  const caller = {
+    agentId,
+    sessionKey,
+    operationalRunInstance: instance,
+    gatewayContextResolver: () => gateway,
+  };
+  const observe = (args: Record<string, unknown> = {}) =>
+    tool.execute("observe-1", { action: "observe", ...args });
+  try {
+    await expect(withGatewayToolCallerIdentity(caller, () => observe())).resolves.toMatchObject({
+      details: { snapshotId: "snapshot-1" },
+    });
+    await withGatewayToolCallerIdentity(caller, async () => {
+      await expect(tool.execute("propose-1", activation)).resolves.toMatchObject({
+        details: { code: "confirmation_required" },
+      });
+      expect(invokeBodies(ACT)).toHaveLength(0);
+      await expect(
+        tool.execute("act-1", { ...activation, confirmed: true }),
+      ).resolves.toMatchObject({
+        details: { outcome: { code: "completed" }, snapshot: { snapshotId: "snapshot-2" } },
+      });
+    });
+    await expect(
+      withGatewayToolCallerIdentity(
+        { ...caller, sessionKey: "agent:main:matrix:group:other" },
+        observe,
+      ),
+    ).rejects.toThrow("no mobile-UI-capable device");
+    await expect(
+      withGatewayToolCallerIdentity(caller, () => observe({ gatewayUrl: "wss://example.test" })),
+    ).rejects.toThrow("no mobile-UI-capable device");
+  } finally {
+    release?.();
+  }
+  await expect(withGatewayToolCallerIdentity(caller, observe)).rejects.toThrow(
+    "no mobile-UI-capable device",
+  );
+  expect(invokeBodies(OBSERVE)).toHaveLength(2);
+  expect(invokeBodies(ACT)).toHaveLength(1);
 });
 
 it("keeps queued calls ordered after a failed observation", async () => {

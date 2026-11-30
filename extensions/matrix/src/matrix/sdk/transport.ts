@@ -148,6 +148,7 @@ async function fetchWithMatrixGuardedRedirects(params: {
   init?: RequestInit;
   signal?: AbortSignal;
   timeoutMs?: number;
+  hideUrlInTimeoutLog?: boolean;
   ssrfPolicy?: SsrFPolicy;
   dispatcherPolicy?: PinnedDispatcherPolicy;
   assertCurrent?: () => void;
@@ -170,7 +171,7 @@ async function fetchWithMatrixGuardedRedirects(params: {
     timeoutMs: params.timeoutMs,
     signal: params.signal,
     operation: "matrix.guarded-redirect-fetch",
-    url: params.url,
+    url: params.hideUrlInTimeoutLog ? undefined : params.url,
   });
 
   let dispatched = false;
@@ -389,6 +390,7 @@ export async function performMatrixRequest(params: {
   assertCurrent?: () => void;
   assertSendCurrent?: () => void;
   signal?: AbortSignal;
+  hideUrlInTimeoutLog?: boolean;
 }): Promise<{ response: Response; text: string; buffer: Buffer }> {
   const assertCurrent = params.assertCurrent ?? captureChannelReadAuthority();
   assertCurrent?.();
@@ -438,6 +440,7 @@ export async function performMatrixRequest(params: {
     assertCurrent,
     assertSendCurrent: params.assertSendCurrent,
     signal: params.signal,
+    hideUrlInTimeoutLog: params.hideUrlInTimeoutLog,
   });
 
   const maxBytes =

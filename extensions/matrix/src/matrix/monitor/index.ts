@@ -622,6 +622,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
         runtimeEnv: runtime,
         logger,
         abortSignal: monitorLifecycleSignal,
+        selfUserId: auth.userId,
         preparePrivateAudience: directTracker.preparePrivateAudience,
         channelRuntime: opts.channelRuntime,
       });

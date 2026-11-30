@@ -681,7 +681,7 @@ async function resolveManagedOutgoingMediaArtifactDownloadForRecord(
   );
 }
 
-async function withManagedOutgoingMediaRead<T>(
+export async function withManagedOutgoingMediaRead<T>(
   record: ManagedImageRecord,
   stateDir: string,
   consume: (assertCurrent: () => void) => Promise<T>,
@@ -761,7 +761,7 @@ export async function readManagedOutgoingContextImage(
   );
 }
 
-type ManagedOutgoingMediaArtifactRequest = {
+export type ManagedOutgoingMediaArtifactRequest = {
   sessionKey: string;
   agentId?: string;
   defaultAgentId?: string;
@@ -769,7 +769,7 @@ type ManagedOutgoingMediaArtifactRequest = {
   stateDir?: string;
 };
 
-async function resolveManagedOutgoingMediaArtifactRecord(
+export async function resolveManagedOutgoingMediaArtifactRecord(
   params: ManagedOutgoingMediaArtifactRequest,
 ): Promise<ManagedImageRecord | null> {
   const { artifactId, sessionKey, agentId, defaultAgentId } = params;

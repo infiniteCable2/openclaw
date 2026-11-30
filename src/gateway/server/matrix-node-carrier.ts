@@ -15,6 +15,7 @@ import {
   isMatrixNodeCarrierCommand,
   MATRIX_NODE_CARRIER_MAX_BYTES,
 } from "./matrix-node-carrier-policy.js";
+import type { MatrixNodePrivateImageReader } from "./matrix-node-private-image.js";
 
 /** Host-only handoff for a live, verified Matrix owner and its already authenticated peer. */
 export type MatrixNodeCarrierOwner = {
@@ -26,6 +27,7 @@ export type MatrixNodeCarrierOwner = {
   profileActions?: boolean;
   /** Throws unless the Gateway-verified session still owns this live RTC admission. */
   assertInvokeSession?(sessionKey: string): void;
+  readPrivateImage?: MatrixNodePrivateImageReader;
   roomId: string;
   signal: AbortSignal;
   assertCurrent(): void;
@@ -76,6 +78,7 @@ export function attachMatrixNodeCarrier(
     accountId: owner.accountId,
     expectedNodeId: owner.expectedNodeId,
     assertInvokeSession: owner.assertInvokeSession?.bind(owner),
+    readPrivateImage: owner.readPrivateImage?.bind(owner),
     privateRequester: owner.privateRequester,
     allowCrossChannelAccess: owner.allowCrossChannelAccess,
     profileActions: supportsProfileActions && owner.profileActions === true,

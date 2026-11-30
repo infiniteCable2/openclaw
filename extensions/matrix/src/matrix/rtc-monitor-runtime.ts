@@ -9,10 +9,12 @@ import { resolveMatrixInboundRouteAsync } from "./monitor/route.js";
 import { createMatrixNodeCarrierAdmission } from "./node-carrier-admission.js";
 import { registerMatrixNodeCarrier, type MatrixNodeCarrierAttach } from "./node-carrier.js";
 import { registerMatrixRtcController } from "./rtc-controller.js";
+import { parseMxc } from "./sdk/event-helpers.js";
 
 export async function registerMatrixRtcMonitor(
   params: Parameters<typeof registerMatrixRtcController>[0] & {
     abortSignal: AbortSignal;
+    selfUserId: string;
     channelRuntime?: ChannelRuntimeSurface;
   },
 ) {
@@ -29,6 +31,7 @@ export async function registerMatrixRtcMonitor(
     throw new Error("Matrix Node devices require a host-owned Gateway carrier");
   }
   const client = params.client.createNodeCarrier();
+  const accountServer = /^@[^:]+:(.+)$/u.exec(params.selfUserId)?.[1];
   const currentConfig = () => params.runtime.config.current() as CoreConfig;
   const capability = {
     client,
@@ -81,6 +84,18 @@ export async function registerMatrixRtcMonitor(
           client,
           signal: params.abortSignal,
           attachGateway: host.attachGateway,
+          async readPrivateImage(file, options) {
+            const crypto = params.client.crypto;
+            if (!crypto || !accountServer || parseMxc(file.url)?.server !== accountServer) {
+              throw new Error("Matrix private image must belong to this account's homeserver");
+            }
+            return await crypto.decryptMedia(file, {
+              ...options,
+              allowRemote: false,
+              readIdleTimeoutMs: 3000,
+              hideUrlInTimeoutLog: true,
+            });
+          },
           admit: createMatrixNodeCarrierAdmission({
             currentConfig,
             accountId: params.accountId,

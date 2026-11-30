@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { ARTIFACT_DOWNLOAD_PATH } from "../../packages/gateway-protocol/src/artifact-download.js";
+import { verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import { ScratchFileExpiredError } from "../infra/scratch-expiry.js";
 import { normalizeChatImageRenditionWidth } from "../shared/chat-image-renditions.js";
 import {
@@ -15,6 +16,7 @@ import { buildAssistantMediaContentDisposition } from "./assistant-media-content
 import { respondNotFound } from "./control-ui-http-utils.js";
 import { resolveByteResponse, writeByteHeaders } from "./http-byte-range.js";
 import { sendMethodNotAllowed } from "./http-common.js";
+import { getBearerToken } from "./http-header-value.js";
 import {
   getRemoteControlUiIngressContext,
   assertRemoteControlUiIngressCurrent,
@@ -23,6 +25,7 @@ import {
   encodeImageThumbnail,
   resolveManagedImageThumbnail,
 } from "./managed-image-thumbnail-cache.js";
+import { checkDeviceTokenPeer } from "./openclaw-id/device-token-binding.js";
 import type { GatewayClient } from "./server-methods/types.js";
 
 /** The RPC chooses and authorizes the resource; HTTP never accepts a replacement query. */
@@ -71,6 +74,28 @@ export async function handleArtifactDownloadHttpRequest(
   const thumbnail = grantSource.image && url.searchParams.get("variant") === "thumbnail";
   try {
     assertCurrent();
+    if (grant.nodeRecipient) {
+      const { deviceId, sharedGatewaySessionGeneration } = grant.nodeRecipient;
+      const token = getBearerToken(req);
+      // This connection used ordinary native node authentication. Do not let a
+      // shared Gateway bearer, operator token, or tunnel-bound token redeem it.
+      if (
+        !token ||
+        !(
+          await verifyDeviceToken({
+            deviceId,
+            token,
+            role: "node",
+            scopes: [],
+            requiredSharedGatewaySessionGeneration: sharedGatewaySessionGeneration,
+          })
+        ).ok ||
+        !(await checkDeviceTokenPeer({ deviceId, role: "node", peerKey: undefined })).ok
+      ) {
+        throw new Error("Artifact provider did not authenticate as its node recipient");
+      }
+      assertCurrent();
+    }
     prepared = await grantSource.read({
       expectedDigest: grantSource.digest,
       method: thumbnail ? "GET" : req.method,

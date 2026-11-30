@@ -4,6 +4,7 @@ import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coerci
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { Type, type Static } from "typebox";
+import { captureMatrixNodeCarrierRunScope } from "../../gateway/server/matrix-node-carrier-authority.js";
 import {
   type EligibleNodeMessages,
   resolveEligibleNodeFromList,
@@ -11,8 +12,9 @@ import {
 import { isStringOption } from "../../utils/string-readers.js";
 import { stringEnum } from "../schema/typebox.js";
 import { type AnyAgentTool, jsonResult, readToolStringParam, ToolInputError } from "./common.js";
+import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
-import { readGatewayCallOptions } from "./gateway.js";
+import { readGatewayCallOptions, shouldUseInProcessGatewayTool } from "./gateway.js";
 import {
   invokeAgentNodeCommand,
   listNodes,
@@ -165,19 +167,51 @@ function readMobileUiAction(input: Record<string, unknown>): MobileUiAction {
   }
 }
 
-function isEligibleMobileUiNode(node: NodeListNode): boolean {
+function isEligibleMobileUiNode(
+  node: NodeListNode,
+  gatewayOpts: ReturnType<typeof readGatewayCallOptions>,
+): boolean {
   const platform = normalizeOptionalLowercaseString(node.platform) ?? "";
-  const caps = Array.isArray(node.caps) ? node.caps : [];
   const commands = Array.isArray(node.commands) ? node.commands : [];
-  return (
-    node.connected === true &&
-    platform.startsWith("android") &&
-    caps.some(
+  if (
+    node.connected !== true ||
+    !platform.startsWith("android") ||
+    !commands.includes(MOBILE_UI_OBSERVE_COMMAND) ||
+    !commands.includes(MOBILE_UI_ACT_COMMAND)
+  ) {
+    return false;
+  }
+  if (
+    Array.isArray(node.caps) &&
+    node.caps.some(
       (capability) =>
         normalizeOptionalLowercaseString(capability) === MOBILE_UI_CAPABILITY.toLowerCase(),
-    ) &&
-    commands.includes(MOBILE_UI_OBSERVE_COMMAND) &&
-    commands.includes(MOBILE_UI_ACT_COMMAND)
+    )
+  ) {
+    return true;
+  }
+  // This carrier deliberately does not accept hello capabilities. The owning Gateway's
+  // live binding proves eligibility, without affecting native or remote node discovery.
+  const caller = getGatewayToolCallerIdentity();
+  if (!caller?.operationalRunInstance || !shouldUseInProcessGatewayTool(gatewayOpts)) {
+    return false;
+  }
+  const binding = caller.gatewayContextResolver?.()?.nodeRegistry.get(node.nodeId)
+    ?.client.matrixNodeCarrier;
+  if (!binding) {
+    return false;
+  }
+  return (
+    captureMatrixNodeCarrierRunScope({
+      binding,
+      nodeId: node.nodeId,
+      command: MOBILE_UI_OBSERVE_COMMAND,
+      identity: {
+        agentId: caller.agentId,
+        sessionKey: caller.sessionKey,
+        operationalRunInstance: caller.operationalRunInstance,
+      },
+    })?.() === true
   );
 }
 
@@ -421,7 +455,7 @@ export function createMobileUiTool(options?: {
         const node = resolveEligibleNodeFromList(
           await listNodes(gatewayOpts, signal),
           explicitNode,
-          isEligibleMobileUiNode,
+          (candidate) => isEligibleMobileUiNode(candidate, gatewayOpts),
           MOBILE_UI_NODE_MESSAGES,
         );
 

@@ -4,9 +4,13 @@ import {
   captureNodePairingGeneration,
   isNodePairingGenerationCurrent,
 } from "../../infra/device-pairing-node-state.js";
-import { NODE_MCP_TOOLS_CALL_COMMAND } from "../../infra/node-commands.js";
+import {
+  NODE_LOCAL_NETWORK_LINK_EVENT,
+  NODE_MCP_TOOLS_CALL_COMMAND,
+} from "../../infra/node-commands.js";
 import { ApnsRegistrationPairingChangedError } from "../../infra/push-apns-store.errors.js";
 import { NodeWorkerProcessesChangedSchema } from "../../worker/worker-process-observation.js";
+import { recordLocalNetworkLink } from "../local-network-node-policy.js";
 import type { NodeEventContext, NodeEventHandleResult } from "../server-node-events-types.js";
 import { resolveDispatchableNodeSession, respondPairingChanged } from "./nodes.shared.js";
 import { respondUnavailableOnThrow } from "./response.js";
@@ -61,6 +65,21 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         }
         return sessionForGeneration(eventPairingGeneration)?.connId === eventConnId;
       };
+      if (p.event === NODE_LOCAL_NETWORK_LINK_EVENT) {
+        const handled =
+          nodeSession !== undefined &&
+          payloadJSON !== null &&
+          payloadJSON.length <= 1024 &&
+          (await isEventConnectionCurrent()) &&
+          context.nodeRegistry.get(nodeId) === nodeSession &&
+          recordLocalNetworkLink(
+            nodeSession,
+            context.getRuntimeConfig(),
+            safeParseJson(payloadJSON),
+          );
+        respond(true, { ok: true, event: p.event, handled }, undefined);
+        return;
+      }
       if (p.event === "mcp.elicitation") {
         if (!nodeSession || !eventConnId || nodeSession.connId !== eventConnId) {
           respondPairingChanged(respond);

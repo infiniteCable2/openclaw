@@ -1,7 +1,7 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { ensureMatrixCryptoRuntime } from "../deps.js";
 import type { MatrixRecoveryKeyStore } from "./recovery-key-store.js";
-import type { EncryptedFile } from "./types.js";
+import type { EncryptedFile, MatrixMediaDownloadOptions } from "./types.js";
 import type {
   MatrixVerificationCryptoApi,
   MatrixVerificationManager,
@@ -27,10 +27,7 @@ export function createMatrixCryptoFacade(deps: {
   client: MatrixCryptoFacadeClient;
   verificationManager: MatrixVerificationManager;
   recoveryKeyStore: MatrixRecoveryKeyStore;
-  downloadContent: (
-    mxcUrl: string,
-    opts?: { maxBytes?: number; readIdleTimeoutMs?: number },
-  ) => Promise<Buffer>;
+  downloadContent: (mxcUrl: string, opts?: MatrixMediaDownloadOptions) => Promise<Buffer>;
 }) {
   const manager = deps.verificationManager;
   function withTrackedVerifications<TArgs extends unknown[], TResult>(
@@ -71,7 +68,7 @@ export function createMatrixCryptoFacade(deps: {
     },
     decryptMedia: async (
       file: EncryptedFile,
-      opts?: { maxBytes?: number; readIdleTimeoutMs?: number },
+      opts?: MatrixMediaDownloadOptions,
     ): Promise<Buffer> => {
       const encrypted = await deps.downloadContent(file.url, opts);
       const { Attachment, EncryptedAttachment } = await loadMatrixCryptoNodeBindings();

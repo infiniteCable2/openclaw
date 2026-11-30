@@ -12,7 +12,12 @@ import { resolveVerifiedMatrixMessageDevice } from "./message-source-device.js";
 import type { MatrixMessageWireDispatch } from "./message-wire-dispatch.js";
 import { captureMatrixSendCurrentness, withoutMatrixSendCurrentness } from "./send-currentness.js";
 import type { HttpMethod, QueryParams } from "./transport.js";
-import type { MatrixRawEvent, MatrixRelationsPage, MessageEventContent } from "./types.js";
+import type {
+  MatrixMediaDownloadOptions,
+  MatrixRawEvent,
+  MatrixRelationsPage,
+  MessageEventContent,
+} from "./types.js";
 
 function isUnsupportedAuthenticatedMediaEndpointError(err: unknown): boolean {
   const statusCode = (err as { statusCode?: number })?.statusCode;
@@ -368,14 +373,7 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     await this.client.joinRoom(roomId);
   }
 
-  async downloadContent(
-    mxcUrl: string,
-    opts: {
-      allowRemote?: boolean;
-      maxBytes?: number;
-      readIdleTimeoutMs?: number;
-    } = {},
-  ): Promise<Buffer> {
+  async downloadContent(mxcUrl: string, opts: MatrixMediaDownloadOptions = {}): Promise<Buffer> {
     const parsed = parseMxc(mxcUrl);
     if (!parsed) {
       throw new Error(`Invalid Matrix content URI: ${mxcUrl}`);
@@ -390,6 +388,8 @@ export abstract class MatrixClientCore extends MatrixClientBase {
         timeoutMs: this.localTimeoutMs,
         maxBytes: opts.maxBytes,
         readIdleTimeoutMs: opts.readIdleTimeoutMs,
+        signal: opts.signal,
+        hideUrlInTimeoutLog: opts.hideUrlInTimeoutLog,
       });
 
     const authenticatedEndpoint = `/_matrix/client/v1/media/download/${encodedServer}/${encodedMediaId}`;

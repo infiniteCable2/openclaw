@@ -38,6 +38,7 @@ type Download = {
   release: () => void;
   readers: number;
   retired: boolean;
+  nodeRecipient?: { deviceId: string; sharedGatewaySessionGeneration?: string };
 };
 
 // Issuer buckets retain readers, never bytes. Managed grants survive socket loss;
@@ -101,7 +102,9 @@ type DownloadAuthority = {
   release: Download["release"];
 };
 
-function createDownloadGrant(params: DownloadAuthority & { source: DownloadSource }) {
+function createDownloadGrant(
+  params: DownloadAuthority & { source: DownloadSource; nodeRecipient?: Download["nodeRecipient"] },
+) {
   const { client } = params;
   if (!canCreateArtifactDownload(client)) {
     throw new Error("Artifact download connection is no longer available");
@@ -144,10 +147,12 @@ function createDownloadGrant(params: DownloadAuthority & { source: DownloadSourc
     release: params.release,
     readers: 0,
     retired: false,
+    ...(params.nodeRecipient ? { nodeRecipient: params.nodeRecipient } : {}),
   });
   return {
     locator: `${encodeURIComponent(client.connId)}/${ticket}`,
     expiresAt: new Date(expiresAt).toISOString(),
+    revoke: () => removeDownload(grants, ticket),
   };
 }
 
@@ -167,6 +172,42 @@ export function createArtifactDownload(
     },
   });
   return { url: `${ARTIFACT_DOWNLOAD_PATH}${grant.locator}`, expiresAt: grant.expiresAt };
+}
+
+/** The authenticated recipient is the exact existing node connection, not an HTTP query value. */
+export function createNodeArtifactDownload(
+  params: DownloadAuthority & {
+    prepared: PreparedArtifactDownload;
+    read: Extract<DownloadSource, { kind: "bytes" }>["read"];
+    deviceId: string;
+  },
+): { path: string; expiresAt: string; revoke: () => void } {
+  const { client, deviceId } = params;
+  if (
+    client?.connect?.role !== "node" ||
+    client.connect.device?.id !== deviceId ||
+    client.isDeviceTokenAuth !== true
+  ) {
+    throw new Error("Artifact recipient is not an authenticated native node");
+  }
+  const grant = createDownloadGrant({
+    ...params,
+    nodeRecipient: {
+      deviceId,
+      sharedGatewaySessionGeneration: client.sharedGatewaySessionGeneration,
+    },
+    source: {
+      kind: "bytes",
+      digest: params.prepared.digest,
+      image: false,
+      read: params.read,
+    },
+  });
+  return {
+    path: `${ARTIFACT_DOWNLOAD_PATH}${grant.locator}`,
+    expiresAt: grant.expiresAt,
+    revoke: grant.revoke,
+  };
 }
 
 /** Keep the managed media adapter's thumbnail and playback routes on the same grant lifetime. */

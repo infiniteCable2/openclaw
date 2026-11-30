@@ -7,6 +7,7 @@ import {
   type MatrixNodeCarrierOpen,
 } from "./node-carrier-wire.js";
 import type { MatrixNodeCarrierFacade, MatrixNodePeer } from "./sdk/matrix-node-carrier.js";
+import type { EncryptedFile } from "./sdk/types.js";
 
 const MAX_LINKS = 8;
 const MAX_PENDING_SENDS = 8;
@@ -17,6 +18,11 @@ type GatewayLink = {
   receive(frame: string): void;
   close(): void;
 };
+
+type ReadPrivateMatrixImage = (
+  file: EncryptedFile,
+  options: { maxBytes: number; signal: AbortSignal },
+) => Promise<Buffer>;
 
 type MatrixNodeAdmission = {
   agentId: string;
@@ -39,6 +45,7 @@ export type MatrixNodeCarrierAttach = (owner: {
   signal: AbortSignal;
   assertCurrent(): void;
   assertInvokeSession(sessionKey: string): void;
+  readPrivateImage?: ReadPrivateMatrixImage;
   sendFrame(
     nativeJson: string,
     invoke?: { deadlineAtMs: number; assertCurrent(): void },
@@ -75,7 +82,9 @@ export function registerMatrixNodeCarrier(params: {
   signal: AbortSignal;
   admit(peer: MatrixNodePeer, roomId: string): Promise<MatrixNodeAdmission | undefined>;
   attachGateway: MatrixNodeCarrierAttach;
+  readPrivateImage?: ReadPrivateMatrixImage;
 }) {
+  const readPrivateImage = params.readPrivateImage;
   const links = new Map<string, Link>();
   const isCurrent = (link: Link) =>
     !params.signal.aborted && links.get(link.address.link_id) === link;
@@ -182,6 +191,17 @@ export function registerMatrixNodeCarrier(params: {
           assertCurrent();
           admission.assertInvokeSession(sessionKey);
         },
+        ...(readPrivateImage && {
+          async readPrivateImage(file, options) {
+            assertCurrent();
+            const signal = AbortSignal.any([link.controller.signal, options.signal]);
+            signal.throwIfAborted();
+            const image = await readPrivateImage(file, { ...options, signal });
+            assertCurrent();
+            signal.throwIfAborted();
+            return image;
+          },
+        }),
         sendFrame(nativeJson, invoke) {
           const deadlineAtMs = invoke?.deadlineAtMs;
           const frame = asOptionalObjectRecord(JSON.parse(nativeJson));

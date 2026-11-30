@@ -20,6 +20,10 @@ export const NODE_MCP_ELICITATION_CAPABILITY = "node-mcp-elicitation-v1";
 export const NODE_AGENT_CLI_CLAUDE_RUN_COMMAND = "agent.cli.claude.run.v1";
 export const NODE_CLAUDE_NATIVE_AUTH_CAPABILITY = "claude-cli-native-auth-v1";
 export const NODE_DEVICE_APPS_COMMAND = "device.apps";
+export const MATRIX_NODE_SCREENSHOT_COMMAND = "android.screen.capture";
+export const NODE_LOCAL_NETWORK_LINK_EVENT = "network.lan.link.v1";
+export const NODE_LOCAL_NETWORK_DISCOVER_COMMAND = "network.lan.discover.v1";
+export const NODE_LOCAL_NETWORK_PROBE_COMMAND = "network.lan.probe.v1";
 
 export const NODE_WORKER_BUNDLE_INSTALL_COMMAND = "worker.bundle.install.v1";
 export const NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND = "worker.launch.v1";
@@ -51,7 +55,13 @@ export const NODE_WORKER_PRIVATE_COMMANDS = [
   NODE_WORKER_PORTAL_STREAM_COMMAND,
 ] as const;
 
-const PRIVATE_NODE_INVOKE_COMMAND_SET = new Set<string>(NODE_WORKER_PRIVATE_COMMANDS);
+const PRIVATE_NODE_INVOKE_COMMAND_SET = new Set<string>([
+  ...NODE_WORKER_PRIVATE_COMMANDS,
+  // A command allowlist cannot attest the agent's network context, the live LAN
+  // attached to the node, or the requested targets. Reserve these for a host owner.
+  "network.probe.v1",
+  "network.transport.v1",
+]);
 
 /** Private node controls are never part of advertised or operator-invocable command surfaces. */
 export function isPrivateNodeInvokeCommand(command: unknown): boolean {

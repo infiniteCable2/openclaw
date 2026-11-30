@@ -1,8 +1,17 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import {
+  finalizeAgentToolAvailability,
+  gateAgentToolExecution,
+} from "../agents/agent-tool-availability.js";
 import { createCapturedPluginRegistration } from "../plugins/captured-registration.js";
-import { defineToolPlugin, getToolPluginMetadata } from "./tool-plugin.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import {
+  bindCallablePluginToolView,
+  defineToolPlugin,
+  getToolPluginMetadata,
+} from "./tool-plugin.js";
 
 const echoTool = {
   name: "echo",
@@ -24,6 +33,28 @@ function firstTool(captured: ReturnType<typeof register>) {
 }
 
 describe("defineToolPlugin", () => {
+  it("projects only callable tools belonging to the requested plugin", () => {
+    const probe = {
+      ...echoTool,
+      label: "Echo",
+      execute: async () => ({ content: [], details: null }),
+    };
+    const inventory = { ...probe, name: "inventory" };
+    const unregistered = { ...probe, name: "unregistered" };
+    const update = vi.fn<Parameters<typeof bindCallablePluginToolView>[1]>();
+    bindCallablePluginToolView(inventory, update);
+    setPluginToolMeta(probe, { pluginId: "devices", optional: true, registeredPluginTool: true });
+    setPluginToolMeta(unregistered, { pluginId: "devices", optional: true });
+    finalizeAgentToolAvailability([probe, unregistered, inventory]);
+    const view = expectDefined(update.mock.lastCall?.[0], "finalized inventory view");
+    expect(view("devices", "echo")).toBe(true);
+    expect(view("foreign", "echo")).toBe(false);
+    expect(view("devices", "unregistered")).toBe(false);
+    finalizeAgentToolAvailability([gateAgentToolExecution(probe, "denied"), inventory]);
+    expect(update.mock.lastCall?.[0]("devices", "echo")).toBe(false);
+    expect(view("devices", "echo")).toBe(false);
+  });
+
   it("registers declared tools and wraps plain object results", async () => {
     const outputSchema = Type.Object({ input: Type.String(), configured: Type.Boolean() });
     const entry = defineToolPlugin({

@@ -14,6 +14,13 @@ The entry helper for plugins that only add agent tools. Part of the
 
 **Import:** `openclaw/plugin-sdk/tool-plugin`
 
+For a read-only inventory based on the current turn, call
+`bindCallablePluginToolView(tool, update)` on the returned tool definition.
+The host passes `update` a predicate that matches a callable tool by plugin ID
+and tool name after policy filtering. Keep that predicate inside the tool
+instance. It describes catalog availability. Device reachability and execution
+authorization still come from their respective owners.
+
 For plugins that only add agent tools. Keeps the source small, infers config
 and tool-parameter types from TypeBox schemas, wraps plain return values in
 the OpenClaw tool-result format, and exposes static metadata that

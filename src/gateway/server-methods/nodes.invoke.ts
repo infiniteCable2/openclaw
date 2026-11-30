@@ -5,7 +5,6 @@ import {
   missingScopeErrorShape,
   validateNodeInvokeParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { captureActiveEmbeddedRunPersonalToolParticipants } from "../../agents/embedded-agent-runner/run-state.js";
 import { captureNodePairingGeneration } from "../../infra/device-pairing-node-state.js";
 import {
   isAdminOnlyNodeInvokeCommand,
@@ -15,6 +14,7 @@ import {
   NODE_NETWORK_DEVICE_STOP_COMMAND,
 } from "../../infra/node-commands.js";
 import { awaitWithinDeadline, ABSOLUTE_DEADLINE_EXPIRED } from "../../utils/absolute-deadline.js";
+import { isLocalNetworkCommand } from "../local-network-node-policy.js";
 import { isForbiddenBrowserProxyMutation } from "../node-browser-proxy-policy.js";
 import { isNodeCommandAllowed, resolveNodeCommandAllowlist } from "../node-command-policy.js";
 import { applyPluginNodeInvokePolicy } from "../node-invoke-plugin-policy.js";
@@ -23,7 +23,6 @@ import { sanitizeNodeInvokeParamsForForwarding } from "../node-invoke-sanitize.j
 import { enqueuePendingNodeAction, removePendingNodeAction } from "../node-runtime-state.js";
 import { captureNodeWakeLifecycle, releaseNodeWakeLifecycle } from "../node-wake-state.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "../operator-scopes.js";
-import { captureMatrixNodeCarrierDispatch } from "../server/matrix-node-carrier-authority.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import {
   captureGatewayClientUploadCommitGuard,
@@ -34,18 +33,17 @@ import { buildNodeCommandRejectionHint } from "./node-command-rejection-hint.js"
 import { nodeInvokePolicy } from "./nodes-policy.js";
 import { handleNodeInvokeProgress } from "./nodes.handlers.invoke-progress.js";
 import { handleNodeInvokeResult } from "./nodes.handlers.invoke-result.js";
-import {
-  respondUnavailableOnNodeInvokeErrorWithProvenance,
-  parseGatewayPayload,
-} from "./nodes.helpers.js";
+import { respondUnavailableOnNodeInvokeErrorWithProvenance } from "./nodes.helpers.js";
 import {
   captureGoECallerAuthority,
+  captureNodeInvokeLocalNetwork,
+  captureNodeInvokeMatrixDispatch,
   captureNodeSystemRunEventSource,
   isForwardedNodeInvokeApprovalAuthorityActive,
   resolveNodeInvokeRuntimeAuthorityError,
 } from "./nodes.invoke-authority.js";
 import { shouldQueueAsPendingForegroundAction } from "./nodes.invoke-foreground.js";
-import { emitTalkPttNodeEvent } from "./nodes.invoke-talk-events.js";
+import { createNodeInvocationResultResponder } from "./nodes.invoke-result-projection.js";
 import { toPendingParamsJSON } from "./nodes.pending.js";
 import { publishNodePermissionMissing } from "./nodes.permission-missing.js";
 import {
@@ -177,35 +175,39 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
       );
       return;
     }
+    const localNetworkCommand = isLocalNetworkCommand(command) ? command : undefined;
+    const localNetworkInvocation =
+      localNetworkCommand &&
+      captureNodeInvokeLocalNetwork({
+        command: localNetworkCommand,
+        request: p.params,
+        nodeId,
+        sessionKey,
+        context,
+        identity,
+        isRequestCurrent: () => !signal?.aborted && hasCurrentClientAuthority?.() !== false,
+      });
+    if (localNetworkCommand && !localNetworkInvocation) {
+      respondError(respond, ErrorCodes.FORBIDDEN, "Local network grant or live link unavailable");
+      return;
+    }
+    sessionKey = localNetworkInvocation?.sessionKey ?? sessionKey;
+    const requestedTimeout = localNetworkInvocation
+      ? Math.min(p.timeoutMs && p.timeoutMs > 0 ? p.timeoutMs : 5000, 5000)
+      : p.timeoutMs;
     const invokeDeadlineAtMs =
-      typeof p.timeoutMs === "number" && p.timeoutMs > 0
-        ? performance.now() + p.timeoutMs
+      typeof requestedTimeout === "number" && requestedTimeout > 0
+        ? performance.now() + requestedTimeout
         : undefined;
     const withinInvokeDeadline = <T>(operation: () => Promise<T>) =>
       awaitWithinDeadline(operation, invokeDeadlineAtMs, () => performance.now());
-    const respondWithInvocationResult = (
-      result: { payload?: unknown; payloadJSON?: string | null },
-      responsePayload: "original" | "decoded",
-      isMatrixDispatchCurrent?: () => boolean,
-    ) => {
-      if (isMatrixDispatchCurrent?.() === false) {
-        respondError(respond, ErrorCodes.FORBIDDEN, "Matrix node invoke authority closed");
-        return;
-      }
-      const payload = result.payloadJSON ? parseGatewayPayload(result.payloadJSON) : result.payload;
-      emitTalkPttNodeEvent({ context, nodeId, command, payload });
-      respond(
-        true,
-        {
-          ok: true,
-          nodeId,
-          command,
-          payload: responsePayload === "decoded" ? payload : result.payload,
-          payloadJSON: result.payloadJSON ?? null,
-        },
-        undefined,
-      );
-    };
+    const invocationResult = createNodeInvocationResultResponder({
+      context,
+      respond,
+      nodeId,
+      command,
+      deadlineAtMs: invokeDeadlineAtMs,
+    });
     let nodeCommandDispatched = false;
     const resolveRemainingInvokeTimeoutMs = () =>
       invokeDeadlineAtMs === undefined
@@ -233,6 +235,10 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
       }
       if (!generation) {
         respondPairingChanged(respond);
+        return;
+      }
+      if (localNetworkInvocation && !localNetworkInvocation.isCurrent()) {
+        respondError(respond, ErrorCodes.FORBIDDEN, "Local network grant or live link unavailable");
         return;
       }
       const wakeLifecycle = captureNodeWakeLifecycle(nodeId, generation.key);
@@ -345,42 +351,21 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         if (nodeInvokePolicy.rejectUnsupportedTransport(command, Boolean(matrixBinding), respond)) {
           return;
         }
-        const connId = nodeSession.connId;
         let isNativeDispatchCurrent = () => isUploadAllowed();
-        const isPrivateRequesterProfile = (profileId: string) =>
-          identity !== undefined &&
-          captureActiveEmbeddedRunPersonalToolParticipants(
-            identity,
-          )?.participants?.isPrivateRequesterProfile(profileId) === true;
-        const privateRequester = matrixBinding?.privateRequester;
-        const isGoEPrivateDispatchCurrent = () =>
-          privateRequester?.isCurrent() === true &&
-          isGoECallerCurrent?.() === true &&
-          isPrivateRequesterProfile(privateRequester.profileId);
-        const matrixDispatch =
-          matrixBinding &&
-          captureMatrixNodeCarrierDispatch({
-            binding: matrixBinding,
-            identity,
-            validate: context.validateAgentRuntimeApprovalAuthority,
-            nodeId,
-            command,
-            sessionKey,
-            isPrivateRequesterProfile:
-              privateRequester && identity ? isPrivateRequesterProfile : undefined,
-            getPublishedActions: () => {
-              const live = context.nodeRegistry.getForPairingGeneration(nodeId, generation.key);
-              return live?.connId === connId ? live : undefined;
-            },
-            isRequestCurrent: () =>
-              !invocationLifecycle.aborted &&
-              (invokeDeadlineAtMs === undefined || performance.now() < invokeDeadlineAtMs) &&
-              hasCurrentClientAuthority?.() !== false &&
-              context.nodeRegistry.getForPairingGeneration(nodeId, generation.key)?.connId ===
-                connId &&
-              isNativeDispatchCurrent() &&
-              (!privateGoE || isGoEPrivateDispatchCurrent()),
-          });
+        const matrixDispatch = captureNodeInvokeMatrixDispatch({
+          nodeSession,
+          generation: generation.key,
+          context,
+          identity,
+          command,
+          sessionKey,
+          isGoECallerCurrent,
+          isRequestCurrent: () =>
+            !invocationLifecycle.aborted &&
+            (invokeDeadlineAtMs === undefined || performance.now() < invokeDeadlineAtMs) &&
+            hasCurrentClientAuthority?.() !== false &&
+            isNativeDispatchCurrent(),
+        });
         if (matrixBinding) {
           if (!matrixDispatch || !identity) {
             respondError(
@@ -399,6 +384,13 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             threadId: identity.turnSourceThreadId,
           };
         }
+        if (invocationResult.rejectWrongTransport(matrixBinding)) {
+          return;
+        }
+        const matrixResultContext =
+          matrixBinding && matrixDispatch
+            ? { binding: matrixBinding, isCurrent: matrixDispatch, signal: invocationLifecycle }
+            : undefined;
         const authorizeNodeCommand = (
           session: NonNullable<typeof nodeSession>,
           authorizationCfg: typeof cfg,
@@ -473,6 +465,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           });
         isNativeDispatchCurrent = () =>
           isUploadAllowed() &&
+          (!localNetworkInvocation || localNetworkInvocation.isCurrent()) &&
           (nodeInvokeStream?.isRuntimeCurrent() ?? true) &&
           runtimeAuthorityError() === undefined;
         const isForwardedApprovalAuthorityActive = () =>
@@ -518,12 +511,15 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
                   nodeId,
                   generation,
                   lifecycle: wakeLifecycle,
-                })) && isUploadAllowed(),
+                })) &&
+                isUploadAllowed() &&
+                (matrixDispatch?.() ?? true),
               isApprovalAuthorityActive: isForwardedApprovalAuthorityActive,
               ...(nodeInvokeStream ? { nodeInvokeStream } : {}),
             }),
           );
-        const policyResult = privateGoE ? undefined : await invokeWithPluginPolicy();
+        const policyResult =
+          privateGoE || localNetworkInvocation ? undefined : await invokeWithPluginPolicy();
         if (policyResult === ABSOLUTE_DEADLINE_EXPIRED) {
           respondIfInvokeExpired();
           return;
@@ -555,7 +551,10 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             });
             return;
           }
-          respondWithInvocationResult(policyResult, "original", matrixDispatch);
+          await invocationResult.success(policyResult, {
+            matrix: matrixResultContext,
+            useOriginalPayload: true,
+          });
           return;
         }
         const dispatchSession = resolveDispatchableNodeSession(
@@ -593,7 +592,9 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           expectedConnId: nodeSession.connId,
           expectedPairingGeneration: generation.key,
           command,
-          params: forwardedParams.params,
+          params: localNetworkInvocation
+            ? localNetworkInvocation.nodeParams
+            : forwardedParams.params,
           turnSource,
           prepareSystemRunEventSource: (key) =>
             captureNodeSystemRunEventSource({ client, context, hasCurrentClientAuthority }, key),
@@ -621,6 +622,9 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           return;
         }
         if (!res.ok) {
+          if (invocationResult.privateFailure(matrixResultContext?.isCurrent, res.error?.code)) {
+            return;
+          }
           if (
             shouldQueueAsPendingForegroundAction({
               platform: nodeSession.platform,
@@ -706,7 +710,10 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           });
           return;
         }
-        respondWithInvocationResult(res, "decoded", matrixDispatch);
+        await invocationResult.success(res, {
+          matrix: matrixResultContext,
+          projectLocalNetworkResult: localNetworkInvocation?.projectResult,
+        });
       } finally {
         releaseApprovalHandoff?.();
         releaseNodeWakeLifecycle(nodeId, wakeLifecycle);

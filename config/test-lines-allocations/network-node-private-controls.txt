@@ -1,0 +1,2 @@
+6
+# Verify the public native invoke path rejects network node commands even when explicitly allowlisted.

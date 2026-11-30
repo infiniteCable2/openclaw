@@ -4,9 +4,12 @@ import type { AgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-ap
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import type { NodeSession } from "../node-session.types.js";
 import {
+  isMatrixNodeCarrierCallOnlyCommand,
   isMatrixNodeCarrierCommand,
+  isMatrixNodeCarrierNativeUiCommand,
   isMatrixNodeCarrierSharedReadCommand,
 } from "./matrix-node-carrier-policy.js";
+import type { MatrixNodePrivateImageReader } from "./matrix-node-private-image.js";
 
 export type MatrixNodeCarrierBinding = Readonly<{
   agentId: string;
@@ -14,7 +17,7 @@ export type MatrixNodeCarrierBinding = Readonly<{
   accountId: string;
   expectedNodeId?: string;
   assertInvokeSession?: (sessionKey: string) => void;
-
+  readPrivateImage?: MatrixNodePrivateImageReader;
   privateRequester?: Readonly<{ profileId: string; isCurrent(): boolean }>;
   allowCrossChannelAccess?: boolean;
   profileActions?: boolean;
@@ -63,6 +66,7 @@ export function captureMatrixNodeCarrierRunScope(params: {
     allowCrossChannelAccess &&
     privateRequester &&
     isPrivateRequesterProfile &&
+    !isMatrixNodeCarrierCallOnlyCommand(params.command) &&
     (binding.profileActions
       ? isMatrixNodeCarrierCommand(params.command)
       : isMatrixNodeCarrierSharedReadCommand(params.command));
@@ -121,7 +125,7 @@ export function captureMatrixNodeCarrierDispatch(params: {
       if (!params.isRequestCurrent() || validate?.(identity) !== true || !scope()) {
         return false;
       }
-      if (!binding.profileActions) {
+      if (!binding.profileActions || isMatrixNodeCarrierNativeUiCommand(command)) {
         return true;
       }
       const catalog = params.getPublishedActions?.();

@@ -1,3 +1,4 @@
+import { captureActiveEmbeddedRunPersonalToolParticipants } from "../../agents/embedded-agent-runner/run-state.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { captureSessionEventTargetForHost } from "../../auto-reply/reply/session-event-handoff.js";
 import {
@@ -6,9 +7,16 @@ import {
 } from "../../infra/event-session-routing.js";
 import type { ExecApprovalDecision } from "../../infra/exec-approvals.js";
 import { pluginInstanceInvocation } from "../../plugins/plugin-instance-invocation.js";
+import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
+import {
+  captureLocalNetworkInvocation,
+  type LocalNetworkCommand,
+} from "../local-network-node-policy.js";
 import type { NodeSystemRunEventSource } from "../node-invoke.types.js";
+import type { NodeSession } from "../node-session.types.js";
 import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { captureMatrixNodeCarrierDispatch } from "../server/matrix-node-carrier-authority.js";
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
 import type {
   GatewayClient,
@@ -20,6 +28,76 @@ type ForwardedNodeInvokeApprovalAuthority = {
   recordId: string;
   decision: Extract<ExecApprovalDecision, "allow-once" | "allow-always">;
 };
+
+export function captureNodeInvokeLocalNetwork(params: {
+  command: LocalNetworkCommand;
+  request: unknown;
+  nodeId: string;
+  sessionKey?: string;
+  context: GatewayRequestContext;
+  identity?: AgentRuntimeIdentity;
+  isRequestCurrent: () => boolean;
+}) {
+  const { context, identity } = params;
+  return captureLocalNetworkInvocation({
+    command: params.command,
+    params: params.request,
+    nodeId: params.nodeId,
+    requestedSessionKey: params.sessionKey,
+    identity,
+    isIdentityCurrent: () =>
+      identity !== undefined &&
+      params.isRequestCurrent() &&
+      context.validateAgentRuntimeApprovalAuthority?.(identity) === true,
+    getNode: () => context.nodeRegistry.get(params.nodeId),
+    getConfig: () => context.getRuntimeConfig(),
+  });
+}
+
+export function captureNodeInvokeMatrixDispatch(params: {
+  nodeSession: NodeSession;
+  generation: string;
+  command: string;
+  sessionKey?: string;
+  context: GatewayRequestContext;
+  identity?: AgentRuntimeIdentity;
+  isRequestCurrent: () => boolean;
+  isGoECallerCurrent?: () => boolean;
+}) {
+  const { context, identity, nodeSession, isGoECallerCurrent } = params;
+  const { nodeId, connId } = nodeSession;
+  const binding = nodeSession.client?.matrixNodeCarrier;
+  if (!binding) {
+    return undefined;
+  }
+  const isPrivateRequesterProfile = (profileId: string) =>
+    identity !== undefined &&
+    captureActiveEmbeddedRunPersonalToolParticipants(
+      identity,
+    )?.participants?.isPrivateRequesterProfile(profileId) === true;
+  const { privateRequester } = binding;
+  const getPublishedActions = () => {
+    const live = context.nodeRegistry.getForPairingGeneration(nodeId, params.generation);
+    return live?.connId === connId ? live : undefined;
+  };
+  return captureMatrixNodeCarrierDispatch({
+    binding,
+    identity,
+    validate: context.validateAgentRuntimeApprovalAuthority,
+    nodeId,
+    command: params.command,
+    sessionKey: params.sessionKey,
+    isPrivateRequesterProfile: privateRequester && identity ? isPrivateRequesterProfile : undefined,
+    getPublishedActions,
+    isRequestCurrent: () =>
+      params.isRequestCurrent() &&
+      getPublishedActions() !== undefined &&
+      (!isGoECallerCurrent ||
+        (privateRequester?.isCurrent() === true &&
+          isGoECallerCurrent() &&
+          isPrivateRequesterProfile(privateRequester.profileId))),
+  });
+}
 
 export function isForwardedNodeInvokeApprovalAuthorityActive(params: {
   manager?: Pick<ExecApprovalManager, "projectDecisionIfActive">;

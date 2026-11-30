@@ -23,16 +23,28 @@ type MatrixHttpRequestParams = {
   raw?: boolean;
   maxBytes?: number;
   readIdleTimeoutMs?: number;
+  signal?: AbortSignal;
+  hideUrlInTimeoutLog?: boolean;
 };
 
 export class MatrixAuthedHttpClient {
   constructor(private readonly params: MatrixAuthedHttpClientParams) {}
 
   private async request(params: MatrixHttpRequestParams) {
-    const { captureRequestAuthority, captureSendCurrentness, ...auth } = this.params;
+    const {
+      captureRequestAuthority,
+      captureSendCurrentness,
+      signal: lifetime,
+      ...auth
+    } = this.params;
+    const signal =
+      lifetime && params.signal
+        ? AbortSignal.any([lifetime, params.signal])
+        : (lifetime ?? params.signal);
     const result = await performMatrixRequest({
       ...params,
       ...auth,
+      signal,
       assertCurrent: captureRequestAuthority?.call(this),
       assertSendCurrent: captureSendCurrentness?.call(this),
     });

@@ -255,6 +255,16 @@ export type OpenClawPluginNodeInvokePolicyContext = {
     timeoutMs?: number;
     idempotencyKey?: string;
   }) => Promise<OpenClawPluginNodeInvokeTransportResult>;
+  /**
+   * Grant one current-session artifact to this invocation's paired native node.
+   * The locator is private transport data and is valid only during this policy
+   * invocation. The node authenticates its GET/HEAD using its own node token.
+   */
+  createArtifactDownload?: (input: {
+    artifactId: string;
+    /** Optional additional live policy revocation check. */
+    isCurrent?: () => boolean;
+  }) => Promise<{ path: string; expiresAt: string; mimeType?: string; sizeBytes?: number }>;
 };
 
 export type OpenClawPluginNodeInvokePolicyResult =

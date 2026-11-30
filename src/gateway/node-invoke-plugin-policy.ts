@@ -535,6 +535,78 @@ export async function applyPluginNodeInvokePolicy(params: {
     }
     return result;
   };
+  const artifactCaller =
+    params.client?.internal?.syntheticClient === true &&
+    params.client.internal.pluginRuntimeOwnerId === entry.pluginId &&
+    callerIdentity &&
+    params.sessionKey === callerIdentity.sessionKey &&
+    params.nodeSession.client.isDeviceTokenAuth === true &&
+    !params.privateTransport &&
+    !params.nodeSession.client.matrixNodeCarrier
+      ? params.client
+      : undefined;
+  let artifactLifetime = true;
+  let artifactRequested = false;
+  let revokeArtifactDownload: (() => void) | undefined;
+  const createArtifactDownload: OpenClawPluginNodeInvokePolicyContext["createArtifactDownload"] =
+    artifactCaller && callerIdentity
+      ? async ({ artifactId, isCurrent }) => {
+          if (artifactRequested || !/^[A-Za-z0-9._:-]{1,256}$/u.test(artifactId)) {
+            throw new Error("An exact artifact ID and one grant per node invocation are required");
+          }
+          artifactRequested = true;
+          const assertCurrent = () => {
+            const node = params.nodeSession;
+            const live = node.pairingGeneration
+              ? params.context.nodeRegistry.getForPairingGeneration(
+                  node.nodeId,
+                  node.pairingGeneration,
+                )
+              : params.context.nodeRegistry.get(node.nodeId);
+            if (
+              !artifactLifetime ||
+              params.signal?.aborted ||
+              !isPluginCurrent() ||
+              !isCallerRuntimeAuthorityActive() ||
+              params.isApprovalAuthorityActive?.() === false ||
+              isCurrent?.() === false ||
+              live !== node ||
+              !isNodeCommandAllowed({
+                command: params.command,
+                declaredCommands: node.commands,
+                allowlist: resolveNodeCommandAllowlist(params.context.getRuntimeConfig(), {
+                  ...node,
+                  approvedCommands: node.commands,
+                }),
+              }).ok
+            ) {
+              throw new Error("Node artifact invocation is no longer current");
+            }
+          };
+          assertCurrent();
+          const { prepareNodeArtifactDownload } = await import("./node-artifact-download.js");
+          assertCurrent();
+          const { revoke, ...download } = await prepareNodeArtifactDownload({
+            context: params.context,
+            caller: artifactCaller,
+            node: params.nodeSession,
+            source: {
+              sessionKey: callerIdentity.sessionKey,
+              agentId: callerIdentity.agentId,
+              artifactId,
+            },
+            assertCurrent,
+          });
+          revokeArtifactDownload = revoke;
+          try {
+            assertCurrent();
+          } catch (error) {
+            revoke();
+            throw error;
+          }
+          return download;
+        }
+      : undefined;
 
   let result: OpenClawPluginNodeInvokePolicyResult;
   try {
@@ -582,6 +654,7 @@ export async function applyPluginNodeInvokePolicy(params: {
           params.isApprovalAuthorityActive?.() !== false,
       }),
       invokeNode,
+      ...(createArtifactDownload ? { createArtifactDownload } : {}),
       ...(ownedInvocation
         ? {
             invokeNodeWithSessionFull: async ({ workspace, createParams }) =>
@@ -603,6 +676,9 @@ export async function applyPluginNodeInvokePolicy(params: {
       });
     }
     throw error;
+  } finally {
+    artifactLifetime = false;
+    revokeArtifactDownload?.();
   }
   if (!nodeCommandDispatched && !nodeGateDecisionRecorded && isCallerRuntimeAuthorityActive()) {
     recordNodeDecision({

@@ -19,6 +19,7 @@ import {
   type MatrixNodeCarrierFacade,
   type MatrixNodePeer,
 } from "./sdk/matrix-node-carrier.js";
+import type { EncryptedFile } from "./sdk/types.js";
 
 const address = {
   version: 1,
@@ -50,7 +51,10 @@ describe("Matrix Node carrier", () => {
   const send = vi.fn<MatrixNodeCarrierFacade["send"]>(async () => {});
   beforeEach(() => vi.clearAllMocks());
 
-  function start(admitOpen: Parameters<typeof registerMatrixNodeCarrier>[0]["admit"] = admit) {
+  function start(
+    admitOpen: Parameters<typeof registerMatrixNodeCarrier>[0]["admit"] = admit,
+    readPrivateImage?: Parameters<typeof registerMatrixNodeCarrier>[0]["readPrivateImage"],
+  ) {
     const abort = new AbortController();
     let receive: ((peer: MatrixNodePeer, message: MatrixNodeCarrierMessage) => void) | undefined;
     const attachGateway = vi.fn<Parameters<typeof registerMatrixNodeCarrier>[0]["attachGateway"]>(
@@ -69,6 +73,7 @@ describe("Matrix Node carrier", () => {
       signal: abort.signal,
       admit: admitOpen,
       attachGateway,
+      readPrivateImage,
     });
     return {
       ...carrier,
@@ -77,6 +82,41 @@ describe("Matrix Node carrier", () => {
       attachGateway,
     };
   }
+
+  it("discards decrypted media if the verified carrier closes during the read", async () => {
+    const pending = Promise.withResolvers<Buffer>();
+    const readPrivateImage = vi.fn<
+      NonNullable<Parameters<typeof registerMatrixNodeCarrier>[0]["readPrivateImage"]>
+    >(() => pending.promise);
+    const carrier = start(admit, readPrivateImage);
+    try {
+      carrier.dispatch(peer, open);
+      await nextTask();
+      const read = carrier.attachGateway.mock.calls[0]?.[0].readPrivateImage;
+      if (!read) {
+        throw new Error("Expected the admitted carrier to expose its private image reader");
+      }
+      const file: EncryptedFile = {
+        url: "mxc://example.org/image",
+        key: { alg: "A256CTR", key_ops: ["decrypt"], kty: "oct", k: "key", ext: true },
+        iv: "iv",
+        hashes: { sha256: "hash" },
+        v: "v2",
+      };
+      const options = { maxBytes: 32, signal: new AbortController().signal };
+      const result = read(file, options);
+      const rejected = expect(result).rejects.toThrow("transport link is closed");
+      expect(readPrivateImage.mock.calls[0]?.[1].maxBytes).toBe(options.maxBytes);
+      carrier.dispatch(peer, { ...open, kind: "close" });
+      expect(readPrivateImage.mock.calls[0]?.[1].signal.aborted).toBe(true);
+      pending.resolve(Buffer.from("image"));
+      await rejected;
+      await expect(read(file, options)).rejects.toThrow("transport link is closed");
+      expect(readPrivateImage).toHaveBeenCalledOnce();
+    } finally {
+      carrier.abort.abort();
+    }
+  });
 
   it("requires an exact verified Olm device and bounds the JSON envelope", () => {
     expect(readVerifiedMatrixNodeEvent(envelope(open))).toEqual({ peer, message: open });

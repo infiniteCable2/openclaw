@@ -45,6 +45,13 @@ export type MatrixClientEventMap = {
 };
 
 export type EncryptedFile = MatrixSdkTypes.EncryptedFile;
+export type MatrixMediaDownloadOptions = {
+  allowRemote?: boolean;
+  maxBytes?: number;
+  readIdleTimeoutMs?: number;
+  signal?: AbortSignal;
+  hideUrlInTimeoutLog?: boolean;
+};
 export type FileWithThumbnailInfo = MatrixSdkTypes.FileInfo;
 export type DimensionalFileInfo = MatrixSdkTypes.ImageInfo;
 export type TimedFileInfo = MatrixSdkTypes.FileInfo & MatrixSdkTypes.AudioInfo;

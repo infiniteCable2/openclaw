@@ -186,6 +186,11 @@ it.each<[string, Record<string, unknown>, string, Parameters<typeof createNodesT
   ],
   [
     "invoke",
+    { node: "pixel", invokeCommand: "android.screen.capture", invokeParamsJson: "{}" },
+    "use the dedicated android_screen_capture tool",
+  ],
+  [
+    "invoke",
     {
       invokeCommand: "browser.proxy",
       invokeParamsJson:

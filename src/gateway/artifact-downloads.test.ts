@@ -5,6 +5,9 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 import { createNoisyPngBuffer, createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { verifyPairedDeviceToken } from "../infra/device-pairing-token-policy.js";
+import * as devicePairingTokens from "../infra/device-pairing-tokens.js";
+import type { PairedDevice } from "../infra/device-pairing.types.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { createImageProcessor } from "../media/image-processor.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -12,6 +15,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import {
   createArtifactDownload,
+  createNodeArtifactDownload,
   createManagedArtifactDownload,
   clearArtifactDownloads,
   pruneExpiredArtifactDownloads,
@@ -72,6 +76,72 @@ function artifactFrom(source: Buffer, overrides: Partial<ArtifactRecord> = {}): 
 
 const fileArtifact = (text: string) =>
   artifactFrom(Buffer.from(text), { type: "file", mimeType: "text/plain" });
+
+it("redeems a node artifact only with its paired node token and only until revoked", async () => {
+  const role = "node";
+  const pair = (deviceId: string): PairedDevice => ({
+    deviceId,
+    publicKey: "fixture-key",
+    role,
+    scopes: [],
+    approvedScopes: [],
+    createdAtMs: 1,
+    approvedAtMs: 1,
+    tokens: { [role]: { token: `${deviceId}-token`, role, scopes: [], createdAtMs: 1 } },
+  });
+  const devices = new Map([
+    ["selected-node", pair("selected-node")],
+    ["other-node", pair("other-node")],
+  ]);
+  using verify = vi
+    .spyOn(devicePairingTokens, "verifyDeviceToken")
+    .mockImplementation(async (input) =>
+      verifyPairedDeviceToken(devices.get(input.deviceId) ?? null, input),
+    );
+  const client = createClient();
+  client.isDeviceTokenAuth = true;
+  client.connect.role = role;
+  client.connect.device = {
+    id: "selected-node",
+    publicKey: "fixture-key",
+    signature: "fixture-signature",
+    signedAt: 0,
+    nonce: "fixture-nonce",
+  };
+  const artifact = fileArtifact("node only");
+  const read = vi.fn(async (request: Parameters<typeof prepareArtifactDownloadResponse>[1]) =>
+    prepareArtifactDownloadResponse(artifact, request),
+  );
+  const grant = createNodeArtifactDownload({
+    client,
+    deviceId: "selected-node",
+    prepared: prepareArtifactDownload(artifact)!,
+    assertCurrent() {},
+    release() {},
+    read,
+  });
+  const missing = requestDownload(client, grant.path);
+  await missing.pending;
+  expect(missing.res.statusCode).toBe(404);
+  expect(verify).not.toHaveBeenCalled();
+  const wrong = requestDownload(client, grant.path, "GET", {
+    authorization: "Bearer other-node-token",
+  });
+  await wrong.pending;
+  expect(wrong.res.statusCode).toBe(404);
+  expect(read).not.toHaveBeenCalled();
+
+  const headers = { authorization: "Bearer selected-node-token" };
+  const authorized = requestDownload(client, grant.path, "GET", headers);
+  await authorized.pending;
+  expect(authorized.res.statusCode).toBe(200);
+  expect(authorized.end).toHaveBeenCalledWith(new TextEncoder().encode("node only"));
+  grant.revoke();
+  const replay = requestDownload(client, grant.path, "GET", headers);
+  await replay.pending;
+  expect(replay.res.statusCode).toBe(404);
+  expect(read).toHaveBeenCalledTimes(1);
+});
 
 function grantFor(
   client: GatewayClient,

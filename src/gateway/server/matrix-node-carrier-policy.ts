@@ -1,6 +1,10 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ConnectParams } from "../../../packages/gateway-protocol/src/index.js";
 import {
+  MATRIX_NODE_SCREENSHOT_COMMAND,
+  NODE_LOCAL_NETWORK_DISCOVER_COMMAND,
+  NODE_LOCAL_NETWORK_LINK_EVENT,
+  NODE_LOCAL_NETWORK_PROBE_COMMAND,
   NODE_NETWORK_DEVICE_HISTORY_COMMAND,
   NODE_NETWORK_DEVICE_STOP_COMMAND,
   NODE_NETWORK_DEVICE_READ_COMMAND,
@@ -11,6 +15,7 @@ export const MATRIX_NODE_CARRIER_MAX_BYTES = 12 * 1024;
 export const MATRIX_NODE_CARRIER_METHODS = [
   "node.invoke.result",
   "node.pluginTools.update",
+  "node.event",
 ] as const;
 const SHARED_READ_COMMANDS: ReadonlySet<unknown> = new Set([
   "device.sensors.read",
@@ -23,6 +28,7 @@ const SHARED_READ_COMMANDS: ReadonlySet<unknown> = new Set([
 const ANDROID_TOOLBOX_COMMANDS: ReadonlySet<unknown> = new Set([
   ...SHARED_READ_COMMANDS,
   "android.notifications.read",
+  MATRIX_NODE_SCREENSHOT_COMMAND,
   "calendar.event.draft",
   "calendar.events.list",
   "clock.alarm.dismiss",
@@ -47,16 +53,32 @@ const ANDROID_TOOLBOX_COMMANDS: ReadonlySet<unknown> = new Set([
   "media.playback.status",
   "messages.email.draft",
   "messages.sms.draft",
+  NODE_LOCAL_NETWORK_DISCOVER_COMMAND,
+  NODE_LOCAL_NETWORK_PROBE_COMMAND,
   NODE_NETWORK_DEVICE_STOP_COMMAND,
   "phone.dial",
 ]);
+
+// The built-in mobile_ui tool owns snapshot and confirmation checks.
+const NATIVE_ANDROID_UI_COMMANDS: ReadonlySet<unknown> = new Set([
+  "mobile.ui.observe",
+  "mobile.ui.act",
+]);
+
+export function isMatrixNodeCarrierNativeUiCommand(value: unknown): boolean {
+  return NATIVE_ANDROID_UI_COMMANDS.has(value);
+}
+
+export function isMatrixNodeCarrierCallOnlyCommand(value: unknown): boolean {
+  return value === MATRIX_NODE_SCREENSHOT_COMMAND || isMatrixNodeCarrierNativeUiCommand(value);
+}
 
 export function isMatrixNodeCarrierSharedReadCommand(value: unknown): boolean {
   return SHARED_READ_COMMANDS.has(value);
 }
 
 export function isMatrixNodeCarrierCommand(value: unknown): boolean {
-  return ANDROID_TOOLBOX_COMMANDS.has(value);
+  return ANDROID_TOOLBOX_COMMANDS.has(value) || NATIVE_ANDROID_UI_COMMANDS.has(value);
 }
 
 export function isMatrixNodeCarrierConnect(
@@ -73,7 +95,8 @@ export function isMatrixNodeCarrierConnect(
     (expectedNodeId === undefined || params.device?.id === expectedNodeId) &&
     (!params.caps || params.caps.length === 0) &&
     (!params.permissions || Object.keys(params.permissions).length === 0) &&
-    (params.commands ?? []).length <= ANDROID_TOOLBOX_COMMANDS.size &&
+    (params.commands ?? []).length <=
+      ANDROID_TOOLBOX_COMMANDS.size + NATIVE_ANDROID_UI_COMMANDS.size &&
     (params.commands ?? []).every(isMatrixNodeCarrierCommand) &&
     Boolean(
       auth &&
@@ -91,6 +114,14 @@ export function isMatrixNodeCarrierRequest(value: unknown): boolean {
   if (frame.method === "node.invoke.result") {
     return true;
   }
+  if (frame.method === "node.event") {
+    const params = asOptionalObjectRecord(frame.params);
+    return (
+      params?.event === NODE_LOCAL_NETWORK_LINK_EVENT &&
+      !Object.hasOwn(params, "payloadJSON") &&
+      asOptionalObjectRecord(params.payload) !== undefined
+    );
+  }
   if (frame.method !== "node.pluginTools.update") {
     return false;
   }
@@ -104,7 +135,7 @@ export function isMatrixNodeCarrierRequest(value: unknown): boolean {
     if (
       !tool ||
       tool.mcp !== undefined ||
-      !isMatrixNodeCarrierCommand(tool.command) ||
+      !ANDROID_TOOLBOX_COMMANDS.has(tool.command) ||
       commands.has(tool.command)
     ) {
       return false;
