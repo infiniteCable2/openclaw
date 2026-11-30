@@ -22,12 +22,12 @@ function config(bindings = [binding]): OpenClawConfig {
 it("uses the identity binding rather than the relay name or device type", () => {
   const other = { ...device, id: "second-speaker" };
   const current = config([binding, { ...binding, id: other.id, nodeId: "second-endpoint" }]);
+  const assignment = { provider: "example", grants: { agent: ["read"] } };
   current.plugins!.entries!["device-management"].config = {
-    devices: [device, other].map((item) => ({
-      ...item,
-      provider: "example",
-      grants: { agent: ["read"] },
-    })),
+    devices: [
+      { ...device, ...assignment },
+      { ...other, ...assignment },
+    ],
   };
   expect(resolveManagedInputDevice(current, source)).toEqual(device);
   expect(resolveManagedInputDevice(current, { ...source, deviceId: "second-endpoint" })).toEqual(

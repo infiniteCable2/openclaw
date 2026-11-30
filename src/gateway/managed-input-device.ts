@@ -55,13 +55,20 @@ export function resolveManagedInputDevice(
     const id = normalizeOptionalString(device?.id);
     const name = normalizeOptionalString(device?.name);
     const kind = normalizeOptionalString(device?.kind);
-    const providerId = normalizeOptionalString(device?.provider);
+    const primaryProviderId = normalizeOptionalString(device?.provider);
     const grants = asOptionalObjectRecord(device?.grants)?.[source.agentId];
-    if (!id || !name || !kind || !providerId || !Array.isArray(grants) || grants.length === 0) {
+    if (
+      !id ||
+      !name ||
+      !kind ||
+      !primaryProviderId ||
+      !Array.isArray(grants) ||
+      grants.length === 0
+    ) {
       continue;
     }
     const additional = device?.additionalProviders;
-    const providerIds = [providerId, ...(Array.isArray(additional) ? additional : [])];
+    const providerIds = [primaryProviderId, ...(Array.isArray(additional) ? additional : [])];
     for (const providerId of providerIds) {
       if (typeof providerId !== "string") {
         continue;
