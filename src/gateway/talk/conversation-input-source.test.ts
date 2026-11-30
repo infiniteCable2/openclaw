@@ -350,9 +350,8 @@ describe("native Gateway speech participant", () => {
         sourceDeviceLabel: device,
       });
       const prompt = buildInboundUserContextPrefix(context);
-      expect(prompt).toContain(
-        `"sourceDevice": ${JSON.stringify(device, null, 2).replaceAll("\n", "\n  ")}`,
-      );
+      const conversationInfo = prompt.split("```json\n", 2)[1]?.split("\n```", 1)[0];
+      expect(JSON.parse(conversationInfo ?? "{}")).toMatchObject({ sourceDevice: device });
       expect(prompt).not.toContain("original-endpoint");
       delete grants.researcher;
       expect(buildInboundUserContextPrefix(context)).not.toContain('"sourceDevice"');

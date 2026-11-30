@@ -1,2 +1,2 @@
 # Verify current-turn input device labels through private Talk and the shared prompt metadata.
-128
+127
