@@ -570,18 +570,6 @@ export function registerMatrixRtcController(params: {
         });
         mediaTransportRef.current = mediaTransport;
         call.transport = mediaTransport;
-        if (assistantReadiness) {
-          disposeCallbacks.push(() => {
-            try {
-              const health = call.engine?.getHealth();
-              params.logger.info(
-                `matrix rtc: assistant audio intake bridgeBytes=${mediaTransport.receivedInputBytes} talkAcceptedBytes=${health?.lastInputBytes ?? 0} talkSuppressedBytes=${health?.suppressedInputBytes ?? 0}`,
-              );
-            } catch {
-              // Diagnostics must not interrupt media teardown.
-            }
-          });
-        }
         params.logger.info("matrix rtc: media transport connected");
         const currentCaller = assertCurrentMembership();
         // Key events continue during bridge startup. Reconcile the latest map
