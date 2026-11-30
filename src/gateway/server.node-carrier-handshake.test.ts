@@ -187,7 +187,7 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
       expect(reconnected.payload?.auth?.method).toBe("device-token");
       expect(reconnected.payload).toMatchObject({
         features: {
-          methods: ["node.invoke.result", "node.pluginTools.update"],
+          methods: ["node.invoke.result", "node.pluginTools.update", "node.event"],
           events: ["node.invoke.request"],
         },
       });
