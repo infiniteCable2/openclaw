@@ -80,7 +80,11 @@ describe("native operator source custody", () => {
         held.release();
         release();
       }
-      expect(held.assertCurrent).toThrow("no longer active");
+      expect(held.signal.aborted).toBe(true);
+      expect(held.signal.reason).toEqual(
+        new Error("Native operator source custody is no longer active."),
+      );
+      expect(held.assertCurrent).toThrow("operator authority changed");
     });
   });
 
