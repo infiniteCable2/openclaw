@@ -4,7 +4,6 @@ import type { AgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-ap
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import type { NodeSession } from "../node-session.types.js";
 import {
-  isMatrixNodeCarrierCallOnlyCommand,
   isMatrixNodeCarrierCommand,
   isMatrixNodeCarrierNativeUiCommand,
   isMatrixNodeCarrierSharedReadCommand,
@@ -66,7 +65,6 @@ export function captureMatrixNodeCarrierRunScope(params: {
     allowCrossChannelAccess &&
     privateRequester &&
     isPrivateRequesterProfile &&
-    !isMatrixNodeCarrierCallOnlyCommand(params.command) &&
     (binding.profileActions
       ? isMatrixNodeCarrierCommand(params.command)
       : isMatrixNodeCarrierSharedReadCommand(params.command));
@@ -125,11 +123,18 @@ export function captureMatrixNodeCarrierDispatch(params: {
       if (!params.isRequestCurrent() || validate?.(identity) !== true || !scope()) {
         return false;
       }
-      if (!binding.profileActions || isMatrixNodeCarrierNativeUiCommand(command)) {
+      if (!binding.profileActions) {
         return true;
       }
       const catalog = params.getPublishedActions?.();
-      if (catalog?.nodePluginToolsPublished !== true || !catalog.commands.includes(command)) {
+      if (!catalog?.commands.includes(command)) {
+        return false;
+      }
+      // The built-in mobile_ui tool uses paired commands, not plugin tool descriptors.
+      if (isMatrixNodeCarrierNativeUiCommand(command)) {
+        return true;
+      }
+      if (catalog.nodePluginToolsPublished !== true) {
         return false;
       }
       // Managed go-e calls already pass the private device policy and stay off the agent tool surface.

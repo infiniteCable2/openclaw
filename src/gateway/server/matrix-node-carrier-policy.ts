@@ -69,10 +69,6 @@ export function isMatrixNodeCarrierNativeUiCommand(value: unknown): boolean {
   return NATIVE_ANDROID_UI_COMMANDS.has(value);
 }
 
-export function isMatrixNodeCarrierCallOnlyCommand(value: unknown): boolean {
-  return value === MATRIX_NODE_SCREENSHOT_COMMAND || isMatrixNodeCarrierNativeUiCommand(value);
-}
-
 export function isMatrixNodeCarrierSharedReadCommand(value: unknown): boolean {
   return SHARED_READ_COMMANDS.has(value);
 }

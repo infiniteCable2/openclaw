@@ -158,6 +158,26 @@ describe("Matrix Node access outside an Assistant Voice call", () => {
       capture({ command, binding: actionsBinding, getPublishedActions: () => catalog });
     const action = invokeAction("clock.timer.set");
     expect(action?.()).toBe(true);
+    for (const command of ["android.screen.capture", "mobile.ui.observe", "mobile.ui.act"]) {
+      expect(capture({ command })).toBeUndefined();
+      expect(invokeAction(command)).toBeUndefined();
+      const currentCatalog = catalog;
+      catalog = { ...catalog, commands: [...catalog.commands, command] };
+      if (command === "android.screen.capture") {
+        expect(invokeAction(command)).toBeUndefined();
+        catalog = {
+          ...catalog,
+          nodePluginTools: [...catalog.nodePluginTools, { ...timer, command }],
+        };
+      }
+      const guard = invokeAction(command);
+      expect(guard?.()).toBe(true);
+      ownerCurrent = false;
+      expect(guard?.()).toBe(false);
+      ownerCurrent = true;
+      catalog = currentCatalog;
+      expect(guard?.()).toBe(false);
+    }
     expect(invokeAction("system.run")).toBeUndefined();
     expect(capture({ binding: actionsBinding })).toBeUndefined();
     expect(invokeAction(chargerAction.command)).toBeUndefined();
