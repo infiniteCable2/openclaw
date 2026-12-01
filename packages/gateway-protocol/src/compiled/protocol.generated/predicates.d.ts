@@ -492,6 +492,16 @@ export function isToolUsageResetParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").ToolUsageResetParamsSchema
 >;
+export function isUsersCreateParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").UsersCreateParamsSchema
+>;
+export function isUsersCreateResult(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").UsersCreateResultSchema
+>;
 export function isConversationListParams(
   value: unknown,
 ): value is import("typebox").Static<
@@ -966,6 +976,11 @@ export function isTalkSessionAppendAudioParams(
   value: unknown,
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").TalkSessionAppendAudioParamsSchema
+>;
+export function isTalkSessionMediaParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").TalkSessionMediaParamsSchema
 >;
 export function isTalkSessionAcknowledgeMarkParams(
   value: unknown,

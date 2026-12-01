@@ -118,6 +118,15 @@
       "identities": []
     },
     {
+      "name": "session_conversation_publications",
+      "identities": [
+        {
+          "column": "capture_sequence",
+          "autoIncrement": true
+        }
+      ]
+    },
+    {
       "name": "session_conversations",
       "identities": []
     },
@@ -396,6 +405,21 @@
       "identities": []
     },
     {
+      "name": "session_transcript_fts_data",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER"
+        },
+        {
+          "name": "block",
+          "type": "BLOB"
+        }
+      ],
+      "pk": [],
+      "identities": []
+    },
+    {
       "name": "session_transcript_fts_docsize",
       "columns": [
         {
@@ -420,21 +444,6 @@
         {
           "name": "v",
           "type": ""
-        }
-      ],
-      "pk": [],
-      "identities": []
-    },
-    {
-      "name": "session_transcript_fts_data",
-      "columns": [
-        {
-          "name": "id",
-          "type": "INTEGER"
-        },
-        {
-          "name": "block",
-          "type": "BLOB"
         }
       ],
       "pk": [],
@@ -478,41 +487,41 @@
       "name": "session_transcript_fts_rows_after_delete",
       "table": "session_transcript_fts_rows",
       "range": [
-        33546,
-        33729
+        34496,
+        34679
       ]
     },
     {
       "name": "standing_intents_fts_after_delete",
       "table": "standing_intents",
       "range": [
-        30650,
-        30897
+        31600,
+        31847
       ]
     },
     {
       "name": "standing_intents_fts_after_insert",
       "table": "standing_intents",
       "range": [
-        30433,
-        30648
+        31383,
+        31598
       ]
     },
     {
       "name": "standing_intents_fts_after_update",
       "table": "standing_intents",
       "range": [
-        30899,
-        31275
+        31849,
+        32225
       ]
     }
   ],
   "preData": [
     0,
-    31517
+    32293
   ],
   "postData": [
-    31517,
-    47874
+    32293,
+    49150
   ]
 }
