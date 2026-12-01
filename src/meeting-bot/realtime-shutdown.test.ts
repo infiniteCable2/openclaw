@@ -21,7 +21,10 @@ import { startMeetingAgentRealtimeEngine } from "./realtime-agent-engine.js";
 import type { MeetingRealtimeAudioTransport } from "./realtime-audio-transport.js";
 import { startMeetingRealtimeEngine } from "./realtime-engine.js";
 
-type AgentTurnParams = Pick<Parameters<PluginRuntime["agent"]["runCommandFromIngress"]>[0], "abortSignal">;
+type AgentTurnParams = Pick<
+  Parameters<PluginRuntime["agent"]["runCommandFromIngress"]>[0],
+  "abortSignal"
+>;
 
 let state: OpenClawTestState;
 const spokenResult = {
@@ -440,10 +443,12 @@ describe("meeting shutdown", () => {
       try {
         fixture.handle.speak("A synthetic answer.");
         await setImmediate();
-        expect(fixture.eventTypes()).toEqual([
+        const speechEvents = fixture.eventTypes().filter((type) => type !== "session.activity");
+        expect(speechEvents).toEqual([
           "session.started",
           "session.ready",
           "turn.started",
+          "output.text.delta",
           "output.text.done",
           ...(outcome === "tts failure"
             ? []
@@ -453,7 +458,10 @@ describe("meeting shutdown", () => {
         expect(fixture.logger.warn).toHaveBeenCalledOnce();
         expect(eventsAtWarning).toEqual(fixture.eventTypes());
         await fixture.handle.stop();
-        expect(fixture.eventTypes().slice(-2)).toEqual(["turn.ended", "session.closed"]);
+        expect(fixture.eventTypes().filter((type) => type !== "session.activity")).toEqual([
+          ...speechEvents,
+          "session.closed",
+        ]);
       } finally {
         await fixture.handle.stop();
       }
