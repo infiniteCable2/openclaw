@@ -95,7 +95,10 @@ export function resolveIdleConversationKnowledgeMaintenanceRequest(
   });
   // Cold maintenance supports explicit current model declarations, not a guessed
   // built-in default or a model/window observed by a previous foreground run.
-  if (!config.models?.providers?.[model.provider]?.models.some((row) => row.id === model.model)) {
+  if (
+    !model ||
+    !config.models?.providers?.[model.provider]?.models.some((row) => row.id === model.model)
+  ) {
     return undefined;
   }
   try {

@@ -20,14 +20,13 @@ import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
 import type { RuntimeLogger, PluginRuntimeCore } from "../plugins/runtime/types-core.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { createNonExitingRuntime } from "../runtime.js";
-import { isModelSelectionLocked, ModelSelectionLockedError } from "../sessions/model-overrides.js";
 import type { ReplyToolAuthorityOverlay } from "../sessions/session-controller.contracts.js";
 import type { PreparedSpeechExpressionContext } from "../tts/expression-preparation.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { hasDeliveryTargetFields, type DeliveryContext } from "../utils/delivery-context.shared.js";
+import { assertConsultModelSelectionUnlocked } from "./agent-consult-model-lock.js";
 import {
   resolveRealtimeVoiceAgentConsultSessionEntry,
-  resolveRealtimeVoiceContextSource,
   type RealtimeVoiceAgentConsultContextMode,
 } from "./agent-consult-session.js";
 import {
@@ -39,6 +38,11 @@ import {
   type RealtimeVoiceAgentConsultTranscriptEntry,
 } from "./agent-consult-tool.js";
 import type { GreetingPublicationTarget } from "./conversation-greeting-publication.js";
+
+export {
+  assertRealtimeVoiceAgentConsultModelSelectionUnlocked,
+  assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync,
+} from "./agent-consult-model-lock.js";
 
 type RealtimeVoiceAgentConsultRuntime = PluginRuntimeCore["agent"];
 
@@ -111,93 +115,6 @@ type RealtimeVoiceAgentConsultRunRegistration = {
   cleanup?: () => void;
   cleanupBeforeRun?: () => void;
 };
-
-type RealtimeVoiceAgentConsultModelLockParams = {
-  cfg: OpenClawConfig;
-  agentRuntime: RealtimeVoiceAgentConsultRuntime;
-  agentId: string;
-  sessionKey: string;
-  spawnedBy?: string | null;
-  contextSourceSessionKey?: string;
-  storePath?: string;
-};
-
-/**
- * Fails closed when a realtime consult would cross a model-selection lock.
- */
-export function assertRealtimeVoiceAgentConsultModelSelectionUnlocked(
-  params: RealtimeVoiceAgentConsultModelLockParams,
-): void {
-  for (const candidate of collectModelSelectionLockCandidates(params)) {
-    assertModelSelectionUnlocked(
-      params.agentRuntime.session.getSessionEntry({ ...candidate, readConsistency: "latest" }),
-    );
-  }
-}
-
-/** Read current model locks through the existing session worker. */
-export async function assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(
-  params: RealtimeVoiceAgentConsultModelLockParams,
-): Promise<void> {
-  for (const candidate of collectModelSelectionLockCandidates(params)) {
-    assertModelSelectionUnlocked(
-      await params.agentRuntime.session.getSessionEntryAsync({
-        ...candidate,
-        readConsistency: "latest",
-      }),
-    );
-  }
-}
-
-// Session-runtime consults retain their locks in the typed-turn command owner.
-async function assertConsultModelSelectionUnlocked(
-  params: RealtimeVoiceAgentConsultModelLockParams & { skip?: boolean },
-): Promise<void> {
-  if (!params.skip) {
-    await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(params);
-  }
-}
-
-function assertModelSelectionUnlocked(entry: SessionEntry | undefined): void {
-  // Realtime consults select a configured provider/model and may run fast-context first.
-  // Until they preserve native bindings, a locked transcript must never cross runtimes.
-  if (isModelSelectionLocked(entry)) {
-    throw new ModelSelectionLockedError();
-  }
-}
-
-function collectModelSelectionLockCandidates(params: RealtimeVoiceAgentConsultModelLockParams) {
-  const candidates = new Map<string, { agentId: string; sessionKey: string; storePath: string }>();
-  const remember = (sessionKey: string, fallbackAgentId: string, storePath?: string) => {
-    const candidateAgentId = parseAgentSessionKey(sessionKey)?.agentId ?? fallbackAgentId;
-    const candidateStorePath =
-      storePath ??
-      params.agentRuntime.session.resolveStorePath(params.cfg.session?.store, {
-        agentId: candidateAgentId,
-      });
-    candidates.set(`${candidateStorePath}\u0000${sessionKey}`, {
-      agentId: candidateAgentId,
-      sessionKey,
-      storePath: candidateStorePath,
-    });
-  };
-
-  remember(params.sessionKey, params.agentId, params.storePath);
-  resolveRealtimeVoiceContextSource(params);
-  const requesterSessionKey = params.spawnedBy?.trim();
-  const requesterAgentId = parseAgentSessionKey(requesterSessionKey)?.agentId;
-  const targetAgentId = parseAgentSessionKey(params.sessionKey)?.agentId ?? params.agentId;
-  if (requesterSessionKey && (!requesterAgentId || requesterAgentId === targetAgentId)) {
-    const requesterAgent = requesterAgentId ?? params.agentId;
-    remember(requesterSessionKey, requesterAgent);
-    const { baseSessionKey } = resolveLoadedSessionThreadInfo(requesterSessionKey);
-    if (baseSessionKey && baseSessionKey !== requesterSessionKey) {
-      remember(baseSessionKey, requesterAgent);
-    }
-  }
-
-  return candidates.values();
-}
 
 /**
  * A session-runtime consult hands the turn to the typed-turn owner, which prepares the agent
@@ -632,7 +549,9 @@ async function consultRealtimeVoiceAgentInternal(
         }
         let runPromise: Promise<
           Awaited<
-            ReturnType<RealtimeVoiceAgentConsultRuntime["runEmbeddedAgent" | "runCommandFromIngress"]>
+            ReturnType<
+              RealtimeVoiceAgentConsultRuntime["runEmbeddedAgent" | "runCommandFromIngress"]
+            >
           >
         >;
         if (runsAgentTurn) {
@@ -668,12 +587,20 @@ async function consultRealtimeVoiceAgentInternal(
               timeout: String(Math.max(1, Math.ceil(timeoutMs / 1000))),
               runId,
               lane: params.lane,
-              extraSystemPrompt: [params.extraSystemPrompt ?? REALTIME_VOICE_CONSULT_SYSTEM_PROMPT, parentContextNotice]
+              extraSystemPrompt: [
+                params.extraSystemPrompt ?? REALTIME_VOICE_CONSULT_SYSTEM_PROMPT,
+                parentContextNotice,
+              ]
                 .filter(Boolean)
                 .join("\n\n"),
-              ...(params.speechChannelId ? {
-                modelRequestProfile: { kind: "speech" as const, channelId: params.speechChannelId },
-              } : {}),
+              ...(params.speechChannelId
+                ? {
+                    modelRequestProfile: {
+                      kind: "speech" as const,
+                      channelId: params.speechChannelId,
+                    },
+                  }
+                : {}),
               toolsAllow: params.toolsAllow,
               toolBindings: params.toolBindings,
               deliver: false,
@@ -689,109 +616,116 @@ async function consultRealtimeVoiceAgentInternal(
             sessionKey: params.sessionKey,
             sessionTarget: {
               agentId,
-            sessionId,
-            sessionKey: params.sessionKey,
-            storePath,
-          },
-          spawnedBy: sessionEntry.spawnedBy,
-          sandboxSessionKey: resolveRealtimeVoiceAgentSandboxSessionKey(agentId, params.sessionKey),
-          agentId,
-          ...toolAuthorityOverlay,
-          // ASR voice ingress has no trace/client-tool or privileged handoff capability.
-          messageProvider: toolAuthorityOverlay.messageProvider,
-          messageTo: consultDeliveryContext?.to,
-          messageThreadId: consultDeliveryContext?.threadId,
-          currentChannelId: consultDeliveryContext?.to,
-          currentThreadTs:
-            consultDeliveryContext?.threadId != null
-              ? String(consultDeliveryContext.threadId)
-              : undefined,
-          workspaceDir,
-          cwd,
-          config: params.cfg,
-          prompt: buildRealtimeVoiceAgentConsultPrompt({
-            args: params.args,
-            transcript: params.transcript,
-            surface: params.surface,
-            userLabel: params.userLabel,
-            assistantLabel: params.assistantLabel,
-            questionSourceLabel: params.questionSourceLabel,
-            commentaryEnabled: spokenCommentaryEnabled,
-          }),
-          images: params.images,
-          provider: params.provider,
-          model: params.model,
-          thinkLevel: params.thinkLevel ?? "high",
-          fastMode: params.fastMode,
-          ...(params.speechChannelId
-            ? {
-                modelRequestProfile: { kind: "speech" as const, channelId: params.speechChannelId },
-              }
-            : {}),
-          verboseLevel: "off",
-          reasoningLevel: "off",
-          toolResultFormat: "plain",
-          ...(params.speechExpressionContext
-            ? { nativeSpeechPresentation: { assertCurrent: assertExpressionCurrent } }
-            : {}),
-          ...(currentSourceReplyTarget
-            ? {
-                currentSourceReplyTarget,
-              }
-            : {}),
-          ...(params.onSpeakableText
-            ? {
-                deliverCommentaryBlocks: spokenCommentaryEnabled,
-                blockReplyBreak: "text_end" as const,
-                blockReplyChunking: {
-                  minChars: params.speechSegmentationProfile?.minChars ?? 48,
-                  maxChars: params.speechSegmentationProfile?.maxChars ?? 320,
-                  breakPreference: "sentence" as const,
-                  ...(params.speechSegmentationProfile
-                    ? { speech: params.speechSegmentationProfile }
-                    : {}),
-                },
-                onBlockReply: speechDelivery.onBlockReply,
-              }
-            : {}),
-          execSession: sessionEntry,
-          sessionRoot: normalizeOptionalString(sessionEntry.sessionRoot),
-          toolsAllow: params.toolsAllow,
-          toolBindings: params.toolBindings,
-          timeoutMs,
-          runId,
-          lane: params.lane,
-          extraSystemPrompt: withCommentaryGuidance(
-            [
-              params.extraSystemPrompt ??
-                "You are the configured OpenClaw agent participating in a live voice conversation. Respond to the user, use available tools when appropriate, and return a brief speakable result.",
-              params.speechExpressionContext?.guidance,
-              parentContextNotice,
-            ]
-              .filter(Boolean)
-              .join("\n\n"),
-            spokenCommentaryEnabled,
-            "text",
-          ),
-          agentDir,
-          ...params.prepareToolContext?.(sessionEntry),
-          abortSignal,
-          waitForPendingInput: params.waitForPendingInput,
+              sessionId,
+              sessionKey: params.sessionKey,
+              storePath,
+            },
+            spawnedBy: sessionEntry.spawnedBy,
+            sandboxSessionKey: resolveRealtimeVoiceAgentSandboxSessionKey(
+              agentId,
+              params.sessionKey,
+            ),
+            agentId,
+            ...toolAuthorityOverlay,
+            // ASR voice ingress has no trace/client-tool or privileged handoff capability.
+            messageProvider: toolAuthorityOverlay.messageProvider,
+            messageTo: consultDeliveryContext?.to,
+            messageThreadId: consultDeliveryContext?.threadId,
+            currentChannelId: consultDeliveryContext?.to,
+            currentThreadTs:
+              consultDeliveryContext?.threadId != null
+                ? String(consultDeliveryContext.threadId)
+                : undefined,
+            workspaceDir,
+            cwd,
+            config: params.cfg,
+            prompt: buildRealtimeVoiceAgentConsultPrompt({
+              args: params.args,
+              transcript: params.transcript,
+              surface: params.surface,
+              userLabel: params.userLabel,
+              assistantLabel: params.assistantLabel,
+              questionSourceLabel: params.questionSourceLabel,
+              commentaryEnabled: spokenCommentaryEnabled,
+            }),
+            images: params.images,
+            provider: params.provider,
+            model: params.model,
+            thinkLevel: params.thinkLevel ?? "high",
+            fastMode: params.fastMode,
+            ...(params.speechChannelId
+              ? {
+                  modelRequestProfile: {
+                    kind: "speech" as const,
+                    channelId: params.speechChannelId,
+                  },
+                }
+              : {}),
+            verboseLevel: "off",
+            reasoningLevel: "off",
+            toolResultFormat: "plain",
+            ...(params.speechExpressionContext
+              ? { nativeSpeechPresentation: { assertCurrent: assertExpressionCurrent } }
+              : {}),
+            ...(currentSourceReplyTarget
+              ? {
+                  currentSourceReplyTarget,
+                }
+              : {}),
+            ...(params.onSpeakableText
+              ? {
+                  deliverCommentaryBlocks: spokenCommentaryEnabled,
+                  blockReplyBreak: "text_end" as const,
+                  blockReplyChunking: {
+                    minChars: params.speechSegmentationProfile?.minChars ?? 48,
+                    maxChars: params.speechSegmentationProfile?.maxChars ?? 320,
+                    breakPreference: "sentence" as const,
+                    ...(params.speechSegmentationProfile
+                      ? { speech: params.speechSegmentationProfile }
+                      : {}),
+                  },
+                  onBlockReply: speechDelivery.onBlockReply,
+                }
+              : {}),
+            execSession: sessionEntry,
+            sessionRoot: normalizeOptionalString(sessionEntry.sessionRoot),
+            toolsAllow: params.toolsAllow,
+            toolBindings: params.toolBindings,
+            timeoutMs,
+            runId,
+            lane: params.lane,
+            extraSystemPrompt: withCommentaryGuidance(
+              [
+                params.extraSystemPrompt ??
+                  "You are the configured OpenClaw agent participating in a live voice conversation. Respond to the user, use available tools when appropriate, and return a brief speakable result.",
+                params.speechExpressionContext?.guidance,
+                parentContextNotice,
+              ]
+                .filter(Boolean)
+                .join("\n\n"),
+              spokenCommentaryEnabled,
+              "text",
+            ),
+            agentDir,
+            ...params.prepareToolContext?.(sessionEntry),
+            abortSignal,
+            waitForPendingInput: params.waitForPendingInput,
           });
         }
         runStarted = true;
         const result = await runPromise;
-        if (!result) {
+        if (!result || !("meta" in result) || !result.meta) {
           throw new Error("The agent consult completed without a turn result.");
         }
+        const payloads = "payloads" in result ? result.payloads : undefined;
         assertRealtimeVoiceConsultNotInterrupted(abortSignal, result.meta);
         const yielded = result.meta?.yielded === true;
         const acknowledgment = resolveRealtimeVoiceYieldAcknowledgment(result.meta);
         return await speechDelivery.finish({
           yielded,
           acknowledgment,
-          deliberateSilent: hasDeliberateSilentTerminalReply(result),
-          payloads: result.payloads ?? [],
+          deliberateSilent: hasDeliberateSilentTerminalReply({ meta: result.meta }),
+          payloads: payloads ?? [],
         });
       } catch (error) {
         if (!runStarted) {

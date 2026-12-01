@@ -392,10 +392,11 @@ function completedConversationKnowledgeStart(
   for (const event of events.slice(userStart, terminalIndex + 1)) {
     const record = asOptionalRecord(event);
     const message = asOptionalRecord(record?.message);
+    const role = message?.role;
     if (record?.type !== "message" || !message || !isReadableSessionMessage(message)) {
       continue;
     }
-    if (message.role === "user") {
+    if (role === "user") {
       sawUser = true;
     }
     messages.push(message);

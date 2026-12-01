@@ -203,7 +203,7 @@ export const conversationHandlers: GatewayRequestHandlers = {
       const activeOwner = selectTalkConnectionPresentations().length
         ? await loadActiveConnections()
         : undefined;
-      const captured = await activeOwner?.captureGatewayOperatorRunAuthority({
+      const captured = await activeOwner?.prepareGatewayOperatorRunAuthority({
         client,
         context,
         hasCurrentClientAuthority,

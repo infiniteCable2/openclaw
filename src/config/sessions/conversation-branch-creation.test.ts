@@ -12,7 +12,7 @@ import {
 } from "./conversation-branch-creation.js";
 import type { ConversationKnowledgeBranch } from "./conversation-knowledge-store.js";
 import { createSessionEntryCreationOperation } from "./session-accessor.sqlite-entry-cache.types.js";
-import type { prepareSessionGenerationFacts } from "./session-delivery-generation.js";
+import type { ChatLease } from "./session-delivery-generation.js";
 import type { SessionEntryCohortReader } from "./session-entry-read-runtime.types.js";
 import type { SessionEntryCohortResult } from "./session-entry-read.types.js";
 import {
@@ -25,7 +25,7 @@ import type { InternalSessionEntry } from "./types.js";
 const native = vi.hoisted(() => ({ generation: vi.fn(), sharing: vi.fn() }));
 // mock-isolation: Control the existing generation owner's creation receipt without workers.
 vi.mock("./session-delivery-generation.js", () => ({
-  prepareSessionGenerationFacts: native.generation,
+  prepareChatLease: native.generation,
 }));
 // mock-isolation: Supply native sharing publications while exercising real personal-read policy.
 vi.mock("../../gateway/session-sharing-preparation.js", () => ({
@@ -114,17 +114,16 @@ function fixture() {
   let config: OpenClawConfig = {
     agents: { entries: { example: { conversationMode: "branches" } } },
   };
-  let publish: Parameters<
-    Awaited<ReturnType<typeof prepareSessionGenerationFacts>>["bindCreation"]
-  >[1];
-  const generation: Awaited<ReturnType<typeof prepareSessionGenerationFacts>> = {
+  let publish: Parameters<ChatLease["bindCreation"]>[1];
+  const generation: ChatLease = {
     assertCurrent: () => {
       if (!current) {
         throw new Error("Native generation revoked");
       }
     },
     prepareRead: () => undefined,
-    readSessionSettings: () => ({}),
+    assertNativeTransactionCurrent: () => generation.assertCurrent(),
+    readSessionSettings: () => undefined,
     release: vi.fn(),
     bindCreation: vi.fn((_operation, publishBinding) => {
       publish = publishBinding;
@@ -364,9 +363,8 @@ describe("native private conversation creation capability", () => {
     expect(native.generation).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionKey: f.branch.sessionKey,
-        sessionId: null,
-        lifecycleRevision: null,
       }),
+      expect.objectContaining({ absent: true }),
     );
     const prepared = await creation.source.prepareSessionSource!();
     expect(prepared.checks[0]?.predicate).toMatchObject({

@@ -10,11 +10,9 @@ import {
 import { resolveStagedInputMediaPaths } from "../../../media/staged-inputs.js";
 import { extractModelCompat } from "../../../plugins/provider-model-compat.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
-import type { PreparedAutomaticSpeechExpressionContext } from "../../../tts/automatic-expression.js";
-import { isSpeechExpressionEnabled } from "../../../tts/expression.js";
-import { normalizeMessageChannel } from "../../../utils/message-channel-core.js";
 import { isSubagentSessionKey } from "../../../routing/session-key.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
+import type { PreparedAutomaticSpeechExpressionContext } from "../../../tts/automatic-expression.js";
 import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
@@ -68,6 +66,7 @@ import {
   resolveEmbeddedAttemptToolConstructionPlan,
 } from "./attempt-tool-construction-plan.js";
 import { buildEmbeddedAttemptToolRunContext } from "./attempt-tool-run-context.js";
+import { prepareAttemptAutomaticSpeech } from "./attempt-tool-speech.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -93,68 +92,13 @@ type EmbeddedAttemptToolBaseParams = {
   toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor;
 };
 
-async function prepareAttemptAutomaticSpeech({ attempt, ...params }: EmbeddedAttemptToolBaseParams) {
-  const sourceChannel = normalizeMessageChannel(
-    attempt.messageChannel ?? attempt.messageProvider,
-  );
-  if (
-    !attempt.messageSpeechAdmission &&
-    !attempt.nativeSpeechPresentation &&
-    attempt.sessionPersistence !== "detached" &&
-    attempt.config &&
-    isSpeechExpressionEnabled({
-      cfg: attempt.config,
-      agentId: params.setup.sessionAgentId,
-      channelId: sourceChannel ?? undefined,
-      target: "voice-note",
-    })
-  ) {
-    const assertSpeechRunCurrent = resolveAdmittedRunActiveAssertion(
-      attempt.admittedRunContext,
-      params.runAbortController.signal,
-    );
-    if (!assertSpeechRunCurrent) {
-      throw new Error("Automatic speech expression requires an admitted native run authority");
-    }
-    const [
-      { prepareAutomaticSpeechExpressionContext },
-      { prepareTextToSpeech },
-      { prepareTtsPreferences },
-    ] = await Promise.all([
-      import("../../../tts/automatic-expression.js"),
-      import("../../../tts/tts-telephony.js"),
-      import("../../../tts/tts-preferences.js"),
-    ]);
-    const automaticExpression = await prepareAutomaticSpeechExpressionContext({
-      cfg: attempt.config,
-      tts: { prepareTextToSpeech },
-      preparedTtsPreferences: attempt.preparedTtsPreferences ?? (await prepareTtsPreferences()),
-      sessionAuto: attempt.sessionTtsAuto,
-      currentInboundAudio: attempt.currentInboundAudio,
-      agentId: params.setup.sessionAgentId,
-      channelId: sourceChannel ?? undefined,
-      accountId: attempt.agentAccountId,
-      to: attempt.currentMessagingTarget ?? attempt.messageTo ?? attempt.currentChannelId,
-      threadId: attempt.messageThreadId ?? attempt.currentThreadTs,
-      runId: attempt.runId,
-      sessionId: attempt.sessionId,
-      assertCurrent: assertSpeechRunCurrent,
-      commentaryEnabled: attempt.deliverCommentaryBlocks === true,
-      signal: params.runAbortController.signal,
-    });
-    if (automaticExpression) {
-      attempt.messageSpeechAdmission = automaticExpression.messageSpeechAdmission;
-      // Native presentation is not a message action and grants no tool authority.
-      attempt.nativeSpeechPresentation = automaticExpression.messageSpeechAdmission;
-    }
-    return automaticExpression;
-  }
-}
-
-
 export async function prepareEmbeddedAttemptToolBase(params: EmbeddedAttemptToolBaseParams) {
   params.markCoreToolStage("attempt:tool-base-start");
-  const automaticExpression = await prepareAttemptAutomaticSpeech(params);
+  const automaticExpression = await prepareAttemptAutomaticSpeech({
+    attempt: params.attempt,
+    sessionAgentId: params.setup.sessionAgentId,
+    signal: params.runAbortController.signal,
+  });
   try {
     params.markCoreToolStage("automatic-speech-readiness");
     return await prepareEmbeddedAttemptToolSurface(params, automaticExpression);

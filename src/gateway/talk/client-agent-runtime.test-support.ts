@@ -23,7 +23,7 @@ export function createTestTalkRunAuthority(
       const captured = await capture({ assertCurrent });
       const assertSourceCurrent = composeSessionSourceAssertion([
         assertCurrent,
-        captured?.authority.assertCurrent,
+        () => captured?.authority.signal?.throwIfAborted(),
       ]);
       try {
         assertSourceCurrent();

@@ -36,7 +36,7 @@ import type { HealthFinding } from "../flows/health-checks.js";
 import { jsonExtractText } from "../infra/database-engine/json-values.js";
 import { executeSqliteQueryTakeFirstSync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { resolveTargetSqliteOptions } from "../infra/session-sqlite-migration-readers.js";
-import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import {

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isIncognitoSessionKey, isSubagentSessionKey } from "../../routing/session-key.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import type { ConversationPrivateAudience } from "../../sessions/conversation-private-audience.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { resolveAgentConversationMode } from "../agent-conversation-mode.js";
@@ -14,7 +15,7 @@ import {
   assertSessionConversationRootEntry,
 } from "./session-conversation-admission.js";
 import { resolveAgentConversationRootSessionKey } from "./session-conversation-root-key.js";
-import { prepareSessionGenerationFacts } from "./session-delivery-generation.js";
+import { prepareChatLease, type ChatLease } from "./session-delivery-generation.js";
 import { assertSessionEntryCohortScope } from "./session-entry-cohort-scope.js";
 import type { SessionEntryCohortReader } from "./session-entry-read-runtime.types.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
@@ -87,7 +88,7 @@ class PreparedConversationBranchCreation {
   readonly rootVersion: Readonly<SessionTranscriptContextVersion> | undefined;
   readonly #entry: InternalSessionEntry;
   readonly #readSource: CapturedSessionEntryReadSource;
-  readonly #generation: Awaited<ReturnType<typeof prepareSessionGenerationFacts>>;
+  readonly #generation: ChatLease;
   readonly #check: () => void;
   #active = true;
   #publicationRefused = false;
@@ -98,7 +99,7 @@ class PreparedConversationBranchCreation {
     readSource: CapturedSessionEntryReadSource,
     rootEntry: InternalSessionEntry,
     rootVersion: SessionTranscriptContextVersion | undefined,
-    generation: Awaited<ReturnType<typeof prepareSessionGenerationFacts>>,
+    generation: ChatLease,
     matchesConfig: (current: OpenClawConfig) => boolean,
     participant: SessionParticipantIdentity,
   ) {
@@ -337,10 +338,8 @@ export async function prepareConversationBranchCreation(
     }
   };
   check();
-  const generation = await prepareSessionGenerationFacts({
-    ...branch,
-    sessionId: null,
-    lifecycleRevision: null,
+  const generation = await prepareChatLease(chatRef(branch), {
+    absent: true,
     env: reader.database.env,
   });
   try {

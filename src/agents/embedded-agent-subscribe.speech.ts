@@ -1,4 +1,4 @@
-import type { AssistantMessage } from "../llm/types.js";
+import type { AssistantHistoryMessage } from "../llm/types.js";
 import { readAssistantTextBlocksForPhase } from "../shared/chat-message-content.js";
 import {
   collectNativeSpeechPresentation,
@@ -6,7 +6,7 @@ import {
 } from "../tts/speech-presentation-facts.js";
 
 /** Bind buffered prose to its producer frame, not a later compact item snapshot. */
-export function captureNativeBlockSpeechSource(message: AssistantMessage) {
+export function captureNativeBlockSpeechSource(message: AssistantHistoryMessage) {
   if (!message.content.some((block) => block.type === "text" && block.openclawDelivery?.tts)) {
     return undefined;
   }
@@ -20,7 +20,7 @@ export function captureNativeBlockSpeechSource(message: AssistantMessage) {
 
 /** Translate the native chunker's scoped UTF-16 coordinates, never search repeated chunks. */
 export function projectNativeBlockSpeech(params: {
-  message: AssistantMessage;
+  message: AssistantHistoryMessage;
   text: string;
   commentary?: boolean;
   sourceContentIndex?: number;

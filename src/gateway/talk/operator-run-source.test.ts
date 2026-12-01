@@ -4,7 +4,7 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/version.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import type { GatewayClient, GatewayRequestContext } from "../server-methods/shared-types.js";
 import { createTalkOperatorRunSource } from "./operator-run-source.js";
@@ -94,12 +94,12 @@ it.each(["target", "abort"] as const)(
     let current = true;
     const controller = new AbortController();
     const release = vi.fn();
-    const authority = createAdmittedRunOperatorAuthority({
+    const authority = createTestOperatorAuthority({
       profileId: "speaker",
+      canonicalIdentity: { profileId: "speaker" },
       scopes: ["operator.read"],
       gatewayAccessGrant: null,
       rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents: ["main"] },
-      assertCurrent() {},
     });
     mocks.capture.mockImplementation(async () => {
       if (change === "target") {
@@ -133,10 +133,10 @@ it("does not turn a native non-operator result into authority", async () => {
 });
 
 it("attributes only the original authenticated, current operator device", async () => {
-  const authority = createAdmittedRunOperatorAuthority({
+  const authority = createTestOperatorAuthority({
     profileId: "speaker",
+    canonicalIdentity: { profileId: "speaker" },
     scopes: ["operator.read"],
-    assertCurrent() {},
   });
   const result = { authority, release: vi.fn() };
   mocks.capture.mockResolvedValue(result);

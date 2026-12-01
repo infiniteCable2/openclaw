@@ -142,7 +142,6 @@ export function createVideoInspectTool(options: VideoInspectOptions): AnyAgentTo
         const assertCurrent = () => {
           options.assertInvocationCurrent?.();
           captured.assertInvocationCurrent?.();
-          captured.authority?.assertCurrent();
           signal?.throwIfAborted();
         };
         assertCurrent();

@@ -120,7 +120,7 @@ export async function runReplyAgent(
     storePath,
     assertCurrent: () => {
       followupRun.assertSourceCurrent?.();
-      followupRun.operatorAuthority?.assertCurrent();
+      followupRun.operatorAuthority?.signal?.throwIfAborted();
     },
   });
   const runId = opts?.runId ?? randomUUID();

@@ -1,13 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import {
-  createAdmittedRunOperatorAuthority,
   getAdmittedRunDelegatedAuthority,
   readAdmittedRunOperatorAuthority,
   readPreparedRunOperatorAuthority,
   type AdmittedRunContext,
   type PreparedAgentRunAdmission,
 } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { PluginRuntime } from "../../plugins/runtime/types.js";
 
 type RunParams = Parameters<PluginRuntime["agent"]["runEmbeddedAgent"]>[0];
@@ -83,19 +83,16 @@ function runParams(abortSignal?: AbortSignal): RunParams {
 function originalSource() {
   const releaseAdmissionHold = vi.fn();
   const release = vi.fn();
-  let current = true;
-  const authority = createAdmittedRunOperatorAuthority({
+  const operator = new AbortController();
+  const authority = createTestOperatorAuthority({
     profileId: "operator-alpha",
+    canonicalIdentity: { profileId: "operator-alpha" },
     scopes: ["operator.write"],
     gatewayAccessGrant: null,
     rolePolicy: { sessionAccessCap: "none", sandboxRequired: true, agents: ["researcher"] },
-    assertCurrent: () => {
-      if (!current) {
-        throw new Error("Original operator source was revoked");
-      }
-    },
+    signal: operator.signal,
     retain: () => {
-      authority.assertCurrent();
+      operator.signal.throwIfAborted();
       return releaseAdmissionHold;
     },
   });
@@ -105,9 +102,7 @@ function originalSource() {
     capture,
     release,
     releaseAdmissionHold,
-    revoke: () => {
-      current = false;
-    },
+    revoke: () => operator.abort(new Error("Original operator source was revoked")),
   };
 }
 

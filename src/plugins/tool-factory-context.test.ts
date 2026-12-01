@@ -6,9 +6,8 @@ import {
   createAdmittedRunOperatorAuthority,
   createOperationalRunInstanceRef,
 } from "../agents/admitted-run-context.js";
-import {
-  withGatewayToolCallerIdentity,
-} from "../agents/tools/gateway-caller-context.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import { decideTurnGrant } from "../gateway/operator-admission.js";
 import { createPluginRuntimeMock } from "../plugin-sdk/test-helpers/plugin-runtime-mock.js";
 import { createReplyTurnParticipants } from "../sessions/session-controller.tool-authority.js";
 import { InvocationFrame } from "./plugin-instance-invocation.js";
@@ -90,7 +89,9 @@ it.each([false, true])("fences private tool grants (Gateway role: %s)", async (h
   const operatorAuthority = hasRole
     ? createAdmittedRunOperatorAuthority({
         profileId,
+        canonicalIdentity: null,
         scopes: ["operator.read"],
+        grant: decideTurnGrant(["operator.read"]),
       })
     : undefined;
   const privateAudience = {

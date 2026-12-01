@@ -1,10 +1,4 @@
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
-import {
-  readChannelSourceTurnId,
-  readChannelSourceTurnSameThreadRequired,
-  setChannelSourceTurnId,
-  setChannelSourceTurnSameThreadRequired,
-} from "../../auto-reply/reply/source-turn-id.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
@@ -15,7 +9,6 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
-import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
 import { resolveUserPath } from "../../utils.js";
 import { readRunOperatorAuthority } from "../admitted-run-context.js";
 import { resizeExecApprovalContinuationPrompt } from "../bash-tools.exec-approval-output.js";
@@ -77,7 +70,10 @@ import {
   rebaseExecApprovalContinuationPromptRange,
 } from "./attempt-execution.helpers.js";
 import type { AgentAttemptParams } from "./attempt-execution.types.js";
-import { buildCommonCommandRunParams } from "./attempt-run-params.js";
+import {
+  bindEmbeddedCommandReplySource,
+  buildCommonCommandRunParams,
+} from "./attempt-run-params.js";
 import { assertSandboxedDelegatedChildNotCli } from "./attempt-sandbox-cli-admission.js";
 import { buildCommandAttemptToolContext } from "./attempt-tool-context.js";
 
@@ -693,6 +689,8 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     internalEvents: params.opts.internalEvents,
     runtimeContextFragments: params.opts.runtimeContextFragments,
     modelRequestProfile: params.opts.modelRequestProfile,
+    onBlockReply: params.opts.onBlockReply,
+    waitForPendingInput: params.opts.waitForPendingInput,
     requireExplicitMessageTarget: params.opts.requireExplicitMessageTarget,
     disableMessageTool: params.opts.disableMessageTool,
     swarmCollector: params.opts.swarmCollector,
@@ -726,14 +724,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     },
     onSessionIdChanged: params.opts.onSessionIdChanged,
   };
-  embeddedRunParams.joinObservation = captureReplyMessageJoinObservation({
-    run: { ...embeddedRunParams, sessionFile: params.sessionFile },
-    sessionEntry: params.sessionEntry,
-  });
-  setChannelSourceTurnId(embeddedRunParams, readChannelSourceTurnId(params.runContext));
-  setChannelSourceTurnSameThreadRequired(
-    embeddedRunParams,
-    readChannelSourceTurnSameThreadRequired(params.runContext),
-  );
+  bindEmbeddedCommandReplySource(params, embeddedRunParams);
   return runEmbeddedAgent(embeddedRunParams);
 }

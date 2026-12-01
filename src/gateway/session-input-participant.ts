@@ -76,7 +76,7 @@ export function captureGatewayPrivateConversationAudience(input: {
     // This native authority retains the original person and policy after a normal
     // transport close. A closed output has no recipients, not a different person.
     // Revocation and a replaced target still fail; no successor connection is read.
-    operatorAuthority.assertCurrent();
+    operatorAuthority.signal?.throwIfAborted();
   };
   check();
   // Read-ahead requalifies the original person/device policy, never model execution.
@@ -113,7 +113,7 @@ export function captureGatewayPrivateConversationAudience(input: {
                 if (!active) {
                   throw new Error("Retained private audience has been released");
                 }
-                operatorAuthority.assertCurrent();
+                operatorAuthority.signal?.throwIfAborted();
               },
             });
             return [

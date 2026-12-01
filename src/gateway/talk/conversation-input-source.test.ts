@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { buildInboundUserContextPrefix } from "../../auto-reply/reply/inbound-meta.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import { deriveSessionMetaPatch } from "../../config/sessions/metadata.js";
@@ -56,7 +56,7 @@ function fixture(
   const release = vi.fn();
   const releaseFacts = vi.fn();
   const connection = new AbortController();
-  let revoked = false;
+  const operator = new AbortController();
   let audioClosed = false;
   const entry: Pick<
     InternalSessionEntry,
@@ -75,16 +75,13 @@ function fixture(
     }),
     release: releaseFacts,
   });
-  const authority = createAdmittedRunOperatorAuthority({
+  const authority = createTestOperatorAuthority({
     profileId,
+    canonicalIdentity: { profileId },
     scopes: ["operator.write"],
     gatewayAccessGrant: null,
     rolePolicy: { sessionAccessCap: "none", sandboxRequired: true, agents: [target.agentId] },
-    assertCurrent() {
-      if (revoked) {
-        throw new Error("Original operator revoked");
-      }
-    },
+    signal: operator.signal,
   });
   const captureOperatorAuthority = vi.fn(async () => ({
     authority,
@@ -116,7 +113,7 @@ function fixture(
     entry,
     closeConnection: () => connection.abort(),
     closeAudio: () => (audioClosed = true),
-    revoke: () => (revoked = true),
+    revoke: () => operator.abort(new Error("Original operator revoked")),
   };
 }
 

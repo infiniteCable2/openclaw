@@ -40,17 +40,13 @@ import {
   runOpenClawAgentWriteAdmission,
 } from "../state/openclaw-agent-write-admission.js";
 import { ensureMemoryVoiceEntry, prepareMemoryVoiceSource } from "./client-voice-memory-entry.js";
-import {
-  withClientVoiceSessionResources,
-} from "./client-voice-session-lifecycle.js";
+import { withClientVoiceSessionResources } from "./client-voice-session-lifecycle.js";
 import {
   captureClientVoiceEntrySource,
   captureClientVoiceSessionSourceOptions,
-  captureClientVoiceSessionWriter,
   type ClientVoiceSessionWriter,
   prepareClientVoiceSessionSourceChecks,
   selectPreparedClientVoiceSource,
-  type ClientVoiceSessionSource,
 } from "./client-voice-session-source.js";
 import type { ClientVoiceSessionRecord } from "./client-voice-session-store.js";
 import type { VoiceSessionMutation } from "./client-voice-session-write.kernel.js";

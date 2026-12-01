@@ -258,28 +258,33 @@ export async function withReportWorker<T>(
               () =>
                 worker.run(
                   (operation) =>
-                    run(operation, assertCurrent, (publication) => {
-                      assertCurrent();
-                      if (publication.sessionEntryChanged) {
-                        publishSessionEntryWorkerMetadataInvalidation({
-                          agentId: resolved.agentId,
-                          storePath: execution.path,
-                          databaseIdentity,
-                          sessionKey: resolved.sessionKey,
-                          entry: publication.entry,
-                          fullEntry: publication.fullEntry,
-                        });
-                      }
-                      if (publication.projectionNeedsReconcile) {
-                        startSessionTranscriptIndexReconcile({
-                          ...options,
-                          preferredSessionId: resolved.sessionId,
-                        });
-                      }
-                      if (publication.transcriptUpdate) {
-                        publishCommittedTranscriptUpdate(publication.transcriptUpdate);
-                      }
-                    }, requireColdRestore),
+                    run(
+                      operation,
+                      assertCurrent,
+                      (publication) => {
+                        assertCurrent();
+                        if (publication.sessionEntryChanged) {
+                          publishSessionEntryWorkerMetadataInvalidation({
+                            agentId: resolved.agentId,
+                            storePath: execution.path,
+                            databaseIdentity,
+                            sessionKey: resolved.sessionKey,
+                            entry: publication.entry,
+                            fullEntry: publication.fullEntry,
+                          });
+                        }
+                        if (publication.projectionNeedsReconcile) {
+                          startSessionTranscriptIndexReconcile({
+                            ...options,
+                            preferredSessionId: resolved.sessionId,
+                          });
+                        }
+                        if (publication.transcriptUpdate) {
+                          publishCommittedTranscriptUpdate(publication.transcriptUpdate);
+                        }
+                      },
+                      requireColdRestore,
+                    ),
                   assertCurrent,
                 ),
               () => worker.close(),
@@ -354,7 +359,7 @@ export async function withReportWorker<T>(
       const result = admission
         ? await runExclusiveSqliteSessionWrite(admission, prepare, "session.transcript.report")
         : await prepare();
-      return typeof result === "function" ? result() : result();
+      return typeof result === "function" ? result() : result;
     },
     async () => {
       await composedSource?.release?.();

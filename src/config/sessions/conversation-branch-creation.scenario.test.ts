@@ -14,6 +14,7 @@ import {
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { initSessionState } from "../../auto-reply/reply/session.js";
 import * as personalReads from "../../gateway/session-transcript-personal-read.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import {
   bindConversationPrivateAudience,
   type ConversationPrivateAudience,
@@ -42,7 +43,7 @@ import {
   type PreparedReplySessionInitialContext,
 } from "./session-accessor.reset.js";
 import type { SessionEntryCreationOperation } from "./session-accessor.sqlite-entry-cache.types.js";
-import { prepareSessionGenerationFacts } from "./session-delivery-generation.js";
+import { prepareChatLease, type ChatLease } from "./session-delivery-generation.js";
 import * as frameBorrow from "./session-initial-context-frame.js";
 import * as sourceContexts from "./session-transcript-context-read.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
@@ -55,7 +56,7 @@ it("adopts both original and projected-context generation claims on the same nat
     { scenario: "minimal", label: "native-branch-creation" },
     async (state) => {
       const fixture = await createConversationKnowledgeScenario(state);
-      let generation: Awaited<ReturnType<typeof prepareSessionGenerationFacts>> | undefined;
+      let generation: ChatLease | undefined;
       try {
         const cfg: OpenClawConfig = {
           agents: { entries: { main: { conversationMode: "branches" } } },
@@ -77,11 +78,7 @@ it("adopts both original and projected-context generation claims on the same nat
           lifecycleRevision: "creation-recipient-life",
         };
         const snapshot = await loadReplySessionInitializationSnapshot(target);
-        generation = await prepareSessionGenerationFacts({
-          ...target,
-          sessionId: null,
-          lifecycleRevision: null,
-        });
+        generation = await prepareChatLease(chatRef(target), { absent: true });
         const original = generation;
         const audience: ConversationPrivateAudience = {
           agentId: target.agentId,

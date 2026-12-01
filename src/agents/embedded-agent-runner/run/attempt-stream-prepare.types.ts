@@ -9,11 +9,6 @@ import type { createEmbeddedAttemptDeferredLifecycleOwner } from "./deferred-lif
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import type { EmbeddedRunAttemptParams, StreamRunState } from "./types.js";
 
-export type AttemptStreamQueueHandle = EmbeddedAgentQueueHandle & {
-  kind: "embedded";
-  cancel: (reason?: "user_abort" | "restart" | "superseded") => void;
-};
-
 export type PrepareEmbeddedAttemptStreamInput = {
   attempt: EmbeddedRunAttemptInternalParams;
   agentSession: Pick<

@@ -42,7 +42,7 @@ type ForkSessionFromParentParams = ParentForkDecisionParams & {
 type ForkSessionEntryFromParentParams = Omit<ForkSessionFromParentParams, "parentEntry"> &
   Pick<
     ForkSessionEntryFromParentTargetParams,
-    "fallbackEntry" | "expectedParent" | "expectedParentSource"
+    "fallbackEntry" | "expectedParent" | "expectedParentSource" | "maxTokens"
   > & {
     entryPatch?: ParentForkEntryPatch;
     parentStoreKeys?: readonly string[];

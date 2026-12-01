@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createSessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import { admitSessionConversationBranch } from "../config/sessions/session-conversation-admission.js";
-import type { prepareSessionGenerationFacts } from "../config/sessions/session-delivery-generation.js";
+import type {
+  ChatLease,
+  prepareChatLease,
+} from "../config/sessions/session-delivery-generation.js";
 import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -16,7 +19,7 @@ const mocks = vi.hoisted(() => ({
   patch: vi.fn(),
   snapshot: vi.fn(),
   commit: vi.fn(),
-  generation: vi.fn<typeof prepareSessionGenerationFacts>(),
+  generation: vi.fn<typeof prepareChatLease>(),
   activate: vi.fn(),
   store: vi.fn(() => "/fixture/example/sessions.sqlite"),
 }));
@@ -33,7 +36,7 @@ vi.mock("../config/sessions/session-accessor.reset.js", () => ({
 }));
 // mock-isolation: the native generation owner's exact COMMIT adoption is covered by worker tests.
 vi.mock("../config/sessions/session-delivery-generation.js", () => ({
-  prepareSessionGenerationFacts: mocks.generation,
+  prepareChatLease: mocks.generation,
 }));
 // mock-isolation: no physical session store is opened by this source-only fixture.
 vi.mock("../config/sessions/session-store-path.js", () => ({
@@ -77,21 +80,17 @@ function fixture() {
     readEntry: (key: string) => (key === rootSessionKey ? state.root : undefined),
   });
   let adopted = false;
-  let publishBinding:
-    | Parameters<Awaited<ReturnType<typeof prepareSessionGenerationFacts>>["bindCreation"]>[1]
-    | undefined;
+  let publishBinding: Parameters<ChatLease["bindCreation"]>[1] | undefined;
   const generation = {
     assertCurrent: vi.fn(),
     prepareRead: vi.fn(),
     readSessionSettings: vi.fn(() => ({})),
     release: vi.fn(),
     isCreationAdopted: vi.fn(() => adopted),
-    bindCreation: vi.fn<Awaited<ReturnType<typeof prepareSessionGenerationFacts>>["bindCreation"]>(
-      (_operation, publish) => {
-        publishBinding = publish;
-        return () => {};
-      },
-    ),
+    bindCreation: vi.fn<ChatLease["bindCreation"]>((_operation, publish) => {
+      publishBinding = publish;
+      return () => {};
+    }),
   };
   mocks.generation.mockResolvedValue(generation);
   const publishCreation = (entry: InternalSessionEntry) => {

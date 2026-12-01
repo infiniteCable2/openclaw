@@ -9,7 +9,7 @@ import {
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import { admitSessionConversationBranch } from "../config/sessions/session-conversation-admission.js";
 import { resolveAgentConversationRootSessionKey } from "../config/sessions/session-conversation-root-key.js";
-import { prepareSessionGenerationFacts } from "../config/sessions/session-delivery-generation.js";
+import { prepareChatLease } from "../config/sessions/session-delivery-generation.js";
 import { buildSessionCreationStamp } from "../config/sessions/session-entry-provenance.js";
 import {
   composeSessionSourceAssertion,
@@ -19,6 +19,7 @@ import {
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { mergeSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import {
   capturePrivateConversationCreationAudience,
   type ConversationPrivateAudience,
@@ -160,7 +161,7 @@ export async function initializePreparedVoiceConversation(
       });
   const source = params.source;
   const generation = !snapshot.currentEntry
-    ? await prepareSessionGenerationFacts({ ...target, sessionId: null, lifecycleRevision: null })
+    ? await prepareChatLease(chatRef(target), { absent: true })
     : undefined;
   try {
     assertCurrent();

@@ -23,6 +23,7 @@ import type { ExecApprovalContinuationPromptRange } from "../bash-tools.exec-app
 import type { ExecElevatedDefaults } from "../bash-tools.exec-types.js";
 import type { BootstrapContextRunKind } from "../bootstrap-mode.js";
 import type { CliSessionBindingFacts } from "../cli-runner/session-binding.types.js";
+import type { RunEmbeddedAgentParams } from "../embedded-agent-runner/run/params.js";
 import type { RuntimeContextFragment } from "../internal-runtime-context.js";
 import type { ReplyExpectation } from "../reply-completion.js";
 import type { RequesterOrigin } from "../requester-origin.js";
@@ -176,6 +177,10 @@ export type AgentCommandOpts = {
   runtimeContextFragments?: RuntimeContextFragment[];
   /** One-run host annotation for the configured speech model request settings. */
   modelRequestProfile?: { kind: "speech"; channelId: string };
+  /** Speech output belongs to the Gateway's admitted native Talk session. */
+  onBlockReply?: RunEmbeddedAgentParams["onBlockReply"];
+  /** The Gateway's Talk session can hold final output until pending input settles. */
+  waitForPendingInput?: RunEmbeddedAgentParams["waitForPendingInput"];
   inputProvenance?: InputProvenance;
   /** Internal runs can execute against a session without updating visible status/model/usage. */
   sessionEffects?: "visible" | "internal";
@@ -275,6 +280,8 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   taskSuggestionDeliveryMode: undefined,
   runtimeContextFragments: undefined,
   modelRequestProfile: undefined,
+  onBlockReply: undefined,
+  waitForPendingInput: undefined,
   senderIsOwner: false,
   gitContributorProfileId: undefined,
   pinnedWidgetAuthoring: undefined,

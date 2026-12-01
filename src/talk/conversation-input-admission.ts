@@ -168,7 +168,7 @@ export function createConversationInputAdmission(
   const assertCurrent = composeSessionSourceAssertion([
     input.assertCurrent,
     input.assertOwnerCurrent,
-    input.operatorAuthority?.assertCurrent,
+    () => input.operatorAuthority?.signal?.throwIfAborted(),
   ]);
   const assertInputCurrent = composeSessionSourceAssertion([
     assertCurrent,

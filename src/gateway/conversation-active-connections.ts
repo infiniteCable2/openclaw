@@ -57,7 +57,7 @@ export async function prepareConversationActiveConnections(
   };
   try {
     if (params.authority) {
-      params.authority.assertCurrent();
+      params.authority.signal?.throwIfAborted();
       for (const connection of deps.selectTalkConnectionPresentations()) {
         const { presentation } = connection;
         if (
@@ -77,7 +77,7 @@ export async function prepareConversationActiveConnections(
           connection.assertCurrent();
         } catch {
           // Unknown, not yet materialized, private or replaced targets reveal no metadata.
-          params.authority.assertCurrent();
+          params.authority.signal?.throwIfAborted();
         }
       }
     }
@@ -86,7 +86,7 @@ export async function prepareConversationActiveConnections(
         if (!active) {
           throw new Error("Active connection read has been released");
         }
-        params.authority?.assertCurrent();
+        params.authority?.signal?.throwIfAborted();
         const rows: ConversationActiveConnection[] = [];
         const query = params.query?.trim().toLowerCase();
         for (const { connection, read } of prepared) {
@@ -126,7 +126,7 @@ export async function prepareConversationActiveConnections(
             });
           } catch {
             // Presence and read grants can disappear while another address is prepared.
-            params.authority?.assertCurrent();
+            params.authority?.signal?.throwIfAborted();
           }
           if (rows.length >= params.limit) {
             break;

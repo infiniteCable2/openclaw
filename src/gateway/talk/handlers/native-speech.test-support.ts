@@ -46,7 +46,6 @@ import {
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
 import type { GatewayRequestContext, GatewayRequestHandlers } from "../../server-methods/types.js";
-import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
 import type { GatewayWsClient } from "../../server/ws-types.js";
 import { sharingPolicyClient } from "../../session-sharing.test-utils.js";
 import { closeTalkClientGatewayControlSession } from "../client-gateway-control.js";
@@ -123,7 +122,6 @@ let state: OpenClawTestState;
 let config: OpenClawConfig;
 let client: GatewayWsClient;
 let connection: AbortController;
-let generation: SharedGatewaySessionGenerationState;
 let callback: RealtimeVoiceAgentConsultRunner | undefined;
 let providerInstructions: string | undefined;
 const browserVoiceSessionIds = new Set<string>();
@@ -162,17 +160,14 @@ async function dispatch(
   handlers: GatewayRequestHandlers = {},
 ) {
   const respond = vi.fn();
-  await dispatchTalkWebSocketTestRequest(
-    {
-      req: { type: "req", id: "native-consult", method, params },
-      client,
-      context,
-      isWebchatConnect: () => false,
-      respond,
-      extraHandlers: { ...talkClientHandlers, ...talkSessionHandlers, ...handlers },
-    },
-    generation.reader,
-  );
+  await dispatchTalkWebSocketTestRequest({
+    req: { type: "req", id: "native-consult", method, params },
+    client,
+    context,
+    isWebchatConnect: () => false,
+    respond,
+    extraHandlers: { ...talkClientHandlers, ...talkSessionHandlers, ...handlers },
+  });
   const payload = respond.mock.calls.at(-1)?.[1];
   if (
     method === "talk.client.create" &&
@@ -230,7 +225,6 @@ beforeEach(async () => {
     talk: { agentId: "voice" },
   });
   connection = new AbortController();
-  generation = new SharedGatewaySessionGenerationState({ current: undefined, required: null });
   const identity = sharingPolicyClient({
     user: ensureProfileForEmail("native-listener@example.test").id,
     deviceId: "native-consult-device",

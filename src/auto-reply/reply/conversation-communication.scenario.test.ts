@@ -333,7 +333,8 @@ describe("branch communication owner pilot", () => {
           // Replace only RPC transport: real tool schema and Gateway owner execute.
           vi.spyOn(gatewayTransport, "callAgentToolGatewayRequest").mockImplementation(
             async (request) => {
-              original.operatorAuthority?.assertCurrent();
+              original.assertCurrent();
+              original.operatorAuthority?.signal?.throwIfAborted();
               const params = asOptionalRecord(request.params);
               if (!params) {
                 throw new Error("Native conversation tools must supply request parameters");

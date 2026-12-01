@@ -65,7 +65,7 @@ async function prepareOperatorTranscriptRead(params: OperatorTranscriptReadParam
   if (requestedSources.some((source) => isIncognitoSessionKey(source.sessionKey))) {
     throw new Error("Transcript source authority requires durable sessions");
   }
-  authority.assertCurrent();
+  authority.signal?.throwIfAborted();
   const reads: Awaited<ReturnType<typeof prepareSessionMutationFacts>>[] = [];
   const sources: Readonly<{
     agentId: string;
@@ -110,7 +110,6 @@ async function prepareOperatorTranscriptRead(params: OperatorTranscriptReadParam
         throw refusal;
       }
       authority.signal?.throwIfAborted();
-      authority.assertCurrent();
       const cfg = params.getRuntimeConfig();
       const profile = readProfile();
       if (profileId && (!profile || !profile.aliases.has(profileId))) {
@@ -257,7 +256,7 @@ async function prepareOperatorTranscriptRead(params: OperatorTranscriptReadParam
     return {
       sources: Object.freeze(sources),
       contributionRange: undefined,
-      assertCurrent: composeSessionSourceAssertion([authority.assertCurrent, sourceAssertion]),
+      assertCurrent: composeSessionSourceAssertion([sourceAssertion]),
       release,
     };
   } catch (error) {

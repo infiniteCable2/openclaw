@@ -1,5 +1,12 @@
 import { resolveReplyExecOverrides } from "../../auto-reply/reply/get-reply-exec-overrides.js";
 import {
+  readChannelSourceTurnId,
+  readChannelSourceTurnSameThreadRequired,
+  setChannelSourceTurnId,
+  setChannelSourceTurnSameThreadRequired,
+} from "../../auto-reply/reply/source-turn-id.js";
+import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
+import {
   isSessionPersonalBootstrapTurn,
   resolveTurnPersonalProfiles,
 } from "../../sessions/session-participant-input.js";
@@ -8,6 +15,22 @@ import type { RunEmbeddedAgentInternalParams } from "../embedded-agent-runner/ru
 import { resolveCommandReplyExpectation } from "../reply-completion.js";
 import { emitAgentAttemptRuntimeStart } from "./attempt-callbacks.js";
 import type { AgentAttemptParams } from "./attempt-execution.types.js";
+
+/** Attach the admitted reply source and join observation to this attempt's owner. */
+export function bindEmbeddedCommandReplySource(
+  params: Pick<AgentAttemptParams, "runContext" | "sessionEntry" | "sessionFile">,
+  run: RunEmbeddedAgentInternalParams,
+): void {
+  run.joinObservation = captureReplyMessageJoinObservation({
+    run: { ...run, sessionFile: params.sessionFile },
+    sessionEntry: params.sessionEntry,
+  });
+  setChannelSourceTurnId(run, readChannelSourceTurnId(params.runContext));
+  setChannelSourceTurnSameThreadRequired(
+    run,
+    readChannelSourceTurnSameThreadRequired(params.runContext),
+  );
+}
 
 /** Assemble both command runtimes from the current admitted session after CLI recovery. */
 export function buildCommonCommandRunParams(

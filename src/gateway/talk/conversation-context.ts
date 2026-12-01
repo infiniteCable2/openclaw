@@ -45,7 +45,7 @@ export async function prepareTalkProviderConversationContext(params: {
   const assertSourceCurrent = composeSessionSourceAssertion([params.assertCurrent], (check) => {
     assertActive();
     check();
-    source?.authority.assertCurrent();
+    source?.authority.signal?.throwIfAborted();
   });
   const assertCurrent = () => {
     assertSourceCurrent();

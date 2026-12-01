@@ -10,8 +10,8 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
 import type { ConversationSourceDeviceLabel } from "../../sessions/conversation-private-audience.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
@@ -268,7 +268,10 @@ export function createTalkClientAgentRuntime(params: {
                     workspaceDir: runParams.workspaceDir,
                     cwd: runParams.cwd,
                     lane: runParams.lane,
-                    extraSystemPrompt: [runParams.extraSystemPrompt, params.getAdditionalSystemPrompt?.()]
+                    extraSystemPrompt: [
+                      runParams.extraSystemPrompt,
+                      params.getAdditionalSystemPrompt?.(),
+                    ]
                       .filter(Boolean)
                       .join("\n\n"),
                     runtimeContextFragments: [
@@ -276,6 +279,9 @@ export function createTalkClientAgentRuntime(params: {
                       ...(knowledge?.fragments ?? []),
                     ],
                     modelRequestProfile: runParams.modelRequestProfile,
+                    onBlockReply: runParams.onBlockReply,
+                    waitForPendingInput: runParams.waitForPendingInput,
+                    images: runParams.images,
                     // Per-run only: `thinking`/`verbose` would persist onto the chat session.
                     thinkingOnce: runParams.thinkLevel,
                     // Talk settings are machine preferences, as in chat-backed Talk (#194184).

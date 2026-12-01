@@ -39,6 +39,7 @@ import {
 import { resolveExecutionApprovalFailureMessage } from "../../agents/failover/message-patterns.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import {
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
   renderAuthProfileFailoverCopy,
   renderBillingReplyCopy,
   renderCliTimeoutReplyCopy,
@@ -65,9 +66,9 @@ import {
   formatErrorMessage,
   readErrorCauses,
 } from "../../infra/errors.js";
-import { resolveUserMessageLocale } from "../../shared/language.js";
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
 import { isProviderRefusalNoticeText } from "../../shared/assistant-error-format.js";
+import { resolveUserMessageLocale } from "../../shared/language.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import { resolveUserMessages } from "../../shared/user-messages.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
@@ -298,9 +299,10 @@ export function buildExternalRunFailureReply(
   },
 ): ExternalRunFailureReply {
   const messages = resolveUserMessages(options?.language);
-  const fallbackUnavailableText = resolveUserMessageLocale(options?.language) === "en"
-    ? GENERIC_EXTERNAL_RUN_FAILURE_TEXT
-    : messages.replyUnavailable;
+  const fallbackUnavailableText =
+    resolveUserMessageLocale(options?.language) === "en"
+      ? GENERIC_EXTERNAL_RUN_FAILURE_TEXT
+      : messages.replyUnavailable;
   const message = typeof input === "string" ? input : input.message;
   const error = typeof input === "string" ? undefined : input.error;
   const normalizedMessage = collapseRepeatedFailureDetail(message);

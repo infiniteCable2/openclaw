@@ -70,22 +70,14 @@ export function captureCommandOwnerAssertion(context: object): CommandOwnerAsser
 }
 
 /** Text and media share native source-effect fencing and recovery identity. */
-export function prepareCommandOwnerAssertion(
-  authority: CommandOwnerAuthority,
-): CommandOwnerAssertion {
+function prepareCommandOwnerAssertion(authority: CommandOwnerAuthority): CommandOwnerAssertion {
   const assertCurrent = () => {
+    authority.operatorAuthority?.signal?.throwIfAborted();
     if (!authority.isCurrent()) {
-      throw new CommandOwnerRevokedError("Channel operator authority changed; send a new request.");
+      throw new Error("Channel operator source is no longer current; send a new request.");
     }
   };
   return Object.assign(assertCurrent, {
     recoveryReference: authority.recoveryReference ?? null,
-    prepareSessionSourceEffect: composeSessionSourceAssertion(
-      [authority.sourceAssertion],
-      (assertSource) => {
-        assertSource();
-        assertCurrent();
-      },
-    ).prepareSessionSourceEffect,
   });
 }

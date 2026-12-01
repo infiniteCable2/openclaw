@@ -1,6 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { SAFETY_MARGIN } from "../../compaction-planning.js";
 import type { AgentMessage } from "../../runtime/index.js";
+import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import {
   createFreshLlmBoundaryTokenEstimator,
   estimateMessageTokenPressure,

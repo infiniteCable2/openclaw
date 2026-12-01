@@ -50,6 +50,7 @@ import {
 import { sourceRolePolicy } from "./operator-role-source-policy.js";
 import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import { captureGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.js";
+import { readGatewayPairedDeviceProfileBinding } from "./paired-device-profile.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/shared-types.js";
 
 type OperatorSource = {
@@ -527,7 +528,12 @@ export async function prepareGatewayOperatorRunAuthority(
       source: source.token,
       participationCeiling: admission.participationCeiling,
       invocation: params.invocationAuthority,
-      signal: params.invocationAuthority?.signal,
+      // A paired device's original credential lifetime also fences its private ambient data.
+      signal: (() => {
+        const input = params.invocationAuthority?.signal;
+        const device = readGatewayPairedDeviceProfileBinding(client)?.authority.signal;
+        return device && input ? AbortSignal.any([device, input]) : (device ?? input);
+      })(),
       retain: () => {
         assertCurrent();
         references += 1;

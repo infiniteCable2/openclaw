@@ -3,7 +3,7 @@ import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ensureClientVoiceAgentSessionEntry } from "../../talk/client-voice-session.js";
 import type { resolveSandboxedSessionCreation } from "../operator-session-run.js";
@@ -38,19 +38,14 @@ function fixture(mode: "native" | "branches") {
   const cfg: OpenClawConfig = {
     agents: { entries: { researcher: { conversationMode: mode } } },
   };
-  let released = false;
-  const release = vi.fn(() => {
-    released = true;
-  });
-  const authority = createAdmittedRunOperatorAuthority({
+  const operator = new AbortController();
+  const release = vi.fn(() => operator.abort(new Error("Original Talk source released")));
+  const authority = createTestOperatorAuthority({
     profileId: "profile-alpha",
+    canonicalIdentity: { profileId: "profile-alpha" },
     scopes: ["operator.write"],
     gatewayAccessGrant: null,
-    assertCurrent() {
-      if (released) {
-        throw new Error("Original Talk source released");
-      }
-    },
+    signal: operator.signal,
   });
   const acquire = vi.fn<TalkOperatorRunSource>().mockResolvedValue({ authority, release });
   mocks.source.mockReturnValue(acquire);

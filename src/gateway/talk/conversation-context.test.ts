@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TalkOperatorRunSource } from "./client-agent-runtime.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
@@ -32,18 +32,15 @@ const target: PreparedTalkSessionTarget = {
   assertCurrent: vi.fn(),
 };
 function setup() {
-  let current = true;
-  const assertCurrent = () => {
-    if (!current) {
-      throw new Error("Original source revoked");
-    }
-  };
-  const authority = createAdmittedRunOperatorAuthority({
+  const source = new AbortController();
+  const assertCurrent = () => source.signal.throwIfAborted();
+  const authority = createTestOperatorAuthority({
     profileId: "example-person",
+    canonicalIdentity: { profileId: "example-person" },
     scopes: ["operator.write"],
     gatewayAccessGrant: null,
     rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents: ["example"] },
-    assertCurrent,
+    signal: source.signal,
     retain: () => () => {},
   });
   const sourceRelease = vi.fn();
@@ -65,9 +62,7 @@ function setup() {
     sourceRelease,
     captureOperatorAuthority,
     knowledgeRelease,
-    revoke: () => {
-      current = false;
-    },
+    revoke: () => source.abort(new Error("Original source revoked")),
   };
 }
 beforeEach(() => vi.resetAllMocks());

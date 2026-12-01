@@ -131,7 +131,6 @@ export function createAudioInspectTool(options: AudioInspectOptions): AnyAgentTo
         const assertCurrent = () => {
           options.assertInvocationCurrent?.();
           captured.assertInvocationCurrent?.();
-          captured.authority?.assertCurrent();
           signal?.throwIfAborted();
         };
         assertCurrent();

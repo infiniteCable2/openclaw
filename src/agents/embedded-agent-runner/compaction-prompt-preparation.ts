@@ -52,7 +52,6 @@ export function prepareCompactionForegroundAdmission(input: {
     replay: {
       model: foreground.model,
       sessionId: params.sessionId,
-      authProfileId: params.runtimePlan?.auth.forwardedAuthProfileId ?? params.authProfileId,
       enabled:
         foreground.model.provider === effectiveModel.provider &&
         foreground.model.id === effectiveModel.id

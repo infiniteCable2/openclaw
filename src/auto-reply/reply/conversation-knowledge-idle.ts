@@ -347,8 +347,9 @@ export async function admitPreparedConversationKnowledgeWhileIdle(
                           allowPluginNormalization: false,
                         });
                         if (
-                          budget &&
-                          (model.provider !== budget.provider || model.model !== budget.model)
+                          !model ||
+                          (budget &&
+                            (model.provider !== budget.provider || model.model !== budget.model))
                         ) {
                           reason = "model";
                           return;

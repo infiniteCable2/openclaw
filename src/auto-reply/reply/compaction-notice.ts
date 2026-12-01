@@ -135,7 +135,7 @@ export async function notifyAcceptedInputDuringCompaction(params: {
   }
   try {
     opts?.abortSignal?.throwIfAborted();
-    followupRun.operatorAuthority?.assertCurrent();
+    followupRun.operatorAuthority?.signal?.throwIfAborted();
     followupRun.assertSourceCurrent?.();
   } catch {
     return;

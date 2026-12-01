@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { TalkOperatorRunSource } from "./client-agent-runtime.js";
 
@@ -15,7 +15,7 @@ vi.mock("./operator-run-source.js", () => ({ createTalkOperatorRunSource: mocks.
 import { createGatewayVoiceTranscriptAudience } from "./voice-transcript-audience.js";
 
 function fixture(profileId = "example-person") {
-  let current = true;
+  const operator = new AbortController();
   let audioOpen = true;
   const entry: InternalSessionEntry = {
     sessionId: "original-session",
@@ -32,15 +32,12 @@ function fixture(profileId = "example-person") {
   };
   const releaseSource = vi.fn();
   const releaseFacts = vi.fn();
-  const authority = createAdmittedRunOperatorAuthority({
+  const authority = createTestOperatorAuthority({
     profileId,
+    canonicalIdentity: { profileId },
     scopes: ["operator.write"],
     gatewayAccessGrant: null,
-    assertCurrent() {
-      if (!current) {
-        throw new Error("Original person policy revoked");
-      }
-    },
+    signal: operator.signal,
   });
   const captureOperatorAuthority = vi.fn<TalkOperatorRunSource>(async (invocation) => {
     invocation.assertCurrent();
@@ -86,9 +83,7 @@ function fixture(profileId = "example-person") {
     close: () => {
       audioOpen = false;
     },
-    revoke: () => {
-      current = false;
-    },
+    revoke: () => operator.abort(new Error("Original person policy revoked")),
   };
 }
 

@@ -26,7 +26,6 @@ import {
   withOpenClawAgentDatabaseReadOnly,
   type OpenClawAgentReadOnlyDatabase,
 } from "../../state/openclaw-agent-db-readonly.js";
-import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
 import type {
   SessionTranscriptContextVersion,
@@ -54,8 +53,11 @@ import {
   type PreparedTranscriptContextRange,
   type SessionTranscriptModelContextRange,
   type SessionTranscriptModelContextRangeResult,
-  type TranscriptContextNavigationEntry,
 } from "./session-model-context-batch-reader.js";
+import {
+  modelContextBatchSql,
+  readTranscriptNavigationEntries,
+} from "./session-model-context-batch-sql.js";
 import {
   readModelContextNavigationPages,
   type ModelContextNavigationRow,
@@ -104,25 +106,6 @@ type TranscriptContextSnapshot = {
     requests: readonly ModelContextRequest[],
   ) => Map<ContextEntry, SessionTreeEntry>;
 };
-
-function modelContextBatchSql(requests: readonly ModelContextRequest[]) {
-  const bySeq = new Map(requests.map(({ entry }) => [entry.seq, entry]));
-  const omitted = requests.flatMap(({ entry, omitCheckpoint }) =>
-    omitCheckpoint ? [entry.seq] : [],
-  );
-  const omitCheckpoint = omitted.length
-    ? /* kysely-allow-raw: checkpoint omission is scoped to bound row identities in this payload batch. */ sql<number>`CASE WHEN seq IN (${sql.join(omitted)}) THEN 1 ELSE 0 END`
-    : sql.lit(0);
-  const omissions = requests.flatMap(({ entry, toolResultOmission }) =>
-    toolResultOmission ? [sql`WHEN ${entry.seq} THEN ${toolResultOmission}`] : [],
-  );
-  const omission = omissions.length
-    ? /* kysely-allow-raw: owned row identities and omission notices are bound values, not SQL text. */ sql<
-        string | null
-      >`CASE seq ${sql.join(omissions, sql` `)} ELSE NULL END`
-    : undefined;
-  return { bySeq, omitCheckpoint, omission };
-}
 
 /** Read a transient context without opening the writer lifecycle or copying native evidence. */
 export function readSessionTranscriptModelContext(
@@ -642,33 +625,6 @@ function withTranscriptContextSnapshot<T>(
   );
 }
 
-function readTranscriptNavigationEntries(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
-  through?: TranscriptEntryAnchor,
-  fence?: ReturnType<typeof resolveSqliteSessionTranscriptReadFence>,
-): TranscriptContextNavigationEntry[] {
-  return Array.from(
-    iterateSqliteQuerySync(
-      database.db,
-      getSessionKysely(database.db)
-        .selectFrom("transcript_events")
-        .select(["seq", transcriptEventModelNavigationSql(database.db).as("navigation_json")])
-        .where("session_id", "=", resolved.sessionId)
-        .$if(fence !== undefined, (q) => q.where("seq", "<", fence!.beforeRawSeq))
-        .$if(through !== undefined, (q) => q.where("seq", "<=", through!.rawSeq))
-        .orderBy("seq", "asc"),
-    ),
-    (row) => {
-      // SAFETY: Codec-owned navigation retains the header and canonical tree discriminants.
-      return {
-        ...(JSON.parse(row.navigation_json) as TranscriptContextNavigationEntry),
-        seq: row.seq,
-      };
-    },
-  );
-}
-
 function readTranscriptContextSnapshot<T>(
   database: OpenClawAgentReadOnlyDatabase,
   resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
@@ -749,10 +705,31 @@ function readTranscriptContextSnapshot<T>(
     readModelEntrySizes: (requests) => {
       const sizes = new Map<ContextEntry, number>();
       for (const batch of chunkItems(requests, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
-        const { bySeq, omitCheckpoint, omission } = modelContextBatchSql(batch);
+        const { bySeq, omitCheckpoint, omitsCheckpoint, omission } = modelContextBatchSql(batch);
         const query = payloadBase
           .select((eb) => {
-            const storedBytes = transcriptEventModelBytesSql(database.db, omitCheckpoint);
+            const connection = database.db;
+            const fullBytes = transcriptEventModelBytesSql(connection);
+            let storedBytes: AliasableExpression<number> = fullBytes;
+            if (omitsCheckpoint) {
+              const retainedBytes = isPostgresSqlConnection(connection)
+                ? eb.fn<number>("octet_length", [
+                    projectModelContextEventSql(
+                      connection,
+                      transcriptEventJsonSql(connection),
+                      sql.lit(1),
+                      undefined,
+                      role,
+                    ),
+                  ])
+                : eb.fn.coalesce(transcriptEventRetainedModelBytesSql(connection), fullBytes);
+              storedBytes = eb
+                .case()
+                .when(omitCheckpoint, "=", 1)
+                .then(retainedBytes)
+                .else(fullBytes)
+                .end();
+            }
             // Stored costs describe the original model view, not a transient omission notice.
             const bytes: AliasableExpression<number> = omission
               ? eb

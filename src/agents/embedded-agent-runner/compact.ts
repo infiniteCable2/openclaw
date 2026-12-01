@@ -58,7 +58,10 @@ import type {
   CompactEmbeddedAgentSessionParams,
   CompactEmbeddedAgentSessionRuntimeParams,
 } from "./compact.types.js";
-import { prepareCompactionForegroundBudget } from "./compaction-foreground-budget.js";
+import {
+  prepareCompactionForegroundBudget,
+  resolveCompactionForegroundRoute,
+} from "./compaction-foreground-budget.js";
 import { resolveEmbeddedCompactionTarget } from "./compaction-runtime-context.js";
 import { resolveCompactionRuntimeSelection } from "./compaction-runtime-preparation.js";
 import { resolveCompactionTimeoutMs } from "./compaction-safety-timeout.js";
@@ -475,6 +478,15 @@ export async function compactEmbeddedAgentSessionDirect(
                 ? []
                 : resolveCompactionFallbacksOverride({ ...requestedParams, config }),
             });
+            const foregroundRoute = paramsBase.budgetPreflight
+              ? resolveCompactionForegroundRoute(
+                  { ...paramsBase, config },
+                  {
+                    agentId: requestedAgentIds.sessionAgentId,
+                    manifestPlugins: metadataSnapshot,
+                  },
+                )
+              : undefined;
             return [
               {
                 provider: selected.provider,
@@ -484,21 +496,7 @@ export async function compactEmbeddedAgentSessionDirect(
                   : {}),
                 agentId: requestedAgentIds.sessionAgentId,
               },
-              ...(paramsBase.budgetPreflight
-                ? [
-                    {
-                      provider:
-                        paramsBase.provider ??
-                        paramsBase.runtimePlan?.resolvedRef.provider ??
-                        DEFAULT_PROVIDER,
-                      modelId:
-                        paramsBase.model ??
-                        paramsBase.runtimePlan?.resolvedRef.modelId ??
-                        DEFAULT_MODEL,
-                      agentId: requestedAgentIds.sessionAgentId,
-                    },
-                  ]
-                : []),
+              ...(foregroundRoute ? [foregroundRoute] : []),
               ...pluginPlanCandidates
                 .filter(
                   (candidate) =>
@@ -541,7 +539,7 @@ export async function compactEmbeddedAgentSessionDirect(
       // A reload may have committed while session targeting was resolved above.
       const params: PreparedCompactEmbeddedAgentSessionParams = {
         ...requestedParams,
-        ...(budgetPreflight ? { budgetPreflight } : {}),
+        budgetPreflight,
         config: preparedConfig,
         agentId: preparedModelRuntime.agentId ?? requestedAgentIds.sessionAgentId,
         agentDir: preparedModelRuntime.agentDir,

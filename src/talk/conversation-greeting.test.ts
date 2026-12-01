@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import type { RunIsolatedCompletionParams } from "../agents/isolated-completion-types.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
@@ -39,10 +39,10 @@ async function setup() {
       throw new Error("Original admission revoked");
     }
   });
-  const operatorAuthority = createAdmittedRunOperatorAuthority({
+  const operatorAuthority = createTestOperatorAuthority({
     profileId: "assigned-person",
+    canonicalIdentity: { profileId: "assigned-person" },
     scopes: [],
-    assertCurrent,
   });
   const cap = createConversationInputAdmission({
     scope,

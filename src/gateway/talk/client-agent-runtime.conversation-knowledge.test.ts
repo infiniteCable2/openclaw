@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createConversationKnowledgeScenario } from "../../auto-reply/reply/conversation-knowledge.scenario.test-support.js";
 import { recordConversationKnowledgeTurn } from "../../config/sessions/conversation-knowledge-store.js";
 import { recordSessionParticipantInWorker } from "../../config/sessions/session-sharing-store.async.js";
@@ -46,18 +46,21 @@ describe("Talk personal conversation context through native SQLite", () => {
           ).toBe("inserted");
           const sibling = await f.branch("other-input", participant);
           const siblingOwner = await f.claim(sibling);
-          const authority = createAdmittedRunOperatorAuthority({
+          const authority = createTestOperatorAuthority({
             profileId: participant.id,
+            canonicalIdentity: { profileId: participant.id },
             scopes: ["operator.write"],
             gatewayAccessGrant: null,
-            assertCurrent: siblingOwner.assertCurrent,
           });
           const release = vi.fn();
           const runtime = createTalkClientAgentRuntime({
             config: f.cfg,
             getRuntimeConfig: () => f.cfg,
             participant,
-            runAuthority: createTestTalkRunAuthority(async () => ({ authority, release })),
+            runAuthority: createTestTalkRunAuthority(
+              async () => ({ authority, release }),
+              siblingOwner.assertCurrent,
+            ),
           });
           for (const [index, text] of ["first-live-fact", "second-live-fact"].entries()) {
             await recordConversationKnowledgeTurn({

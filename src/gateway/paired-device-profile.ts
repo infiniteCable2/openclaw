@@ -93,6 +93,7 @@ export async function prepareGatewayPairedDeviceProfileBinding(
     accountId: "paired-device",
     senderId: credential.deviceId,
   });
+  const savedSubject = saved && userChannelIdentitySubject(identity);
   let linked: Awaited<ReturnType<typeof prepareUserChannelIdentityAuthority>>;
   const invalidated = new AbortController();
   let watcher: ReturnType<typeof watchPairedDeviceProfile> | undefined;
@@ -121,7 +122,8 @@ export async function prepareGatewayPairedDeviceProfileBinding(
     if (
       !linked ||
       (saved &&
-        (linked.linked.authorization?.subject !== userChannelIdentitySubject(identity) ||
+        (!linked.linked.authorization ||
+          linked.linked.authorization.subject !== savedSubject ||
           !isDeepStrictEqual(linked.linked.authorization.grant, saved.grant)))
     ) {
       watcher.release();
@@ -145,12 +147,11 @@ export async function prepareGatewayPairedDeviceProfileBinding(
         return authorizations.get(binding);
       },
     });
-    if (saved) {
-      authorizations.set(binding, Object.freeze({
-        reference: saved.reference,
-        subject: userChannelIdentitySubject(identity),
-        grant: saved.grant,
-      }));
+    if (saved && savedSubject) {
+      authorizations.set(
+        binding,
+        Object.freeze({ reference: saved.reference, subject: savedSubject, grant: saved.grant }),
+      );
     }
     return binding;
   } catch (error) {

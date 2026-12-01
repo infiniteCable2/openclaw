@@ -71,14 +71,12 @@ import {
   materializeMessagePresentationFallback,
 } from "./outbound-send-service.js";
 import { ensureOutboundSessionEntry, resolveOutboundSessionRoute } from "./outbound-session.js";
-import { isCurrentSourceConversation, mirrorDeliveredSourceReplyToTranscript } from "./source-reply-mirror.js";
+import {
+  isCurrentSourceConversation,
+  mirrorDeliveredSourceReplyToTranscript,
+} from "./source-reply-mirror.js";
 
 const log = createSubsystemLogger("outbound/message-action");
-
-// Keep the TTS runtime lazy so ordinary sends do not pay the provider import cost.
-const loadMessageActionTtsRuntime = createLazyRuntimeModule(
-  () => import("../../tts/tts.runtime.js"),
-);
 
 export async function buildMessagePayload(params: {
   actionParams: Record<string, unknown>;

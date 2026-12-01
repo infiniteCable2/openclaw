@@ -26,7 +26,6 @@ import {
 import { handleGatewayRequest } from "../../server-methods.js";
 import { bindInProcessRequestMutationAuthority } from "../../server-methods/session-mutation-guards.js";
 import type { GatewayRequestContext, GatewayRequestHandlers } from "../../server-methods/types.js";
-import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
 import type { GatewayWsClient } from "../../server/ws-types.js";
 import { sessionMutationTargetChanged } from "../../session-sharing-authorization.js";
 import { hiddenSessionNotFound } from "../../session-sharing-policy.js";
@@ -168,7 +167,6 @@ let releaseProfileCatalog: (() => void) | undefined;
 let config: OpenClawConfig;
 let client: GatewayWsClient;
 let connection: AbortController;
-let generation: SharedGatewaySessionGenerationState;
 const createBrowserSession = vi.fn<
   NonNullable<RealtimeVoiceProviderPlugin["createBrowserSession"]>
 >(async () => browserSession);
@@ -187,17 +185,14 @@ async function dispatch(
   handlers: GatewayRequestHandlers = {},
 ) {
   const respond = vi.fn();
-  await dispatchTalkWebSocketTestRequest(
-    {
-      req: { type: "req", id: "talk-request", method, params },
-      client,
-      context,
-      isWebchatConnect: () => false,
-      respond,
-      extraHandlers: { ...talkClientHandlers, ...talkSessionHandlers, ...handlers },
-    },
-    generation.reader,
-  );
+  await dispatchTalkWebSocketTestRequest({
+    req: { type: "req", id: "talk-request", method, params },
+    client,
+    context,
+    isWebchatConnect: () => false,
+    respond,
+    extraHandlers: { ...talkClientHandlers, ...talkSessionHandlers, ...handlers },
+  });
   if (method === "talk.client.create" && respond.mock.calls[0]?.[0] === true) {
     const { voiceSessionId } = respond.mock.calls[0][1] as { voiceSessionId: string };
     const record = ["voice", "primary", "main"]
@@ -213,7 +208,6 @@ async function dispatch(
 beforeEach(async () => {
   state = await createOpenClawTestState({ label: "talk-target", prepareProfileCatalog: true });
   connection = new AbortController();
-  generation = new SharedGatewaySessionGenerationState({ current: undefined, required: null });
   const identity = sharingPolicyClient({
     user: ensureProfileForEmail("listener@example.test").id,
     deviceId: "talk-target-device",

@@ -402,7 +402,7 @@ export function formatUserFacingAssistantError(
         ? renderAssistantRequestFailureCopy({ ...facts, language: opts?.language })
         : undefined);
     if (localized) {
-      return localized;
+      return { text: localized };
     }
   }
   const rawPassthrough = isRawAssistantErrorPassthrough({ friendlyError, rawError });

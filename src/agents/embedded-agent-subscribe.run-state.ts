@@ -146,7 +146,7 @@ export class EmbeddedAgentSubscribeState {
     undefined;
   /** Preserve the projection's hold across updates without a new text snapshot. */
   blockReplyTextUnsettled = false;
-  declare blockReplySpeechSource?: AssistantMessage;
+  declare blockReplySpeechSource?: AssistantHistoryMessage;
   /** Scanner state shares deltaBuffer's lifecycle so each provider byte is parsed once. */
   thinkingTagStream = createThinkingTagStreamState();
   /**

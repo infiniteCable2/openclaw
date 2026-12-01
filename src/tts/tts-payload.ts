@@ -18,6 +18,7 @@ import { canonicalizeSpeechProviderId, getSpeechProvider } from "./provider-regi
 import { assertSpeechRuntimeAvailable, isSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { isCodeHeavySpeechText, normalizeSpeechText } from "./speech-text.js";
 import { summarizeText } from "./tts-core.js";
+import { resolveTtsSynthesisTarget } from "./tts-delivery.js";
 import { acquireSpeechProviderLocalService } from "./tts-local-service.js";
 import { prepareTtsPreferences, type PreparedTtsPreferences } from "./tts-preferences.js";
 import {
@@ -31,11 +32,7 @@ import {
   resolveTtsSettingsSnapshotAsync,
   type ResolvedTtsConfig,
 } from "./tts-settings.js";
-import {
-  resolveTtsSynthesisTarget,
-  textToSpeechCore,
-  type TtsAudioPersistence,
-} from "./tts-synthesis.js";
+import { textToSpeechCore, type TtsAudioPersistence } from "./tts-synthesis.js";
 
 let lastTtsAttempt: TtsStatusEntry | undefined;
 

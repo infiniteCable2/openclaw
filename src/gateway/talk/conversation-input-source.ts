@@ -101,6 +101,7 @@ export function createGatewayTalkConversationInputSource(input: {
         if (released) {
           throw new Error("Talk input source is closed");
         }
+        source?.authority.signal?.throwIfAborted();
         const cfg = params.getRuntimeConfig();
         const current = facts.readCurrent(cfg).target;
         if (
@@ -132,7 +133,6 @@ export function createGatewayTalkConversationInputSource(input: {
         throw new Error("Talk conversation requires its original authenticated caller");
       }
       const capturedSource = source;
-      capturedSource.authority.assertCurrent();
       if (
         params.participant?.type === "profile" &&
         params.participant.id !== capturedSource.authority.profileId
@@ -284,7 +284,6 @@ export function createGatewayTalkConversationInputSource(input: {
           release,
           prepareContext(text): MsgContext {
             assertCurrent();
-            capturedSource.authority.assertCurrent();
             const context = buildHostChannelInboundEventContext({
               channel: "webchat",
               channelIngress: "unsupported",
@@ -329,10 +328,7 @@ export function createGatewayTalkConversationInputSource(input: {
             bindHostConversationContextGatewayResolver({
               context,
               resolveGatewayContext: params.resolveGatewayContext,
-              assertCurrent() {
-                assertCurrent();
-                capturedSource.authority.assertCurrent();
-              },
+              assertCurrent,
             });
             return context;
           },

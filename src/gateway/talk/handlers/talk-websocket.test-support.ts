@@ -1,12 +1,8 @@
 import { expect } from "vitest";
 import { captureGatewayDeviceRevocation } from "../../device-revocation.js";
 import { handleGatewayRequest } from "../../server-methods.js";
-import {
-  bindWebSocketRequestMutationAuthority,
-  readGatewayRequestMutationAuthority,
-} from "../../server-methods/session-mutation-guards.js";
+import { readGatewayRequestMutationAuthority } from "../../server-methods/session-mutation-guards.js";
 import type { GatewayClient } from "../../server-methods/types.js";
-import type { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
 import { createOperatorWsClient } from "../../server/ws-connection/authenticated-request-dispatch.test-support.js";
 import type { GatewayWsClient } from "../../server/ws-types.js";
 
@@ -38,7 +34,6 @@ export async function dispatchTalkWebSocketTestRequest(
     Parameters<typeof handleGatewayRequest>[0],
     "client" | "hasCurrentClientAuthority"
   > & { client: GatewayWsClient },
-  generationReader: SharedGatewaySessionGenerationState["reader"],
 ) {
   const { client, context } = request;
   const authority = captureGatewayDeviceRevocation(
@@ -48,11 +43,7 @@ export async function dispatchTalkWebSocketTestRequest(
     client.connectionSignal,
   );
   try {
-    const boundRequest = bindWebSocketRequestMutationAuthority(
-      { ...request, hasCurrentClientAuthority: authority.isCurrent },
-      client,
-      generationReader,
-    );
+    const boundRequest = { ...request, hasCurrentClientAuthority: authority.isCurrent };
     expect(readGatewayRequestMutationAuthority(boundRequest).family).toBe("worker");
     await handleGatewayRequest(boundRequest);
   } finally {
