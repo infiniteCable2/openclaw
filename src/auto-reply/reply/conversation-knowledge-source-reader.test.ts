@@ -392,9 +392,19 @@ describe("versioned background input snapshots", () => {
 
   it("reuses unchanged snapshots only after fresh native physical rebind", async () => {
     const f = inputs();
+    const row = f.events[0]!;
+    const readDetails = vi.fn(() => row.details);
+    f.events[0] = {
+      ...row,
+      get details() {
+        return readDetails();
+      },
+    };
     await f.read();
+    readDetails.mockClear();
     f.progress.clear();
     const second = await f.read();
+    expect(readDetails).not.toHaveBeenCalled();
     expect(second?.events).toEqual(f.events);
     expect(second?.retained?.get("existing")).toEqual({ complete: true, nextOffset: 12 });
     expect(boundary.root).toHaveBeenCalledOnce();

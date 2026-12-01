@@ -9,10 +9,7 @@ import {
   type ConversationKnowledgeImportProgress,
   readConversationKnowledgePacketProgress,
 } from "../../config/sessions/conversation-knowledge-packets.js";
-import {
-  selectConversationKnowledgeObserved,
-  selectConversationKnowledgeReceipts,
-} from "../../config/sessions/conversation-knowledge-selection.js";
+import { selectConversationKnowledgeReceipts } from "../../config/sessions/conversation-knowledge-selection.js";
 import {
   issuePreparedKnowledgeRootCandidates,
   readConversationKnowledgeRoot,
@@ -327,5 +324,5 @@ export async function readConversationKnowledgeInputs(params: {
       ? await readProgress()
       : undefined;
   check();
-  return { events, retained, previous: selectConversationKnowledgeObserved(events, params.branch) };
+  return { events, retained };
 }

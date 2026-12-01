@@ -9,7 +9,10 @@ import {
   retainConversationKnowledgePackets,
   type ConversationKnowledgePacketAdmission,
 } from "../../config/sessions/conversation-knowledge-packets.js";
-import { selectConversationKnowledgeReceipts } from "../../config/sessions/conversation-knowledge-selection.js";
+import {
+  selectConversationKnowledgeObserved,
+  selectConversationKnowledgeReceipts,
+} from "../../config/sessions/conversation-knowledge-selection.js";
 import { recordConversationKnowledgeTurn } from "../../config/sessions/conversation-knowledge-store.js";
 import {
   CONVERSATION_KNOWLEDGE_NOTICE,
@@ -161,9 +164,13 @@ async function prepareReplyConversationKnowledgeInMode(
       release();
       return undefined;
     }
-    const { events, previous, retained } = inputs;
+    const { events, retained } = inputs;
     params.assertCurrent();
     params.signal?.throwIfAborted();
+    // Persisted packets carry their own progress. Only previews consume a reported frontier.
+    const previous = params.retainInHistory
+      ? []
+      : selectConversationKnowledgeObserved(events, branch);
     const parts: NonNullable<ReturnType<typeof projectConversationKnowledge>>[] = [];
     const ingestion = params.retainInHistory
       ? createConversationKnowledgeIngestion({
