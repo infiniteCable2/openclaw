@@ -100,9 +100,21 @@ export async function startSpeechRealtimeSession(params: {
     },
   });
 
-  const stop = async () => {
+  const stop = async (drainInput = true) => {
     if (!stopped) {
       stopped = true;
+      if (drainInput && realtimeReady) {
+        try {
+          const tail = params.transport.drainInput?.();
+          if (tail?.length && harness.recordInputAudio(tail)) {
+            bridge?.sendAudio(tail);
+          }
+        } catch (error) {
+          params.logger.warn(
+            `${params.surface.logScope} ${realtimeLogScope} input drain failed: ${formatErrorMessage(error)}`,
+          );
+        }
+      }
       params.connectionPreparation?.cancel();
       realtimeReady = false;
       outputOwner.reset();
@@ -176,7 +188,7 @@ export async function startSpeechRealtimeSession(params: {
     }
   };
   const stopAfterFailure = (source: string) => {
-    void stop().catch((error: unknown) => {
+    void stop(false).catch((error: unknown) => {
       params.logger.warn(
         `${params.surface.logScope} ${realtimeLogScope} ${source} cleanup failed: ${formatErrorMessage(error)}`,
       );
@@ -662,7 +674,7 @@ export async function startSpeechRealtimeSession(params: {
     }
   } catch (error) {
     try {
-      await stop();
+      await stop(false);
     } catch (cleanupError) {
       throw new AggregateError(
         [error, cleanupError],

@@ -114,7 +114,9 @@ export async function appendExpectedSessionTranscriptTurn(
     phase.mark("persist.transcript.append");
     return await appendPreparedSessionTranscriptTurn(scope, requestedOptions, assertOwnedWrite);
   }
-  const ownerSource = await prepareSessionSourceAuthority(assertOwnedWrite);
+  const ownerSource = await prepareSessionSourceAuthority(
+    composeSessionSourceAssertion([assertOwnedWrite, requestedOptions.assertCurrent]),
+  );
   const errors: unknown[] = [];
   try {
     phase.mark("persist.transcript.append");

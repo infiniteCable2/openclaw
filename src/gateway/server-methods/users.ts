@@ -34,8 +34,14 @@ import {
   validateUsersGitHubAuthorizeCancelParams,
   validateUsersGitHubDisconnectParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY,
+  gitCoauthorOrganizationPolicy,
+  normalizeGitCoauthorOrganizationIdentity,
+  publicGitHubCoauthorEmail,
+} from "../../../packages/gateway-protocol/src/schema/git-coauthor-identity.js";
+import { resolveConfiguredGitHubHost } from "../../agents/github-host.js";
 import { resolveSystemGitHubIdentityStatus } from "../../agents/github-tool-identity.js";
-import { resolveGatewayPersonalToolParticipant } from "../../agents/tools/gateway-caller-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../../secrets/runtime-state.js";
 import { UserChannelIdentityConflictError } from "../../state/user-channel-identities.js";
@@ -47,11 +53,11 @@ import {
   getCanonicalUserPreferences,
   setCanonicalUserPreferences,
 } from "../../state/user-preferences.js";
+import { prepareUserProfileGitHubAttribution } from "../../state/user-profile-github-identity.js";
 import { profileCatalogPath } from "../../state/user-profile-identity.read.js";
 import {
   projectUserProfileDisplay,
   readResidentUserProfileRevision,
-  readUserProfileSnapshot,
 } from "../../state/user-profile-list.js";
 import {
   createCanonicalUserProfile,
@@ -59,20 +65,16 @@ import {
   mergeCanonicalUserProfiles,
   setCanonicalUserProfileAvatar,
   setCanonicalUserProfileDisplayName,
-  setCanonicalUserProfileRole,
 } from "../../state/user-profile-writes.js";
 import { UserProfileMergeError, UserProfileOwnerError } from "../../state/user-profiles-schema.js";
-import { listProfiles, UserProfileNotFoundError } from "../../state/user-profiles.js";
+import { UserProfileNotFoundError } from "../../state/user-profiles.js";
 import type { PersonalGitHubAction } from "../github-personal-oauth.js";
 import type { ModelAccountConnectAction } from "../model-account-authority.js";
 import {
   ModelAccountConnectAuthorityError,
   ModelAccountConnectInputError,
 } from "../model-account-connect-errors.js";
-import {
-  invalidateOperatorRolePolicy,
-  resolveOperatorRoleSelection,
-} from "../operator-role-policy.js";
+import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
 import { broadcastChatMetadataChanged } from "../server-chat-metadata-lifecycle.js";
 import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -95,9 +97,11 @@ import { prepareUserModelAccountAction } from "./users-model-account-access.js";
 import { usersPersonalFileHandlers } from "./users-personal-file.js";
 import {
   prepareAuthenticatedProfile,
+  preparePersonalPreferences,
   prepareProfileMutationAccess,
   prepareUserProfileAdministration,
 } from "./users-profile-access.js";
+import { handleUsersSetRole, listUserProfiles } from "./users-role.js";
 import {
   assertValidParams,
   defineValidatedGatewayHandler,
@@ -127,26 +131,6 @@ function profileError(error: unknown) {
     return errorShape(ErrorCodes.INVALID_REQUEST, error.message);
   }
   return errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error));
-}
-
-function preparePersonalPreferences(client: GatewayRequestHandlerOptions["client"]) {
-  const unavailable =
-    "Personal settings are unavailable in this turn. Ask in your own Control UI turn with a new message.";
-  try {
-    const participant = resolveGatewayPersonalToolParticipant(
-      client?.internal?.agentRuntimeIdentity,
-      { requireSingleParticipant: true },
-    );
-    return () => {
-      try {
-        participant?.assertCurrent();
-      } catch {
-        throw new Error(unavailable);
-      }
-    };
-  } catch {
-    throw new Error(unavailable);
-  }
 }
 
 function connectHandler<P extends { profileId?: string }>(
@@ -392,33 +376,11 @@ export const usersHandlers: GatewayRequestHandlers = {
   ),
   ...usersChannelIdentityHandlers,
   ...usersBackgroundHandlers,
-  "users.list": async ({ params, respond, context }) => {
-    if (!assertValidParams(params, validateUsersListParams, "users.list", respond)) {
-      return;
-    }
-    const { githubAccountIds } = params;
-    const result =
-      githubAccountIds === undefined
-        ? { profiles: await listProfiles() }
-        : await readUserProfileSnapshot(githubAccountIds);
-    const cfg = context.getRuntimeConfig();
-    const profilesById = new Map(result.profiles.map((profile) => [profile.id, profile]));
-    respond(true, {
-      ...result,
-      profiles: result.profiles.map((profile) => {
-        const canonical = profilesById.get(profile.mergedInto ?? profile.id) ?? profile;
-        return Object.assign(
-          profile,
-          resolveOperatorRoleSelection(
-            canonical.id,
-            canonical.role ?? null,
-            cfg,
-            canonical.githubIdentity?.host ? null : (canonical.githubIdentity?.login ?? null),
-          ),
-        );
-      }),
-    });
-  },
+  "users.list": defineValidatedGatewayHandler(
+    "users.list",
+    validateUsersListParams,
+    listUserProfiles,
+  ),
   "users.self": async (options) => {
     const { client, params, respond } = options;
     if (!assertValidParams(params, validateUsersSelfParams, "users.self", respond)) {
@@ -439,18 +401,44 @@ export const usersHandlers: GatewayRequestHandlers = {
         }
       }
       const profile = await prepareAuthenticatedProfile(options, true);
-      profile.assertCurrent();
       const profileId = profile.profileId;
       if (!profileId || !profile.listItem) {
         respond(false, undefined, authenticatedProfileUnavailableError(syncError));
         return;
       }
-      respond(true, { profile: profile.listItem });
+      const host = resolveConfiguredGitHubHost(options.context.getRuntimeConfig());
+      const availability = await prepareUserProfileGitHubAttribution([profileId], {
+        host,
+        githubAvailability: true,
+      });
+      options.sessionMutationAuthorization?.assertCurrent();
+      if (
+        !availability.isCurrent() ||
+        resolveConfiguredGitHubHost(options.context.getRuntimeConfig()) !== host
+      ) {
+        respond(false, undefined, authenticatedProfileUnavailableError());
+        return;
+      }
+      const identity = availability.identities.get(profileId);
+      respond(true, {
+        profile: {
+          ...profile.listItem,
+          gitCoauthorAvailable: Boolean(identity),
+          ...(host === "github.com" && identity && "login" in identity
+            ? {
+                gitCoauthorIdentity: {
+                  name: identity.login,
+                  email: publicGitHubCoauthorEmail(identity.accountId, identity.login),
+                },
+              }
+            : {}),
+        },
+      });
     } catch (error) {
       respond(false, undefined, profileError(error));
     }
   },
-  "users.prefs.get": async ({ client, params, respond, sessionMutationAuthorization }) => {
+  "users.prefs.get": async ({ client, context, params, respond, sessionMutationAuthorization }) => {
     if (!assertValidParams(params, validateUsersPrefsGetParams, "users.prefs.get", respond)) {
       return;
     }
@@ -472,7 +460,26 @@ export const usersHandlers: GatewayRequestHandlers = {
         respond(false, undefined, authenticatedProfileUnavailableError());
         return;
       }
-      respond(true, { status: "ok", entries: preferences.entries }, undefined);
+      const entries = preferences.entries;
+      if (Object.hasOwn(entries, GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY)) {
+        const auth = context.getRuntimeConfig().gateway?.auth;
+        const policy =
+          auth?.mode === "trusted-proxy" && auth.trustedProxy?.gitCoauthor
+            ? gitCoauthorOrganizationPolicy(
+                auth.trustedProxy.userHeader,
+                auth.trustedProxy.gitCoauthor,
+              )
+            : undefined;
+        if (
+          !policy ||
+          normalizeGitCoauthorOrganizationIdentity(
+            entries[GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY],
+          )?.policy !== policy
+        ) {
+          delete entries[GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY];
+        }
+      }
+      respond(true, { status: "ok", entries }, undefined);
     } catch (error) {
       if (error instanceof SessionMutationAuthorizationChangedError) {
         throw error;
@@ -499,13 +506,31 @@ export const usersHandlers: GatewayRequestHandlers = {
       const backgroundAction = Object.hasOwn(params.entries, "ui.background")
         ? await prepareUserBackgroundAction(options, "operator.write")
         : undefined;
+      const compareOrganization = Object.hasOwn(
+        params.expectedEntries ?? {},
+        GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY,
+      );
+      const readOrganizationPolicy = () => {
+        const auth = context.getRuntimeConfig().gateway?.auth;
+        return auth?.mode === "trusted-proxy" && auth.trustedProxy?.gitCoauthor
+          ? gitCoauthorOrganizationPolicy(
+              auth.trustedProxy.userHeader,
+              auth.trustedProxy.gitCoauthor,
+            )
+          : null;
+      };
+      const organizationPolicy = compareOrganization ? readOrganizationPolicy() : undefined;
       const assertCurrent = () => {
         assertPersonal();
         options.sessionMutationAuthorization?.assertCurrent();
         backgroundAction?.assertCurrent();
+        if (compareOrganization && readOrganizationPolicy() !== organizationPolicy) {
+          throw new Error("Git co-author policy changed. Refresh Profile and try again.");
+        }
       };
       const result = await setCanonicalUserPreferences(profileId, params.entries, {
         expectedEntries: params.expectedEntries,
+        ...(compareOrganization ? { organizationPolicy } : {}),
         assertCurrent,
       });
       if (!result) {
@@ -521,7 +546,7 @@ export const usersHandlers: GatewayRequestHandlers = {
           respondError(
             respond,
             ErrorCodes.INVALID_REQUEST,
-            `users.prefs.set exceeds the ${result.error.limit}-key profile limit (current count: ${result.error.currentCount})`,
+            `users.prefs.set exceeds the ${result.error.limit}-key profile limit (current count: ${result.error.currentCount}). Remove a saved preference and try again.`,
             {
               details: {
                 code: GatewayErrorDetailCodes.USER_PREFS_LIMIT_EXCEEDED,
@@ -625,41 +650,12 @@ export const usersHandlers: GatewayRequestHandlers = {
     },
     profileError,
   ),
-  "users.setRole": async (options) => {
-    const { context, params, respond } = options;
-    if (!assertValidParams(params, validateUsersSetRoleParams, "users.setRole", respond)) {
-      return;
-    }
-    const { profileId, role } = params;
-    const isConfiguredRole = () => {
-      const definitions = context.getRuntimeConfig().gateway?.roles?.definitions;
-      return role === null || (definitions !== undefined && Object.hasOwn(definitions, role));
-    };
-    const unknownRoleMessage = `unknown operator role "${role}"; define it under gateway.roles.definitions before assigning it`;
-    if (!isConfiguredRole()) {
-      respondError(respond, ErrorCodes.INVALID_REQUEST, unknownRoleMessage);
-      return;
-    }
-    try {
-      const assertCurrent = await prepareUserProfileAdministration(options);
-      holdGatewayPolicyResponse(respond);
-      const profile = await setCanonicalUserProfileRole(profileId, role, {
-        assertCurrent: () => {
-          assertCurrent();
-          if (!isConfiguredRole()) {
-            throw new Error(unknownRoleMessage);
-          }
-        },
-        onCommitted: (canonicalProfileId) => {
-          invalidateOperatorRolePolicy(canonicalProfileId);
-          context.disconnectClientsForUserProfile?.(canonicalProfileId);
-        },
-      });
-      respond(true, { profile });
-    } catch (error) {
-      respond(false, undefined, profileError(error));
-    }
-  },
+  "users.setRole": defineValidatedGatewayHandler(
+    "users.setRole",
+    validateUsersSetRoleParams,
+    handleUsersSetRole,
+    profileError,
+  ),
   "users.setAvatar": async (options) => {
     const { context, params, respond } = options;
     if (!assertValidParams(params, validateUsersSetAvatarParams, "users.setAvatar", respond)) {

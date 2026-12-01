@@ -20,13 +20,18 @@ import {
   listUserModelAccounts,
   readSelectedUserModelAccount,
 } from "./user-model-accounts.js";
+import { ensureDelegatedUserProfile } from "./user-profile-delegation.worker.js";
 import { ensureEnterpriseGitHubProfile } from "./user-profile-enterprise-github-write.worker.js";
 import {
   selectProfileAccessEntries,
   selectStoredGitHubIdentities,
   selectUserProfileRoleAuthority,
 } from "./user-profile-github-identity.js";
-import { ensureOpenClawIdUserProfile } from "./user-profile-openclaw-id.worker.js";
+import {
+  ensureOpenClawIdUserProfile,
+  linkOpenClawIdUserProfile,
+  unlinkOpenClawIdUserProfile,
+} from "./user-profile-openclaw-id.worker.js";
 import {
   createUserProfile,
   createUserProfileWriteOperation,
@@ -92,6 +97,11 @@ function accountWrite<Input extends { profileId: string }, Output>(
 }
 
 const userProfileWriteOperations = {
+  "userProfiles.ensureDelegated": createUserProfileWriteOperation(
+    "userProfiles.ensureDelegated",
+    (input: Parameters<typeof ensureDelegatedUserProfile>[0], owned) =>
+      ensureDelegatedUserProfile(input, owned),
+  ),
   "userProfiles.create": createUserProfileWriteOperation(
     "userProfiles.create",
     (input: { displayName?: string }, owned) => createUserProfile(input.displayName, owned),
@@ -145,6 +155,17 @@ const userProfileWriteOperations = {
     "userProfiles.ensureOpenClawId",
     (input: Parameters<typeof ensureOpenClawIdUserProfile>[0], owned) =>
       ensureOpenClawIdUserProfile(input, owned),
+  ),
+  "userProfiles.linkOpenClawId": createUserProfileWriteOperation(
+    "userProfiles.linkOpenClawId",
+    (input: Parameters<typeof linkOpenClawIdUserProfile>[0], owned) =>
+      linkOpenClawIdUserProfile(input, owned),
+  ),
+  "userProfiles.unlinkOpenClawId": createUserProfileWriteOperation(
+    "userProfiles.unlinkOpenClawId",
+    (input: Parameters<typeof unlinkOpenClawIdUserProfile>[0], owned) =>
+      unlinkOpenClawIdUserProfile(input, owned),
+    (input) => input.profileId,
   ),
   "userProfiles.syncGitHub": createUserProfileWriteOperation(
     "userProfiles.syncGitHub",

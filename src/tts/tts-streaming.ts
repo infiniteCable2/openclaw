@@ -3,10 +3,11 @@ import { finishCapabilityOperation } from "../plugins/capability-provider-acquis
 import { isSpeechExpressionEnabled } from "./expression.js";
 import { assertSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { normalizeSpeechText } from "./speech-text.js";
+import { resolveTtsSynthesisTarget } from "./tts-delivery.js";
 import type { TtsStreamResult, TtsSynthesisStreamResult } from "./tts-runtime-types.js";
 import { captureSpeechProviderStream, ownSpeechStream } from "./tts-streaming-resources.js";
-import { executeTtsProviderAttempts, acquireTtsRequest } from "./tts-synthesis-support.js";
-import { resolveTtsSynthesisTarget, type synthesizeSpeech } from "./tts-synthesis.js";
+import { acquireTtsRequest, executeTtsProviderAttempts } from "./tts-synthesis-support.js";
+import type { synthesizeSpeech } from "./tts-synthesis.js";
 
 type SpeechSynthesisParams = Parameters<typeof synthesizeSpeech>[0];
 

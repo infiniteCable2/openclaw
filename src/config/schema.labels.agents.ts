@@ -1,4 +1,6 @@
 export const AGENT_FIELD_LABELS: Record<string, string> = {
+  "agents.entries.*.description": "Description",
+  "agents.entries.*.recommendedPrompts": "Recommended Prompts",
   "agents.entries.*.identity.language": "Persona Language",
   "agents.entries.*.identity.avatar": "Identity Avatar",
   "agents.entries.*.skills": "Agent Skill Filter",

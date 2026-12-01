@@ -152,10 +152,15 @@ export async function resolveSpeechTranscriptionProvider(params: {
   const providerConfig = provider.resolveConfig
     ? provider.resolveConfig({ cfg: params.fullConfig, rawConfig })
     : rawConfig;
+  const configurationContext = {
+    cfg: params.fullConfig,
+    providerConfig,
+    selectedExplicitly: configuredProvider !== undefined,
+  };
   if (
     !(provider.isConfiguredAsync
-      ? await provider.isConfiguredAsync({ cfg: params.fullConfig, providerConfig })
-      : (provider.isConfigured?.({ cfg: params.fullConfig, providerConfig }) ?? false))
+      ? await provider.isConfiguredAsync(configurationContext)
+      : (provider.isConfigured?.(configurationContext) ?? false))
   ) {
     throw new Error(`Realtime transcription provider "${provider.id}" is not configured`);
   }

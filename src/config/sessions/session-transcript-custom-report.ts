@@ -2,6 +2,7 @@ import { ok, type Result } from "@openclaw/normalization-core/result";
 import type { SqliteWorkerStore } from "../../infra/sqlite-worker-store.js";
 import type { TranscriptAppendRefusal } from "./session-accessor.sqlite-contract.js";
 import { prepareCustomTranscriptReport } from "./session-accessor.sqlite-transcript-reports.kernel.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import type {
   TranscriptReport,
   TranscriptReportCommit,
@@ -15,6 +16,8 @@ export async function appendCustomTranscriptReportWithWorker(params: {
   report: Extract<TranscriptReport, { kind: "custom" }>;
   assertCurrent(): void;
   publish(result: TranscriptReportCommit): void;
+  requireColdRestore(): never;
+  sessionId?: string;
   contextAdmission?: TranscriptReportContextAdmission;
 }): Promise<Result<void, TranscriptAppendRefusal>> {
   const { report, operation } = params;
@@ -34,6 +37,12 @@ export async function appendCustomTranscriptReportWithWorker(params: {
     assertCurrent();
     if (!prepared.ok) {
       return prepared;
+    }
+    if (prepared.value === "cold") {
+      if (attempt > 0) {
+        throw new SessionTranscriptColdError(params.sessionId);
+      }
+      return params.requireColdRestore();
     }
     if (prepared.value.suppressed) {
       return ok(undefined);
@@ -60,7 +69,7 @@ export async function appendCustomTranscriptReportWithWorker(params: {
     const publication = result.value;
     if (publication.committed) {
       params.publish(
-        customReportType && publication.transcriptUpdate && !publication.cliHistoryChanged
+        customReportType && publication.transcriptUpdate
           ? {
               ...publication,
               transcriptUpdate: { ...publication.transcriptUpdate, customReportType },

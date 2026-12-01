@@ -7,9 +7,11 @@ import { MessageChannel } from "node:worker_threads";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it as baseIt, onTestFinished, vi } from "vitest";
 import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
+import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import * as admissionTurn from "../../infra/sqlite-database-admission-turn.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { withSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
@@ -43,8 +45,12 @@ import {
   upsertSessionEntryCore,
 } from "./session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "./session-accessor.sqlite-entry-cache-publication-state.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { appendAbortedSessionTranscriptPartial } from "./session-accessor.sqlite-transcript-reports.js";
-import { prepareCustomTranscriptReport } from "./session-accessor.sqlite-transcript-reports.kernel.js";
+import {
+  prepareCustomTranscriptReport,
+  readReportEvent,
+} from "./session-accessor.sqlite-transcript-reports.kernel.js";
 import { bindSqliteWorkerBackend } from "./session-accessor.sqlite-transcript-reports.worker.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import {
@@ -53,6 +59,7 @@ import {
 } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { captureSessionEntryReadSource } from "./session-entry-read-source.js";
 import { createRetainedSkillsSnapshotFixture } from "./session-skills-snapshot.test-support.js";
+import { readTranscriptReportEvent } from "./session-transcript-report-read.js";
 import type { SessionSourcePredicate } from "./session-source-authority.js";
 import { readSessionSourceValidation } from "./session-source-predicate.worker.js";
 import { messageEvent } from "./transcript-message.test-support.js";
@@ -176,6 +183,19 @@ const expectAssistant = (message: AssistantMessage & { responseId: string }) =>
   expectReport({ kind: "assistant", message });
 
 describe("SQLite report payload selection", () => {
+  it("reuses the compiled payload read across sessions and sequences", async () => {
+    const db = await seedReports();
+    using compile = vi.spyOn(getSessionKysely(db).getExecutor(), "compileQuery");
+    const read = (sessionId: string, seq: number) =>
+      readTranscriptReportEvent({ db }, sessionId, seq);
+    expect(read(scope.sessionId, 1)?.id).toBe("root");
+    expect(read("another-session", 1)).toBeUndefined();
+    expect(readReportEvent({ db }, scope.sessionId, 2)?.id).toBe("old");
+    expect(read(scope.sessionId, 99)).toBeUndefined();
+    expect(read(scope.sessionId, 0)?.id).toBe(scope.sessionId);
+    expect(compile.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
   it("reserves report identity, environment, and queue order", async ({ state }) => {
     await seedReports();
     const options = { agentId: scope.agentId };
@@ -214,16 +234,27 @@ describe("SQLite report payload selection", () => {
     copyFileSync(databasePath, replacement);
     const { release, blocker } = await blockWriter();
     const selectReport = vi.fn(() => statusReport("stale"));
+    const queued = createDeferredCore();
+    const enqueue = admissionTurn.runWithSqliteDatabaseAdmissionTurn;
+    const queueSpy = vi
+      .spyOn(admissionTurn, "runWithSqliteDatabaseAdmissionTurn")
+      .mockImplementation((...args) => {
+        const result = enqueue(...args);
+        queued.resolve();
+        return result;
+      });
     const report = appendSessionTranscriptReport(scope, custom(selectReport));
     const rejected = expect(report).rejects.toThrow(/target changed|identity|physical file/i);
-    renameSync(databasePath, retired);
-    renameSync(replacement, databasePath);
-    release.resolve();
     try {
+      await awaitGateBeforeSettlement(queued.promise, report, "Report settled before queueing");
+      renameSync(databasePath, retired);
+      renameSync(replacement, databasePath);
+      release.resolve();
       await Promise.all([blocker, rejected]);
       expect(selectReport).not.toHaveBeenCalled();
       expectBytesEqual(readFileSync(databasePath), readFileSync(retired), "replacement database");
     } finally {
+      queueSpy.mockRestore();
       release.resolve();
       await Promise.allSettled([blocker, report]);
     }

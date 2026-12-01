@@ -19,10 +19,7 @@ import {
   runWithSessionEntryCreationPublication,
 } from "./session-accessor.sqlite-entry-cache.js";
 import { applySessionEntryCreationReplacement } from "./session-accessor.sqlite-replacement-projection.js";
-import {
-  initializeSessionTranscriptInWorker,
-  prepareSessionEntryReplacementDatabase,
-} from "./session-accessor.sqlite-replacement-worker.js";
+import { prepareSessionEntryReplacementDatabase } from "./session-accessor.sqlite-replacement-worker.js";
 import {
   runExclusiveSqliteSessionWrite,
   resolveSqliteTranscriptScope,
@@ -41,6 +38,8 @@ import { createSessionActorEntryWithTranscriptInScope } from "./session-actor-en
 import { publishSessionStateArchivesInWorker } from "./session-archive-publication.js";
 import { SessionEntryCreationNotCommittedError } from "./session-creation-operation.js";
 import { readRetainedSessionEntryFacts } from "./session-entry-read-facts.js";
+import { composeSessionSourceAssertion } from "./session-source-authority.js";
+import { initializeSessionTranscriptInWorker } from "./session-transcript-initialization.js";
 import { retainSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { resolveSessionEntryCandidates } from "./store-entry.js";
 
@@ -116,10 +115,10 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
       if (!snapshot) {
         await prepareSessionEntryReplacementDatabase(
           databaseOptions,
-          () => {
+          composeSessionSourceAssertion([options.commitGuard], (assertSources) => {
             reader.assertCurrent();
-            options.commitGuard?.();
-          },
+            assertSources();
+          }),
           undefined,
           options.followRegistration,
         );
@@ -181,17 +180,20 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
                 runWithSessionEntryCreationPublication(operation, () => run(assertCurrent)),
               )
           : undefined;
-        const assertCurrent = () => {
-          if (source.kind === "worker") {
-            source.assertCurrent();
-          }
-          options.commitGuard?.();
-        };
         if (requireAbsent && legacyKeys.length > 0) {
           throw new Error(
             "Absent-only session creation requires explicit migration of legacy aliases",
           );
         }
+        const assertCurrent = composeSessionSourceAssertion(
+          [options.commitGuard],
+          (assertSources) => {
+            if (source.kind === "worker") {
+              source.assertCurrent();
+            }
+            assertSources();
+          },
+        );
         options.onPhase?.("entry");
         const created = await createEntry({ existingEntry, targetEntry, labelInUse });
         if (!created.ok) {
@@ -217,10 +219,7 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
         if (separateHeader) {
           options.onPhase?.("transcript");
           const initialize = async (assertSourceCurrent?: () => void) => {
-            const assertHeld = () => {
-              assertCurrent();
-              assertSourceCurrent?.();
-            };
+            const assertHeld = composeSessionSourceAssertion([assertCurrent, assertSourceCurrent]);
             try {
               if (source.kind === "worker") {
                 await initializeSessionTranscriptInWorker(

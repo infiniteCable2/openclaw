@@ -52,7 +52,9 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
       assertCapturedSessionEntryReadSource(session.readSource);
     }
   };
+  // Without a configured model there is no native runtime to restrict.
   if (
+    !resolvedSessionModel ||
     request.turnKind !== "main" ||
     request.stopCommand ||
     (!entry && session.requestedSessionId) ||
@@ -79,7 +81,7 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
   const restrictionFor = (
     config: OpenClawConfig,
     selectedEntry: Parameters<typeof resolveSessionNativeRuntimeRestriction>[0]["entry"],
-    model: typeof resolvedSessionModel,
+    model: NonNullable<typeof resolvedSessionModel>,
     persistedEntry?: SessionEntry,
   ) =>
     resolveSessionNativeRuntimeRestriction({
@@ -141,7 +143,7 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
     !request.explicitOrigin
       ? await (
           await import("../operator-run-authority.js")
-        ).captureGatewayOperatorRunAuthority({
+        ).prepareGatewayOperatorRunAuthority({
           client,
           context,
           invocationAuthority: { assertCurrent: () => params.assertCurrent?.() },
@@ -186,12 +188,21 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
       agentId,
       getRuntimeConfig: context.getRuntimeConfig,
     });
+    // Parent-inherited model picks survive a change to the agent default.
+    const configuredModel = resolveSessionModelRef(cfg, undefined, agentId);
+    const inheritsParentModel =
+      configuredModel?.provider !== resolvedSessionModel.provider ||
+      configuredModel?.model !== resolvedSessionModel.model;
+    const currentModelFor = (config: OpenClawConfig) =>
+      inheritsParentModel ? resolvedSessionModel : resolveSessionModelRef(config, undefined, agentId);
     const preparedRestriction = await prepareSessionCapabilityRead(() => {
       const currentConfig = context.getRuntimeConfig();
-      const currentModel = resolveSessionModelRef(currentConfig, undefined, agentId);
-      return readAgentRuntimeRestrictionErrorDetails(
-        restrictionFor(currentConfig, prepared.entry, currentModel)?.details,
-      );
+      const currentModel = currentModelFor(currentConfig);
+      return currentModel
+        ? readAgentRuntimeRestrictionErrorDetails(
+            restrictionFor(currentConfig, prepared.entry, currentModel)?.details,
+          )
+        : undefined;
     });
     let committed: Awaited<ReturnType<typeof commitReplySessionInitialization>>;
     try {
@@ -228,7 +239,7 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
           prepared.assertSkillSelection();
           const currentConfig = context.getRuntimeConfig();
           const currentCreation = resolveOperatorSessionCreation(client);
-          const currentModel = resolveSessionModelRef(currentConfig, undefined, agentId);
+          const currentModel = currentModelFor(currentConfig);
           const creationError = authorizeGatewaySessionCreation({
             cfg: currentConfig,
             client,
@@ -241,6 +252,7 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
             session.sessionRoutingChanged(currentConfig) ||
             currentCreation.actor?.id !== prepared.entry.createdActor?.id ||
             resolveCreatorSandbox(currentConfig, currentCreation) !== prepared.entry.sandbox ||
+            !currentModel ||
             currentModel.provider !== resolvedSessionModel.provider ||
             currentModel.model !== resolvedSessionModel.model ||
             currentRestriction?.reason !== details.reason ||

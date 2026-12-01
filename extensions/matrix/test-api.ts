@@ -28,6 +28,7 @@ export type {
   MatrixVerificationMethod,
   MatrixVerificationSummary,
 } from "./src/matrix/sdk/verification-manager.js";
+export { resolveMatrixMonitorAccessState } from "./src/matrix/monitor/access-state.js";
 export { setMatrixRuntime } from "./src/runtime.js";
 export { createMatrixRtcConversationInputSource } from "./src/matrix/rtc-ingress.js";
 export * as matrixRtcRouting from "./src/matrix/monitor/route.js";

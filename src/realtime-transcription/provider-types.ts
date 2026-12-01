@@ -44,6 +44,8 @@ export type RealtimeTranscriptionSessionCallbacks = {
     state: "started" | "speech-confirmed" | "transcribed" | "empty" | "failed" | "cancelled";
   }) => void;
   onError?: (error: Error) => void;
+  /** Signals that a requested close finished draining and no more transcripts will arrive. */
+  onClose?: () => void;
 };
 
 export type {

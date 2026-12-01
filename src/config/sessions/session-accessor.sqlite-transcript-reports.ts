@@ -1,6 +1,9 @@
 import { ok, type Result } from "@openclaw/normalization-core/result";
 import { isIncognitoSessionKey, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
-import { attachSessionTranscriptRunId } from "../../sessions/transcript-events.js";
+import {
+  attachSessionTranscriptRunId,
+  readSessionTranscriptRunId,
+} from "../../sessions/transcript-events.js";
 import { isIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type {
   SessionTranscriptWriteScope,
@@ -69,7 +72,6 @@ export async function appendAbortedSessionTranscriptPartial(
   }
   const settlement = await withReportWorker(
     publicationScope,
-    "append",
     async (operation, _assertCurrent, publish) => {
       const result = await operation.execute({
         type: "abortedPartial",
@@ -105,14 +107,20 @@ export async function readLatestSessionTranscriptReport(
   customTypes: readonly string[],
 ): Promise<Result<CustomMessageReport | undefined, TranscriptAppendRefusal>> {
   const selectedTypes = [...customTypes];
-  return withReportWorker(scope, "read", async (operation, assertCurrent) => {
-    const prepared = await operation.execute({
-      type: "prepare",
-      input: { kind: "custom", customTypes: selectedTypes },
-    });
-    assertCurrent();
-    return prepared.ok ? ok(prepared.value.latest) : prepared;
-  });
+  return withReportWorker(
+    scope,
+    async (operation, assertCurrent, _publish, requireColdRestore) => {
+      const prepared = await operation.execute({
+        type: "prepare",
+        input: { kind: "custom", customTypes: selectedTypes },
+      });
+      assertCurrent();
+      if (!prepared.ok) {
+        return prepared;
+      }
+      return prepared.value === "cold" ? requireColdRestore() : ok(prepared.value.latest);
+    },
+  );
 }
 
 /** Read bounded producer-owned receipt carriers without changing the current prompt-history fence. */
@@ -135,7 +143,6 @@ export async function readSessionTranscriptReportReceipts(
   });
   return withReportWorker(
     scope,
-    "read",
     async (operation, assertCurrent) => {
       assertCurrent();
       const result = await operation.execute({ type: "observe", input: { reports: selected } });
@@ -179,15 +186,25 @@ export async function appendSessionTranscriptReport(
       throw new Error("Assistant report requires prepared transcript storage bytes");
     }
     const input = { ...report, message: preparedMessage.persistedMessage, preparedMessage };
+    const publicationScope = {
+      ...scope,
+      env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
+    };
     return withReportWorker(
-      scope,
-      "append",
+      publicationScope,
       async (operation, _assertCurrent, publish) => {
         const result = await operation.execute({ type: "assistant", input });
         if (!result.ok) {
           return result;
         }
         publish(result.value);
+        if (result.value.assistantUpdate) {
+          await publishTranscriptUpdate(publicationScope, {
+            ...result.value.assistantUpdate,
+            message: input.message,
+            runId: readSessionTranscriptRunId(input.message),
+          });
+        }
         return ok(undefined);
       },
       options?.sessionEntryCurrent,
@@ -202,12 +219,13 @@ export async function appendSessionTranscriptReport(
   };
   return withReportWorker(
     scope,
-    "append",
-    (operation, assertCurrent, publish) =>
+    (operation, assertCurrent, publish, requireColdRestore) =>
       appendCustomTranscriptReportWithWorker({
         operation,
         assertCurrent,
         publish,
+        requireColdRestore,
+        ...(scope.sessionId ? { sessionId: scope.sessionId } : {}),
         report: customReport,
         contextAdmission,
       }),
@@ -244,7 +262,6 @@ export async function appendSessionTranscriptReportBatch(
     options?.expectedTranscriptVersion && structuredClone(options.expectedTranscriptVersion);
   return withReportWorker(
     scope,
-    "append",
     async (operation, assertCurrent, publish) => {
       assertCurrent();
       // The original producer owns toJSON and final envelope identity. Serialize

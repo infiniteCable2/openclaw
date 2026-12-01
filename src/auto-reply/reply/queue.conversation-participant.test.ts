@@ -10,7 +10,6 @@ import { createQueueCase } from "./queue.case.test-support.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import {
   collectRuntimeMetadata,
-  createOverflowSummaryRetrySource,
   resolveFollowupAuthorizationKey,
   resolveFollowupDeliveryStorageKey,
 } from "./queue/delivery-context.js";
@@ -45,7 +44,6 @@ describe("original participant in native queued conversation work", () => {
     metadata.conversationAudience?.assertCurrent();
     expect(firstAssert).toHaveBeenCalledOnce();
     expect(secondAssert).toHaveBeenCalledOnce();
-    expect(createOverflowSummaryRetrySource(first).conversationAudience).toBe(audience);
     expect(collectRuntimeMetadata([first, run()]).conversationAudience).toBeUndefined();
     expect(
       collectRuntimeMetadata([
@@ -95,22 +93,14 @@ describe("original participant in native queued conversation work", () => {
     ).toBeUndefined();
   });
 
-  it("retains the exact source snapshot in compact overflow retries", () => {
-    const source = run();
-    const retry = createOverflowSummaryRetrySource(source);
-    expect(retry.conversationParticipant).toBe(source.conversationParticipant);
-    expect(retry.operatorAuthority).toBeUndefined();
-  });
-
   it("carries the conservative original participant through the native overflow owner", async () => {
     const queue = createQueueCase({ mode: "followup", cap: 1 }, 2);
     for (const prompt of ["first request", "second request", "pending tail"]) {
       queue.add({ ...run(), prompt });
     }
     await queue.drain();
-    const summary = queue.calls.find((item) => item.prompt.startsWith("[Queue overflow]"));
-    expect(summary).toBeDefined();
-    expect(summary?.conversationParticipant).toEqual(person);
-    expect(summary?.operatorAuthority).toBeUndefined();
+    const processed = queue.calls.find((item) => item.prompt.includes("pending tail"));
+    expect(processed?.conversationParticipant).toEqual(person);
+    expect(processed?.operatorAuthority).toBeUndefined();
   });
 });

@@ -130,6 +130,8 @@ type OpenClawPluginToolContextBase = {
   nativeChannelId?: string;
   /** Trusted sender id from inbound context (runtime-provided, not tool args). */
   requesterSenderId?: string;
+  /** Person who initiated the admitted Control UI turn. Attribution, not a permission grant. */
+  requesterProfile?: Readonly<{ id: string }>;
   /** Trusted owner bit from inbound context (runtime-provided, not tool args). */
   senderIsOwner?: boolean;
   /** Whether the active native turn has a current private audience for this exact requester. */

@@ -5,18 +5,18 @@ import {
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/version.js";
 import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import type { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import type { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import type { GatewayClient, GatewayRequestContext } from "../server-methods/shared-types.js";
 import { createTalkOperatorRunSource } from "./operator-run-source.js";
 
 const mocks = vi.hoisted(() => ({
-  capture: vi.fn<typeof captureGatewayOperatorRunAuthority>(),
+  capture: vi.fn<typeof prepareGatewayOperatorRunAuthority>(),
   ambient: vi.fn<() => unknown>(),
 }));
 
 // mock-isolation: Exercise source/lifetime forwarding without profiles, SQLite or model admission.
 vi.mock("../operator-run-authority.js", () => ({
-  captureGatewayOperatorRunAuthority: mocks.capture,
+  prepareGatewayOperatorRunAuthority: mocks.capture,
 }));
 // mock-isolation: A later ambient RPC is deliberately not the original Talk principal.
 vi.mock("../../plugins/runtime/gateway-request-scope.js", () => ({

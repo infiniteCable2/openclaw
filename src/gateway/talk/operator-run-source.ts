@@ -20,12 +20,12 @@ export function createTalkOperatorRunSource(params: {
       invocation.assertCurrent();
     };
     assertPreparing();
-    const { captureGatewayOperatorRunAuthority } = await loadOperatorAuthority();
+    const { prepareGatewayOperatorRunAuthority } = await loadOperatorAuthority();
     assertPreparing();
     // A create-RPC's mutation guard and request signal expire independently of
     // the call. Input/target guards remain with their owning Talk operation;
     // retained background audiences need only the native person/policy custody.
-    const source = await captureGatewayOperatorRunAuthority({ client, context });
+    const source = await prepareGatewayOperatorRunAuthority({ client, context });
     try {
       assertPreparing();
       const sourceDeviceId =

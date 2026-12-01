@@ -49,27 +49,32 @@ export function readReportBranch(database: OpenClawAgentDatabase, sessionId: str
 }
 type ReportEventRow = { seq: number; event: ReturnType<typeof asOptionalRecord> };
 export function readReportEvent(
-  database: OpenClawAgentDatabase,
+  database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   seq: number,
 ): ReportEventRow["event"];
 export function readReportEvent(
-  database: OpenClawAgentDatabase,
+  database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   seqs: readonly number[],
   ordered?: boolean,
 ): IterableIterator<ReportEventRow>;
 export function readReportEvent(
-  database: OpenClawAgentDatabase,
+  database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   selection: number | readonly number[],
   ordered = false,
 ): ReportEventRow["event"] | IterableIterator<ReportEventRow> {
-  const selected = typeof selection === "number" ? [selection] : selection;
-  if (selected.some((seq) => !Number.isSafeInteger(seq))) {
+  if (typeof selection === "number") {
+    if (!Number.isSafeInteger(selection)) {
+      throw new Error("Transcript report selection requires exact integer sequences");
+    }
+    return readTranscriptReportEvent(database, sessionId, selection);
+  }
+  if (selection.some((seq) => !Number.isSafeInteger(seq))) {
     throw new Error("Transcript report selection requires exact integer sequences");
   }
-  const sequences = sqliteStringSetEntries(encodeSqliteStringSet(selected.map(String))).as(
+  const sequences = sqliteStringSetEntries(encodeSqliteStringSet(selection.map(String))).as(
     "requested",
   );
   const query = getSessionKysely(database.db)
@@ -87,18 +92,11 @@ export function readReportEvent(
           .selectFrom(sequences)
           .select((requested) => requested.cast<number>("requested.value", "integer").as("seq")),
       );
-  const rows = (function* () {
+  return (function* () {
     for (const row of iterateSqliteQuerySync(database.db, requestedRows)) {
       yield { seq: row.seq, event: asOptionalRecord(JSON.parse(row.event_json)) };
     }
   })();
-  if (typeof selection !== "number") {
-    return rows;
-  }
-  for (const row of rows) {
-    return row.event;
-  }
-  return undefined;
 }
 
 /** Preserve requested path order while bounding SQL sorter/driver payload memory. */
@@ -450,9 +448,9 @@ export function appendSelectedTranscriptReportInTransaction(
   },
   preparedMessage?: PreparedTranscriptMessageAppend<AssistantMessage & { responseId: string }>,
   cursor?: TranscriptAppendCursor,
-): boolean {
+) {
   if (report.kind === "assistant") {
-    const committed = appendTranscriptMessageInTransaction(
+    return appendTranscriptMessageInTransaction(
       database,
       resolved,
       {
@@ -462,8 +460,7 @@ export function appendSelectedTranscriptReportInTransaction(
       },
       preparedMessage,
       projection,
-    );
-    return committed?.result.appended === true;
+    )?.result;
   }
   if (!cursor?.initialized) {
     ensureTranscriptHeader(database, resolved, undefined, projection);
@@ -479,5 +476,5 @@ export function appendSelectedTranscriptReportInTransaction(
   if (!appended) {
     throw new Error("Session transcript report was not appended");
   }
-  return true;
+  return undefined;
 }

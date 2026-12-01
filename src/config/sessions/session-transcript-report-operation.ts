@@ -9,13 +9,9 @@ import {
 } from "../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerStore } from "../../infra/sqlite-worker-store.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { toAgentExecutionConstraints } from "../../state/openclaw-agent-execution-scope.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { openOpenClawAgentSqliteWorkerStore } from "../../state/openclaw-agent-worker-store.js";
-import {
-  getCliHistoryWriter,
-  cliHistoryWriterFacts,
-  answerCliHistoryOwnerProbe,
-} from "./cli-history-boundary.js";
 import type {
   SessionTranscriptWriteScope,
   TranscriptAppendRefusal,
@@ -58,8 +54,10 @@ import {
   captureSessionStoreCandidateIdentities,
 } from "./session-store-read-candidates.js";
 import { captureSessionStoreReadCandidates } from "./session-store-target-inventory.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import { settleReportOperation } from "./session-transcript-report-settlement.js";
+import { parseTranscriptAppendRefusal } from "./session-transcript-writer-claim-error.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import {
   captureOwnedTranscriptWriteAssertion,
@@ -71,16 +69,21 @@ export type IncognitoTranscriptReportBinding = SessionActorStorageBinding;
 
 export async function withReportWorker<T>(
   scope: SessionTranscriptWriteScope,
-  kind: "read" | "append",
   run: (
     operation: Pick<SqliteWorkerStore<TranscriptReportWorkerOperations>, "execute">,
     assertCurrent: () => void,
     publish: (result: TranscriptReportCommit) => void,
+    requireColdRestore: () => never,
   ) => Promise<Result<T, TranscriptAppendRefusal>>,
   sessionEntryCurrent?: SessionEntryCurrentCheck,
   incognito?: IncognitoTranscriptReportBinding,
   sourceAssertion?: SessionSourceAssertion,
 ): Promise<Result<T, TranscriptAppendRefusal>> {
+  let coldSelection: SessionTranscriptColdError | undefined;
+  const requireColdRestore = (): never => {
+    coldSelection = new SessionTranscriptColdError(scope.sessionId);
+    throw coldSelection;
+  };
   const memoryScope = incognito ? { ...scope, sessionActor: incognito } : scope;
   const assertCaller = captureOwnedTranscriptWriteAssertion(memoryScope);
   const authority = { assertCurrent: assertCaller, authorize: assertCaller };
@@ -95,7 +98,8 @@ export async function withReportWorker<T>(
         authority,
         lifetime: { assertCurrent: assertCaller, assertReadable: assertCaller },
       },
-      (memory) => withMemoryReportWorker(scope, memory, run),
+      (memory) =>
+        withMemoryReportWorker(scope, memory, (...args) => run(...args, requireColdRestore)),
     );
     if (result) {
       return result;
@@ -124,6 +128,11 @@ export async function withReportWorker<T>(
   const assertOwned = captureOwnedTranscriptWriteAssertion(fenced);
   assertSqliteTranscriptWriteIdentity(fenced);
   assertOwned();
+  const fence = {
+    expectedLifecycleRevision: fenced.expectedLifecycleRevision,
+    expectedWriterRunId: fenced.expectedWriterRunId,
+    expectedOwner: fenced.expectedOwner && { ...fenced.expectedOwner },
+  };
   const source = sessionEntryCurrent?.source;
   const storePath =
     fenced.storePath ??
@@ -182,25 +191,11 @@ export async function withReportWorker<T>(
       assertTargetCurrent();
       const execution = captureOpenClawAgentDatabaseExecution(
         options,
-        identity.key.startsWith("file:")
-          ? {
-              expectedIdentity: {
-                kind: "file",
-                physicalIdentity: identity.key.slice("file:".length),
-                nativeLocation: identity.canonicalPath,
-                birthtime: identity.birthtime,
-              },
-            }
-          : { expectedCreationIdentity: identity },
+        toAgentExecutionConstraints(identity),
       );
-      const cliWriter =
-        kind === "append"
-          ? getCliHistoryWriter({ ...resolved, storePath: resolveOpenClawAgentSqlitePath(options) })
-          : undefined;
       const assertCurrent = () => {
         execution.assertCurrent();
         assertTargetCurrent();
-        cliWriter?.assertCurrent();
       };
       const { env: _env, ...workerResolved } = resolved;
       const target: TranscriptReportWorkerTarget = {
@@ -213,15 +208,7 @@ export async function withReportWorker<T>(
               ),
             }
           : {}),
-        ...(cliWriter
-          ? {
-              cliWriter: cliHistoryWriterFacts(cliWriter),
-            }
-          : {}),
-        fence: {
-          expectedLifecycleRevision: fenced.expectedLifecycleRevision,
-          expectedWriterRunId: fenced.expectedWriterRunId,
-        },
+        fence,
       };
       try {
         const result = await settleReportOperation(
@@ -263,10 +250,6 @@ export async function withReportWorker<T>(
                       );
                       composedSource.assertCurrent();
                     }
-                    answerCliHistoryOwnerProbe(
-                      isRecord(admitted.facts) ? admitted.facts.publication : undefined,
-                      cliWriter,
-                    );
                     return admitted;
                   },
                 },
@@ -277,7 +260,7 @@ export async function withReportWorker<T>(
                   (operation) =>
                     run(operation, assertCurrent, (publication) => {
                       assertCurrent();
-                      if (publication.cliHistoryChanged || publication.sessionEntryChanged) {
+                      if (publication.sessionEntryChanged) {
                         publishSessionEntryWorkerMetadataInvalidation({
                           agentId: resolved.agentId,
                           storePath: execution.path,
@@ -296,7 +279,7 @@ export async function withReportWorker<T>(
                       if (publication.transcriptUpdate) {
                         publishCommittedTranscriptUpdate(publication.transcriptUpdate);
                       }
-                    }),
+                    }, requireColdRestore),
                   assertCurrent,
                 ),
               () => worker.close(),
@@ -316,9 +299,46 @@ export async function withReportWorker<T>(
         throw error;
       }
     };
-    return admission
-      ? operate()
-      : runExclusiveSqliteSessionWrite(resolved, operate, "session.transcript.report");
+    const enqueue = () =>
+      runExclusiveSqliteSessionWrite(admission ?? resolved, operate, "session.transcript.report");
+    try {
+      return admission ? await operate() : await enqueue();
+    } catch (error) {
+      // The cold writer cannot admit a report's private source predicates.
+      if (!coldSelection || error !== coldSelection || source || composedSource) {
+        throw error;
+      }
+      // Restore under a new reservation after this worker and its writer close.
+      return async (): Promise<Result<T, TranscriptAppendRefusal>> => {
+        const { restoreSessionColdTranscript } = await import("./session-cold-storage.js");
+        try {
+          await restoreSessionColdTranscript(
+            { ...fenced, storePath: options.path, agentId: resolved.agentId },
+            assertTargetCurrent,
+            { target: resolved },
+            {
+              kind: "locked",
+              agentId: resolved.agentId,
+              sessionKey: resolved.sessionKey,
+              sources: [],
+              fence,
+            },
+          );
+        } catch (restoreError) {
+          if (
+            restoreError instanceof SessionTranscriptWriterClaimReboundError &&
+            fenced.expectedWriterRunId === undefined
+          ) {
+            const refusal = parseTranscriptAppendRefusal(restoreError.cause);
+            if (refusal) {
+              return err(refusal);
+            }
+          }
+          throw restoreError;
+        }
+        return enqueue();
+      };
+    }
   };
   return settleReportOperation(
     async () => {
@@ -331,9 +351,10 @@ export async function withReportWorker<T>(
           throw new Error("Composed report sources require worker-prepared authority");
         }
       }
-      return admission
-        ? runExclusiveSqliteSessionWrite(admission, prepare, "session.transcript.report")
-        : prepare();
+      const result = admission
+        ? await runExclusiveSqliteSessionWrite(admission, prepare, "session.transcript.report")
+        : await prepare();
+      return typeof result === "function" ? result() : result();
     },
     async () => {
       await composedSource?.release?.();

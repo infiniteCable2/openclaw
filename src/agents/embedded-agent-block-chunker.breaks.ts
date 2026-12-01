@@ -15,7 +15,7 @@ export function skipLeadingNewlines(value: string, start = 0): number {
 
 export function findNextParagraphBreak(
   buffer: string,
-  fenceSpans: FenceSpan[],
+  fenceSpans: readonly BreakSpan[],
   startIndex = 0,
   minCharsFromStart = 1,
 ): number | null {

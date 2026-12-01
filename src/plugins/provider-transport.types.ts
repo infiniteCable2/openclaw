@@ -41,6 +41,8 @@ export type ProviderWrapStreamFnContext = ProviderPrepareExtraParamsContext & {
   thinkingLevelExplicit?: boolean;
   /** Per-model params only, with agent-specific model params taking precedence. */
   modelParams?: Record<string, unknown>;
+  /** Whether this attempt is using a fallback model. */
+  fallbackActive?: boolean;
   /** Host-classified urgency; providers may translate it into native scheduling hints. */
   modelCallUrgency?: ModelCallUrgency;
   /** Wire-format API before simple completion projects an internal transport alias. */

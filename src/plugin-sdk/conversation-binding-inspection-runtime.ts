@@ -6,5 +6,4 @@ export type ConversationBindingInspection = ReturnType<typeof inspectSessionBind
 
 export { inspectSessionBindingByConversationAsync as inspectConversationBindingAsync } from "../infra/outbound/session-binding-service.js";
 
-// Retained conversation ingress prepares binding facts once and rechecks native invalidation.
-export { prepareSessionBindingInspections } from "../infra/outbound/session-binding-service.js";
+export { prepareSessionBindingInspections as prepareConversationBindingInspections } from "../infra/outbound/session-binding-service.js";

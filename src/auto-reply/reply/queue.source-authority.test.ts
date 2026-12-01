@@ -6,7 +6,7 @@ import { prepareInternalGetReplyOptions, type InternalGetReplyOptions } from "./
 import { createQueueCase } from "./queue.case.test-support.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import {
-  createOverflowSummaryRetrySource,
+  collectRuntimeMetadata,
   prepareNextDeliveryGroup,
 } from "./queue/delivery-context.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
@@ -139,14 +139,13 @@ describe("native queued non-owner source authority", () => {
     expect(getExistingFollowupQueue(q.key)?.items ?? []).toEqual([]);
   });
 
-  it("keeps the original assertion in a native overflow retry source", () => {
+  it("keeps the original assertion when collecting a single source", () => {
     const original = source("guest");
     const queued = createQueueTestRun({ prompt: "request" });
     queued.assertSourceCurrent = original.assertCurrent;
-    const retry = createOverflowSummaryRetrySource(queued);
-    expect(retry.assertSourceCurrent).toBe(original.assertCurrent);
+    const metadata = collectRuntimeMetadata([queued]);
     original.refuse();
-    expect(() => retry.assertSourceCurrent?.()).toThrow("guest source unavailable");
+    expect(() => metadata.assertSourceCurrent?.()).toThrow("guest source unavailable");
   });
 
   it("does not accept replacing an assertion while native group preparation is held", async () => {
@@ -198,7 +197,7 @@ describe("native queued non-owner source authority", () => {
     }
   });
 
-  it("retains the original speech source through preprocessing and overflow retry", () => {
+  it("retains the original speech source through preprocessing and native queue preparation", () => {
     const output = speechSource();
     const options: InternalGetReplyOptions = { speechPresentation: output };
     const prepared = prepareInternalGetReplyOptions(options);
@@ -206,7 +205,7 @@ describe("native queued non-owner source authority", () => {
     expect(prepared?.speechPresentation).toBe(output);
     const queued = createQueueTestRun({ prompt: "request" });
     queued.speechPresentation = output;
-    expect(createOverflowSummaryRetrySource(queued).speechPresentation).toBe(output);
+    expect(collectRuntimeMetadata([queued]).speechPresentation).toBe(output);
   });
 
   it("rejects a swapped speech output during native delivery preparation", async () => {

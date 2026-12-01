@@ -344,6 +344,7 @@ export async function handleReplyAgentRunError(
     resolvedVerboseLevel: VerboseLevel;
     returnWithQueuedFollowupDrain: <T>(value: T) => T;
     sessionCtx: TemplateContext;
+    config?: OpenClawConfig;
   },
 ): Promise<ReplyPayload | undefined> {
   const {
@@ -378,6 +379,7 @@ export async function handleReplyAgentRunError(
   const knownFailurePayload = buildKnownAgentRunFailureReplyPayload({
     language: context.language,
     err: error,
+    config: context.config,
     sessionCtx,
     resolvedVerboseLevel,
   });

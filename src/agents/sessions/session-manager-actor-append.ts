@@ -19,6 +19,7 @@ import {
   wrapSqliteWorkerError,
 } from "../../infra/sqlite-worker-contract.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
+import type { RunToolUsageRecorder } from "../tool-usage-recorder.js";
 import { captureSessionMessageAdmission } from "./session-manager-message-admission.js";
 import { SessionManagerActorCommittedError } from "./session-manager-persistence-error.js";
 import { unwrapSessionManagerPublication } from "./session-manager-publication.js";
@@ -31,6 +32,7 @@ type CommittedAppend = Extract<SessionActorOutcome<AppendValue>, { kind: "commit
 /** One prepared append, with native commit evidence retained before caller publication. */
 export async function appendSessionManagerActor(input: {
   actor: SessionActor;
+  toolUsageRecorder?: RunToolUsageRecorder;
   append: SessionActorAppend;
   toolResult: boolean;
   message: { role: string; idempotencyKey?: unknown } | null;
@@ -41,7 +43,7 @@ export async function appendSessionManagerActor(input: {
   committed: SessionActorAppendCommitted;
   failure?: SessionManagerActorCommittedError;
 }> {
-  const { actor } = input;
+  const { actor, toolUsageRecorder: recorder } = input;
   const messageControl =
     input.append.kind === "message" ? input.append.input : input.append.input.message;
   const publication =
@@ -80,12 +82,15 @@ export async function appendSessionManagerActor(input: {
   const authority = {
     assertCurrent,
     authorize: (stage: "transaction" | "commit", _facts: unknown, nativeFacts?: unknown) => {
-      assertCurrent();
       admission.assertAdmission(unwrapSessionManagerPublication({ stage, facts: nativeFacts }));
       assertCurrent();
     },
   };
   assertCurrent();
+  const toolUsage = recorder?.takeAppend();
+  if (toolUsage) {
+    append.toolUsage = toolUsage;
+  }
   let captured: CommittedAppend | undefined;
   let outcome: SessionActorOutcome<AppendValue>;
   try {
@@ -100,6 +105,10 @@ export async function appendSessionManagerActor(input: {
               publication?.intent,
               snapshot.value.result,
             );
+          }
+          const generation = value.receipt.transcript.append.toolUsageGeneration;
+          if (generation !== undefined) {
+            recorder?.committed(generation);
           }
           input.onCommitted?.(value.receipt.transcript.append);
         }
@@ -159,6 +168,9 @@ export async function appendSessionManagerActor(input: {
       throw error;
     }
     let failure = cause;
+    if (committed.toolUsageGeneration !== undefined) {
+      recorder?.committed(committed.toolUsageGeneration);
+    }
     try {
       admission.publish(committed.value.pendingInputReceipt);
     } catch (error) {

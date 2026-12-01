@@ -69,6 +69,7 @@ function isRegisteredToolName(
 export function handleMessageStart(
   ctx: EmbeddedAgentSubscribeContext,
   evt: AgentEvent & { message: AgentMessage },
+  sourceMessageId?: string,
 ) {
   const msg = evt.message;
   if (msg?.role !== "assistant" || isSubscribeTranscriptOnlyOpenClawAssistantMessage(msg)) {
@@ -80,6 +81,7 @@ export function handleMessageStart(
   // Only message_start opens another message's stream and block replies.
   ctx.resetAssistantMessageState(ctx.state.assistantTexts.length);
   ctx.state.assistantMessageStartIndex = ctx.state.assistantMessageIndex;
+  ctx.state.assistantReplyToId = sourceMessageId;
   // Use assistant message_start as the earliest "writing" signal for typing.
   emitAssistantMessageStart(ctx);
 }
@@ -112,7 +114,6 @@ export function handleMessageEnd(
     ctx.state.deterministicApprovalPromptPending = false;
     ctx.state.deterministicApprovalPromptSent = false;
     ctx.state.currentSourceMessagingToolSentTextsNormalized.length = 0;
-    ctx.state.lastToolTurnOnlySourceProgress = undefined;
     ctx.state.lastAssistant = undefined;
     return;
   }

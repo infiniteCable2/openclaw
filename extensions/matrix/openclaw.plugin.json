@@ -5,6 +5,7 @@
     { "disposition": "include", "scope": "state", "relativePath": "matrix/accounts" }
   ],
   "doctorContract": {
+    "recoveryCli": [["matrix", "doctor"]],
     "configRepair": true,
     "stateMigrations": [
       { "id": "matrix-crypto-unsafe-state" },

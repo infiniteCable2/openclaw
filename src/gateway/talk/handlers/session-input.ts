@@ -8,7 +8,7 @@ import {
   validateTalkSessionSubmitToolResultParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { operatorScopeSatisfied } from "../../../shared/operator-scope-compat.js";
-import { captureGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
 import type { GatewayRequestHandlers, RespondFn } from "../../server-methods/types.js";
 import { defineValidatedGatewayHandler } from "../../server-methods/validation.js";
 import { resolveTalkAgentConsultAuthority } from "../client-tool-authority.js";
@@ -165,7 +165,7 @@ export const talkSessionInputHandlers: GatewayRequestHandlers = {
           }
         };
         assertCurrent();
-        const captured = await captureGatewayOperatorRunAuthority({
+        const captured = await prepareGatewayOperatorRunAuthority({
           client: client ?? null,
           context,
           hasCurrentClientAuthority,
@@ -175,7 +175,7 @@ export const talkSessionInputHandlers: GatewayRequestHandlers = {
             relaySessionId: session.relaySessionId,
             connId,
             authority: {
-              ...resolveTalkAgentConsultAuthority(client?.connect?.scopes, client),
+              ...resolveTalkAgentConsultAuthority(client),
               operatorAuthority: captured?.authority,
             },
             sessionKey: normalizeOptionalString(params.sessionKey),

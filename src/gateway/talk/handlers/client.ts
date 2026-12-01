@@ -37,7 +37,7 @@ import {
   parseRealtimeVoiceAgentConsultArgs,
   buildRealtimeVoiceAgentConsultChatMessage,
 } from "../../../talk/agent-consult-tool.js";
-import { controlRealtimeVoiceAgentRun } from "../../../talk/agent-run-control.js";
+import { controlTalkAgentRun } from "../../../talk/agent-run-control.js";
 import {
   assertClientVoiceSessionOpen,
   resolveOpenClientVoiceSessionId,
@@ -56,7 +56,7 @@ import {
 import { abortChatRunById } from "../../chat-abort.js";
 import { transferGatewayLocalUserIngress } from "../../local-user-ingress.js";
 import {
-  captureGatewayOperatorRunAuthority,
+  prepareGatewayOperatorRunAuthority,
   transferGatewayOperatorSourceIdentity,
 } from "../../operator-run-authority.js";
 import { resolveSandboxedSessionCreation } from "../../operator-session-run.js";
@@ -211,6 +211,11 @@ export const talkClientHandlers: GatewayRequestHandlers = {
             },
             assertPreparationCurrent,
             request.signal,
+            (change) =>
+              request.sessionMutationAuthorization?.followRegistration?.(
+                { agentId, sessionKey: target.canonicalKey },
+                change,
+              ),
           );
           if (preparedRequester.opaqueCommitGuard) {
             requester.assertCurrent();
@@ -382,10 +387,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
           return { ok: false, error: errorShape(ErrorCodes.INVALID_REQUEST, formatForLog(err)) };
         }
         const normalizedTalk = request.context.getRuntimeConfig().talk;
-        const authority = resolveTalkAgentConsultAuthority(
-          request.client?.connect?.scopes,
-          request.client,
-        );
+        const authority = resolveTalkAgentConsultAuthority(request.client);
         // Only an explicitly requested voice ID scopes replay. An implicit record
         // may be regenerated after close/reconnect; chat still owns that call's replay.
         const idempotencyKey =
@@ -471,9 +473,11 @@ export const talkClientHandlers: GatewayRequestHandlers = {
             transferGatewayOperatorSourceIdentity(request.client, chatSendOptions.client);
           }
           // Speech owns normal history; detached transports leave the accepted answer to Chat.
+          // Hide the generated prompt from chat, but retain it in model history after dispatch
+          // so later requests preserve the session prefix (as native consults already do).
           const chatSendResult = handleTrustedInternalChatSend(chatSendOptions, undefined, {
             toolsAllow: authority.toolsAllow,
-            transcript: { display: false, excludeFromContext: true },
+            transcript: { display: false },
             prepareAssistantTranscriptMessage: (assistantMessage, sourceText) =>
               (relayRegistration?.prepareTranscript ?? prepareTalkAgentConsultTranscript)(
                 assistantMessage,
@@ -530,7 +534,6 @@ export const talkClientHandlers: GatewayRequestHandlers = {
                 if (!hasRelay && chat && isRpcSourceRegistered(chat)) {
                   abortChatRunById(request.context, {
                     runId,
-                    sessionKey: target.canonicalKey,
                     expectedEntry: chat,
                     stopReason: "voice session binding failed",
                   });
@@ -672,24 +675,24 @@ export const talkClientHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      const captured = await captureGatewayOperatorRunAuthority({
+      const captured = await prepareGatewayOperatorRunAuthority({
         client: client ?? null,
         context,
         hasCurrentClientAuthority,
       });
       try {
-        const result = await controlRealtimeVoiceAgentRun({
+        const result = await controlTalkAgentRun({
           language,
           sessionKey: target.canonicalKey,
           runTarget,
-          getToolAuthorityOverlay: () =>
+          getToolAuthorityOverlayAsync: () =>
             prepareTalkClientControlAuthority({
               config: context.getRuntimeConfig(),
               agentRuntime: createPluginRuntime().agent,
               sessionTarget: target,
               source: runTarget.toolAuthoritySource,
               authority: {
-                ...resolveTalkAgentConsultAuthority(client?.connect?.scopes, client),
+                ...resolveTalkAgentConsultAuthority(client),
                 operatorAuthority: captured?.authority,
               },
             }),

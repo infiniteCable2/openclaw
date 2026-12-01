@@ -39,8 +39,6 @@ import {
   captureNodeInvokeLocalNetwork,
   captureNodeInvokeMatrixDispatch,
   captureNodeSystemRunEventSource,
-  isForwardedNodeInvokeApprovalAuthorityActive,
-  resolveNodeInvokeRuntimeAuthorityError,
 } from "./nodes.invoke-authority.js";
 import { shouldQueueAsPendingForegroundAction } from "./nodes.invoke-foreground.js";
 import { createNodeInvocationResultResponder } from "./nodes.invoke-result-projection.js";
@@ -457,23 +455,10 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             return;
           }
         }
-        const runtimeAuthorityError = () =>
-          resolveNodeInvokeRuntimeAuthorityError({
-            context,
-            client,
-            approvalAuthority: forwardedParams.approvalAuthority,
-          });
         isNativeDispatchCurrent = () =>
           isUploadAllowed() &&
           (!localNetworkInvocation || localNetworkInvocation.isCurrent()) &&
-          (nodeInvokeStream?.isRuntimeCurrent() ?? true) &&
-          runtimeAuthorityError() === undefined;
-        const isForwardedApprovalAuthorityActive = () =>
-          isUploadAllowed() &&
-          isForwardedNodeInvokeApprovalAuthorityActive({
-            manager: context.execApprovalManager,
-            authority: forwardedParams.approvalAuthority,
-          });
+          (nodeInvokeStream?.isRuntimeCurrent() ?? true);
         if (rejectDisabledUpload()) {
           return;
         }
@@ -514,7 +499,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
                 })) &&
                 isUploadAllowed() &&
                 (matrixDispatch?.() ?? true),
-              isApprovalAuthorityActive: isForwardedApprovalAuthorityActive,
+              isApprovalAuthorityActive: isUploadAllowed,
               ...(nodeInvokeStream ? { nodeInvokeStream } : {}),
             }),
           );
@@ -575,15 +560,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           respondIfInvokeExpired();
           return;
         }
-        // Policy, pairing, and approval checks above may await. Revalidate the
-        // exact runtime capability at the final raw transport handoff.
-        const authorityError = runtimeAuthorityError();
-        if (authorityError) {
-          respondError(respond, ErrorCodes.INVALID_REQUEST, authorityError, {
-            details: { code: "APPROVAL_AUTHORITY_CLOSED" },
-          });
-          return;
-        }
         if (rejectDisabledUpload()) {
           return;
         }
@@ -634,6 +610,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             // Pending actions outlive this RPC. Closure-bound agent or approval
             // authority cannot be transferred to a later device pull.
             !client?.internal?.agentRuntimeIdentity &&
+            !client?.internal?.operatorRunAuthority &&
             !forwardedParams.approvalAuthority
           ) {
             // Foreground-only iOS commands become pullable pending actions instead
@@ -645,6 +622,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
               command,
               paramsJSON,
               idempotencyKey: p.idempotencyKey,
+              openclawIdPrincipal: client?.internal?.openclawIdPrincipal,
               ttlMs: nodeInvokePolicy.pendingActionTtlMs,
               maxPerNode: nodeInvokePolicy.pendingActionMaxPerNode,
             });

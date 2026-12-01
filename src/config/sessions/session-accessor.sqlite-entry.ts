@@ -9,6 +9,7 @@ import {
   openOpenClawAgentDatabase,
   withOpenClawAgentDatabaseRuntime,
 } from "../../state/openclaw-agent-db.js";
+import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { prepareSessionMetaPatch } from "./metadata.js";
 import type {
@@ -42,13 +43,14 @@ import { withPreparedSqliteWriteScope } from "./session-accessor.sqlite-write-sc
 import type { SessionEntryListScope } from "./session-accessor.types.js";
 import { patchSessionActorEntryInScope } from "./session-actor-entry-adapter.js";
 import { getSessionActorStorageBinding } from "./session-actor-storage-binding.js";
-import { assertCanonicalSessionKeyWrite } from "./session-canonical-key.js";
+import { assertCanonicalSessionKeyWrite } from "./session-canonical-row.js";
 import { prepareInboundSessionCreationPrivacy } from "./session-entry-inbound-privacy.js";
 import { readSessionEntryPatchPredicate } from "./session-entry-patch-guard.js";
 import {
   mergeSessionEntryPatch,
   projectSessionEntryPatch,
   type SessionEntryPatchOperation,
+  type SessionEntryPatchWriteIntent,
 } from "./session-entry-patch-operation.js";
 import { captureSessionEntryPatchSource } from "./session-entry-patch-source.js";
 import type {
@@ -353,12 +355,14 @@ async function patchSqliteSessionEntrySnapshot(
     }
     let contextEntry = existing;
     let contextEntryBorrowed = true;
+    const writeIntent: SessionEntryPatchWriteIntent = {};
     const next =
       typeof params.update !== "function"
         ? projectSessionEntryPatch({
             ...options,
             existing,
             writeBase,
+            writeIntent,
             sessionKey,
             operation: params.update,
             onLifecycleProjection: (effects) => {
@@ -369,6 +373,7 @@ async function patchSqliteSessionEntrySnapshot(
             ...options,
             existing,
             writeBase,
+            writeIntent,
             sessionKey,
             patch: await params.update(structuredClone(writeBase), {
               get existingEntry() {
@@ -385,6 +390,7 @@ async function patchSqliteSessionEntrySnapshot(
             }),
           });
     return {
+      ...writeIntent,
       selection: params.selection,
       prepared,
       sessionKey,
@@ -395,7 +401,6 @@ async function patchSqliteSessionEntrySnapshot(
       consumePendingReset: options.consumePendingReset,
       providerReviewMutation: options.providerReviewMutation,
       shouldCommitIf: options.workerGuard?.shouldCommitIf,
-      cliHistory: options.workerGuard?.cliHistory,
       conversation: options.workerGuard?.conversation,
     };
   };
@@ -405,7 +410,7 @@ async function patchSqliteSessionEntrySnapshot(
       ? withOpenClawAgentDatabaseRuntime(databaseOptions, operation, assertCurrent)
       : operation();
   };
-  let wrote = false;
+  let writtenSource: AgentDatabaseExecutionFileIdentity | undefined;
   // A background owner can retain the same absent store before its first write.
   const creatingExecution =
     useWorker && !options.retainedExecution && targetIdentity.key.startsWith("path:")
@@ -449,7 +454,6 @@ async function patchSqliteSessionEntrySnapshot(
               consumePendingReset: options.consumePendingReset,
               providerReviewMutation: options.providerReviewMutation,
               shouldCommitIf: options.workerGuard?.shouldCommitIf,
-              cliHistory: options.workerGuard?.cliHistory,
               conversation: options.workerGuard?.conversation,
               ensureIdentitySource,
             },
@@ -457,7 +461,7 @@ async function patchSqliteSessionEntrySnapshot(
       onCommitted: options.onCommitted,
       onCommittedSource: options.onCommittedSource,
     }).then((result) => {
-      wrote = result.wrote;
+      writtenSource = result.writtenSource;
       return result.entry;
     });
   const sourceAssertion = options.workerGuard?.source;
@@ -499,7 +503,6 @@ async function patchSqliteSessionEntrySnapshot(
           if (!input) {
             return null;
           }
-          const { writeBase, next } = input;
           // The updater may dispose the prepared handle; re-admit before waiting for the write lock.
           return withDatabase(async () => {
             let result: SessionEntry | null = null;
@@ -521,13 +524,8 @@ async function patchSqliteSessionEntrySnapshot(
                   return undefined;
                 }
                 const mutation = applySessionEntryPatchInDatabase(writeDatabase, {
-                  operationLabel: params.operationLabel,
-                  validateCanonicalKeys: params.validateCanonicalKeys,
+                  ...input,
                   readSnapshot: (current) => params.readSnapshot(current, true),
-                  prepared,
-                  sessionKey,
-                  writeBase,
-                  next,
                   options: {
                     ...options,
                     assertCommitAllowed: () => {
@@ -545,8 +543,14 @@ async function patchSqliteSessionEntrySnapshot(
                 if (!mutation.identity) {
                   return undefined;
                 }
+                const identity = readOpenClawAgentDatabaseIdentity(writeDatabase);
+                writtenSource = {
+                  kind: "file",
+                  physicalIdentity: identity.identity,
+                  birthtime: identity.birthtime,
+                  nativeLocation: identity.canonicalPath,
+                };
                 if (options.onCommittedSource) {
-                  const identity = readOpenClawAgentDatabaseIdentity(writeDatabase);
                   committedSource = {
                     agentId: writeDatabase.agentId,
                     path: writeDatabase.path,
@@ -554,7 +558,6 @@ async function patchSqliteSessionEntrySnapshot(
                     databaseBirthtime: identity.birthtime,
                   };
                 }
-                wrote = true;
                 return prepareSessionIdentityPublication(
                   writeDatabase,
                   resolved.agentId,
@@ -566,7 +569,7 @@ async function patchSqliteSessionEntrySnapshot(
               { operationLabel: params.operationLabel },
             );
             try {
-              if (next && result) {
+              if (input.next && result) {
                 if (lifecycleEffects) {
                   options.onCommitted?.(result, transcriptPredicate, lifecycleEffects);
                 } else if (transcriptPredicate) {
@@ -600,8 +603,9 @@ async function patchSqliteSessionEntrySnapshot(
   } finally {
     await creatingExecution?.release();
   }
-  if (wrote) {
+  if (writtenSource) {
     kickSessionEntryMaintenanceAfterWrite({
+      source: writtenSource,
       activeSessionKey: sessionKey,
       archiveDirectory: resolveSqliteTranscriptArchiveDirectory(resolved),
       maintenanceConfig: options.maintenanceConfig,

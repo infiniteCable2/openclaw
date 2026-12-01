@@ -15,6 +15,13 @@ vi.mock("../../config/sessions/transcript.js", () => ({
 
 const readRecent = vi.mocked(readRecentUserAssistantTextForSession);
 
+function transcriptPair(question: string, reply: string) {
+  return [
+    { id: "u1", role: "user" as const, text: question, timestamp: 1_000 },
+    { id: "a1", role: "assistant" as const, text: reply, timestamp: 2_000 },
+  ];
+}
+
 function context(overrides: Partial<FinalizedMsgContext> = {}): FinalizedMsgContext {
   return {
     Body: "continue",
@@ -44,6 +51,53 @@ describe("session transcript inbound context", () => {
   beforeEach(() => {
     readRecent.mockReset();
     vi.mocked(readRecentUserAssistantTurnsForSession).mockReset().mockResolvedValue([]);
+  });
+
+  async function merged(
+    overrides: Partial<FinalizedMsgContext>,
+    agentId = "main",
+    recordSessionKey?: string,
+  ) {
+    const ctx = context(overrides);
+    await mergeSessionTranscriptContext({
+      agentId,
+      ctx,
+      sessionKey: recordSessionKey ?? ctx.SessionKey!,
+      storePath: "/tmp/sessions.json",
+    });
+    return ctx;
+  }
+
+  it("does not repeat turns the running session already replays in flat history", async () => {
+    readRecent.mockResolvedValue(transcriptPair("deploy at noon", "remind at 11:50"));
+    const live = [{ messageId: "m2", sender: "Bob", body: "unseen side note", timestamp: 3_000 }];
+    for (const SessionTranscriptContext of [
+      { historyLimit: 3 },
+      { historyLimit: 3, historyKind: "pending" as const },
+    ]) {
+      const empty = await merged({ SessionTranscriptContext });
+      expect(empty.InboundHistory).toBeUndefined();
+      const pending = await merged({ SessionTranscriptContext, InboundHistory: [...live] });
+      expect(pending.InboundHistory).toEqual(live);
+      const prompt = buildInboundUserContextPrefix(pending);
+      expect(prompt).toContain("unseen side note");
+      expect(prompt).not.toContain("deploy at noon");
+      expect(prompt).not.toContain("remind at 11:50");
+    }
+    expect(readRecent).not.toHaveBeenCalled();
+  });
+
+  it("restores another session's transcript turns when the record session differs", async () => {
+    readRecent.mockResolvedValue(transcriptPair("deploy at noon", "remind at 11:50"));
+    const ctx = await merged({}, "main", "agent:main:slack:channel:c1:thread:1");
+
+    expect(readRecent.mock.calls[0]?.[0]).toMatchObject({
+      sessionKey: "agent:main:slack:channel:c1:thread:1",
+    });
+    expect(ctx.InboundHistory).toEqual([
+      { messageId: "session:u1", sender: "User", body: "deploy at noon", timestamp: 1_000 },
+      { messageId: "session:a1", sender: "Assistant", body: "remind at 11:50", timestamp: 2_000 },
+    ]);
   });
 
   it("leaves ambient pending messages intact without copying native model history", async () => {

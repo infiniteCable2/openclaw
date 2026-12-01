@@ -304,6 +304,12 @@ export function createTalkTranscriptionRelaySession(
     },
     onPartial: (text: string) => onTranscript(text, false),
     onTranscript: (text: string) => onTranscript(text, true),
+    onClose: () => {
+      const relay = relayRef.current;
+      if (relay?.draining) {
+        closeTranscriptionSession(relay, "completed");
+      }
+    },
     onError: (error: Error) => {
       const relay = getActiveRelay();
       if (!relay) {
@@ -471,9 +477,10 @@ export function stopTalkTranscriptionRelaySession(params: {
     );
   }
   session.cleanupTimer = setTimeout(() => {
-    if (transcriptionSessions.get(session.id) === session) {
-      closeTranscriptionSession(session, "completed");
-    }
+    failTranscriptionSession(
+      session,
+      `Transcription provider ${session.talk.context.provider} timed out while finalizing dictation.`,
+    );
   }, TRANSCRIPTION_PROVIDER_FINAL_DRAIN_MS).unref();
   try {
     // Providers can flush several finals across asynchronous frames; keep this

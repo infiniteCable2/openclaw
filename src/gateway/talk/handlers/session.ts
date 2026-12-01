@@ -297,7 +297,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
             connId,
             cfg: runtimeConfig,
             sessionTarget: target,
-            authority: resolveTalkAgentConsultAuthority(client?.connect?.scopes, client),
+            authority: resolveTalkAgentConsultAuthority(client),
             captureOperatorAuthority: createTalkOperatorRunSource({ client, context }),
             callerId: gatewayClientSenderFields(client).sender?.id ?? undefined,
             participant: resolveGatewayInputParticipant(client),
@@ -415,9 +415,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           });
           replacement?.assertCurrent(target);
         };
-        const initialItems = replacement
-          ? await readTalkRealtimeInitialItems(target, assertEnsuredTargetCurrent)
-          : [];
+        const initialItems = await readTalkRealtimeInitialItems(target, assertEnsuredTargetCurrent);
         assertEnsuredTargetCurrent();
         const model =
           normalizeOptionalString(providerConfig.model) ?? resolution.provider.defaultModel;
@@ -474,7 +472,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
             context,
             connId,
             cfg: runtimeConfig,
-            consultAuthority: resolveTalkAgentConsultAuthority(client?.connect?.scopes, client),
+            consultAuthority: resolveTalkAgentConsultAuthority(client),
             provider: resolution.provider,
             providerConfig,
             controlSource,
@@ -576,7 +574,10 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           params.model,
           target?.agentId,
         );
-        if (transcriptionConfig.file && !transcriptionConfig.file.ready) {
+        if (
+          transcriptionConfig.source === "media-understanding" &&
+          !transcriptionConfig.file?.ready
+        ) {
           throw new Error(
             "No configured audio transcription provider is available; check tools.media.models",
           );

@@ -10,16 +10,16 @@ import {
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
 import type { ImageContent } from "../../../llm/types.js";
+import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
+import { isTextContentBlock } from "../../content-blocks.js";
 import { isOpenClawSystemUpdateMessage } from "../../internal-runtime-context.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
 import { agentSessionQueuePromptContext } from "../../sessions/agent-session-prompting.js";
-import {
-  attachPromptCompactionRequestBudget,
-  type CompactionRequestBudget,
-} from "../../sessions/compaction/request-budget.js";
+import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
+import { attachPromptCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { convertToLlm, type CustomMessage } from "../../sessions/messages.js";
@@ -27,6 +27,7 @@ import { withSessionManagerWrite } from "../../sessions/session-manager-write-ad
 import { log } from "../logger.js";
 import {
   declarePromptHistoryRewrite,
+  preserveRuntimeContextProjection,
   recordAggregateTruncation,
 } from "../prompt-cache-observability.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
@@ -47,7 +48,6 @@ import {
   stripSessionsYieldArtifacts,
 } from "./attempt-sessions-yield.js";
 import { waitForEmbeddedAbortSettle } from "./attempt-subscription-cleanup.js";
-import type { createChatGPTV2CompactionBoundary } from "./chatgpt-v2-compaction.js";
 import type { RunEmbeddedAgentInternalParams } from "./internal-params.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
 import { isMidTurnPrecheckSignal, type MidTurnPrecheckRequest } from "./midturn-precheck.js";
@@ -56,6 +56,8 @@ import {
   createPreparedConversationContextProjection,
   type PreparedConversationCompactionPlacement,
 } from "./prepared-conversation-context.js";
+import { resolveCurrentUserTurnContextKey } from "./pre-persisted-user-turn.js";
+import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import type { RuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -100,7 +102,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
   compactionRequestBudget?: CompactionRequestBudget;
   compactionPlacement?: PreparedConversationCompactionPlacement;
   refreshConversationContext?: RunEmbeddedAgentInternalParams["refreshConversationContext"];
-  compactBeforeRequest?: ReturnType<typeof createChatGPTV2CompactionBoundary>;
+  compactBeforeRequest?: ReturnType<typeof createRequestBoundaryCompaction>;
   images: ImageContent[];
   modelPrompt: string;
   normalizeToolCallIds?: Parameters<typeof wrapStreamFnWithMessageTransform>[1];
@@ -114,6 +116,8 @@ export async function submitEmbeddedAttemptPrompt(input: {
     context: Parameters<StreamFn>[1],
     signal?: AbortSignal,
     fixedTokenPressure?: FixedRequestTokenPressure,
+    /** The measured anchor of a request that this request only appends to. */
+    extendsRequest?: MeasuredRequestContext,
   ) => MeasuredRequestContext | undefined | Promise<MeasuredRequestContext | undefined>;
   persistToolResultProjections: () => Promise<void>;
   prependContext?: string;
@@ -140,10 +144,12 @@ export async function submitEmbeddedAttemptPrompt(input: {
     attempt.skipPreparedUserTurnMessage || input.runtimeOnly || userTurnRecorder?.isBlocked()
       ? undefined
       : userTurnRecorder;
-  const persistedUserIdempotencyKey =
+  const persistedUserIdempotencyKey = resolveCurrentUserTurnContextKey(
+    activeSession.messages,
     attempt.skipPreparedUserTurnMessage !== true && userTurnRecorder?.hasPersisted() === true
       ? (userTurnRecorder.getPersistedMessage?.() ?? userTurnRecorder.message)?.idempotencyKey
-      : undefined;
+      : undefined,
+  );
 
   const installProviderPromptHistoryTransform = (): (() => void) => {
     const baseStreamFn = activeSession.agent.streamFn;
@@ -253,6 +259,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
       };
     };
     activeSession.agent.prepareNextTurnWithContext = prepareNextTurn;
+    let attemptDispatched = false;
     const persistThenStream: StreamFn = async (model, context, options) =>
       runWithSessionSourceScope(
         input.assertHostActive,
@@ -358,12 +365,13 @@ export async function submitEmbeddedAttemptPrompt(input: {
           assertRequestCurrent();
           if (foregroundRequest && input.compactBeforeRequest) {
             const checkpoint = await input.compactBeforeRequest(
-              async (compactionModel, compactionContext, compactionOptions) => {
+              async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
                 await input.onModelRequest?.(
                   compactionModel,
                   compactionContext,
                   compactionOptions?.signal,
                   input.prepareRequestTokenPressure?.(compactionContext),
+                  extendsRequest,
                 );
                 assertRequestCurrent();
                 return baseStreamFn(compactionModel, compactionContext, compactionOptions);
@@ -393,8 +401,26 @@ export async function submitEmbeddedAttemptPrompt(input: {
           }
           assertRequestCurrent();
           input.assertHostActive?.();
+          // A capturing harness never dispatches unfrozen: before this attempt's first send, a
+          // turn the prompt transform could not project (it left the request) freezes as its own
+          // transcript text.
+          const sent =
+            foregroundRequest && !attemptDispatched
+              ? projectionRecorder?.getPersistedMessage?.()
+              : undefined;
+          const capture = projectionRecorder?.captureModelPromptProjection;
+          if (sent && capture && readModelPromptProjection(sent) === undefined) {
+            const text =
+              typeof sent.content === "string"
+                ? sent.content
+                : (sent.content.find(isTextContentBlock)?.text ?? "");
+            const freeze = () => capture(text, assertRequestCurrent);
+            await (input.withTranscriptWrite ? input.withTranscriptWrite(freeze) : freeze());
+            assertRequestCurrent();
+          }
           if (foregroundRequest) {
             primaryRequestObserved = true;
+            attemptDispatched = true;
             projectionRecorder?.markSentToProvider?.();
           }
           publishInternalModelContext(options?.onActiveResponse, requestContext.messages);
@@ -421,7 +447,10 @@ export async function submitEmbeddedAttemptPrompt(input: {
           recordAggregateTruncation(attempt);
         }
         // Bind measured pressure to the final ID-normalized provider context.
-        return input.normalizeToolCallIds?.(providerMessages, model) ?? providerMessages;
+        return preserveRuntimeContextProjection(
+          messages,
+          input.normalizeToolCallIds?.(providerMessages, model) ?? providerMessages,
+        );
       },
     );
     activeSession.agent.streamFn = providerPromptStreamFn;

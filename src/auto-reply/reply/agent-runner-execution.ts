@@ -13,6 +13,7 @@ import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-erro
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
+import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import {
   createRuntimeConfigReader,
   selectLiveRuntimeConfig,
@@ -358,6 +359,8 @@ async function executeAgentTurnInternalLoop(
   let subagentContinuationPrepared = false;
   while (true) {
     try {
+      // Settle a memoized preflight refusal here, before continuation or model work.
+      await prepareChildSessionPublication(params.followupRun.run);
       if (!subagentContinuationPrepared) {
         await prepareReplySubagentContinuation(params, runId, runtimeConfig, preparedRunAdmission);
         subagentContinuationPrepared = true;
@@ -470,6 +473,7 @@ async function executeAgentTurnInternalLoop(
         result: runResult,
         run: {
           ...params.followupRun.run,
+          replyOperation: params.replyOperation,
           scheduledAutomation: params.followupRun.run.scheduledAutomation !== undefined,
           trigger: resolveReplyRunTrigger(params),
           currentInboundEventKind: params.followupRun.currentInboundEventKind,
@@ -516,19 +520,16 @@ async function executeAgentTurnOutcome(
   const requester = executionParams.followupRun.operatorAuthority;
   if (requester) {
     assertAdmittedRunOperatorAuthority(requester);
-    requester.assertCurrent();
   }
   let modelContextLease: AppContextTurnParams["mcpAppContextLease"];
   const prepareMcpAppModelContext = async () => {
     executionParams.followupRun.assertSourceCurrent?.();
-    requester?.assertCurrent();
     modelContextLease = await leaseMcpAppModelContextForSessionTurn({
       agentId: executionParams.followupRun.run.agentId,
       sessionId: executionParams.followupRun.run.sessionId,
       sessionKey: executionParams.sessionKey ?? executionParams.followupRun.run.sessionKey,
       requesterId: requester?.profileId,
     });
-    requester?.assertCurrent();
     executionParams.followupRun.assertSourceCurrent?.();
     return modelContextLease;
   };
@@ -573,9 +574,9 @@ async function executeAgentTurnOutcome(
             assertSourceCurrent: conversationKnowledge?.assertCurrent ?? originalSource,
           },
         };
-        let execution: ReturnType<typeof prepareReplyTurnExecution>;
+        let execution: Awaited<ReturnType<typeof prepareReplyTurnExecution>>;
         try {
-          execution = prepareReplyTurnExecution(executionParams, runId);
+          execution = await prepareReplyTurnExecution(executionParams, runId);
         } catch (error) {
           conversationKnowledge?.release();
           throw error;
@@ -602,9 +603,11 @@ async function executeAgentTurnOutcome(
             run.workspaceDir = workspace.workspaceDir;
             run.cwd = workspace.cwd;
           }
-          const binding = run.scheduledAutomation?.job.inferenceBinding;
-          if (binding) {
+          const scheduledJob = run.scheduledAutomation?.job;
+          const binding = scheduledJob?.inferenceBinding;
+          if (scheduledJob && binding) {
             scheduledInference = await prepareCronRunInference({
+              job: scheduledJob,
               binding,
               cfg: selectLiveRuntimeConfig(executionParams.followupRun.run.config),
               agentDir: executionParams.followupRun.run.agentDir,

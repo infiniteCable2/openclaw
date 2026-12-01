@@ -35,7 +35,12 @@ import { withSessionTranscriptDeltaReader } from "../config/sessions/session-tra
 import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
 import { assertLegacyTranscriptPreparation } from "../config/sessions/session-transcript-preparation.js";
 import { normalizeRawDeltaLimits } from "../config/sessions/session-transcript-raw-cursor.js";
-import { targetDiscoveryLane } from "../config/sessions/session-transcript-worker-resources.js";
+import {
+  validateSessionTranscriptReplaySelection,
+  type SessionTranscriptReplayGroup,
+  type SessionTranscriptReplaySelection,
+} from "../config/sessions/session-transcript-replay.types.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { recordAssistantManagedMediaUrls } from "../config/sessions/transcript-assistant-delivery.js";
 import {
   resolveMirroredTranscriptText,
@@ -59,6 +64,7 @@ import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../routing/sessi
 import type { PluginNotice } from "../shared/plugin-notice.js";
 import { PLUGIN_NOTICE_KIND } from "../shared/transcript-only-openclaw-assistant.js";
 import type { AgentMessage } from "./agent-core.js";
+import { projectSessionTranscriptAppendOptions } from "./session-transcript-append-options.js";
 import { withProjectedSessionTranscriptWriteLock } from "./session-transcript-lock-runtime.js";
 import {
   formatSessionTranscriptMemoryHitKey,
@@ -77,12 +83,12 @@ import {
   isAgentMessageRecord,
   isDeliveryMirrorAssistantMessage,
 } from "./session-transcript-mirror-correlation.js";
-import { publicTranscriptAppendOptions } from "./session-transcript-public-options.js";
 
 export type {
   TranscriptEntryAnchor,
   TranscriptTurnAdmission,
 } from "../config/sessions/session-accessor.js";
+export { markDirectChannelUserMessage } from "../sessions/channel-input-origin.js";
 export { scopeCommandTranscriptId } from "../config/sessions/command-transcript.js";
 export { hasPromptImageInput } from "../media/prompt-image-input.js";
 export {
@@ -138,6 +144,25 @@ export function composeSessionTranscriptWriteAssertion(
 export type SessionTranscriptEvent = unknown;
 
 export type SessionTranscriptTargetParams = SessionTranscriptReadParams;
+
+export type { SessionTranscriptReplayGroup };
+export type SessionTranscriptReplayGroupsParams = SessionTranscriptTargetParams &
+  SessionTranscriptReplaySelection;
+
+/**
+ * Read canonical active-branch users and their adjacent runtime/system-update carriers.
+ * Results follow requested ID order (duplicates once); absent, non-user, and fenced IDs are omitted.
+ * The uncompressed source-byte budget includes carriers and rejects the entire read on overflow.
+ */
+export async function readSessionTranscriptReplayGroups(
+  params: SessionTranscriptReplayGroupsParams,
+): Promise<SessionTranscriptReplayGroup[]> {
+  const { entryIds, maxBytes, ...target } = params;
+  validateSessionTranscriptReplaySelection({ entryIds, maxBytes });
+  const selection = { entryIds: [...entryIds], maxBytes };
+  const scope = bindSessionTranscriptStoreScope(target);
+  return withSessionTranscriptDeltaReader(scope, (reader) => reader.replayGroups(selection));
+}
 
 /** Persists a successful yield's private context through the admitted session writer. */
 export async function appendSessionYieldContext(
@@ -464,7 +489,7 @@ export async function appendAssistantMirrorMessageByIdentity(
             params.signal?.throwIfAborted();
           },
           undefined,
-          targetDiscoveryLane,
+          sessionStoreLane,
         );
     if (!currentEntry?.sessionId) {
       return { ok: false, reason: "missing active session", code: "blocked" };
@@ -520,7 +545,7 @@ export async function appendAssistantMirrorMessageByIdentity(
               },
               undefined,
               params.signal,
-              targetDiscoveryLane,
+              sessionStoreLane,
             ).readLatestActiveMessage();
             events = latest ? [latest.event] : [];
           } catch (error) {
@@ -577,7 +602,7 @@ export async function appendSessionTranscriptMessageByIdentity<TMessage>(
 ): Promise<TranscriptMessageAppendResult<TMessage> | undefined> {
   return await appendTranscriptMessage(
     bindSessionTranscriptStoreScope(params, params.config),
-    publicTranscriptAppendOptions(params),
+    projectSessionTranscriptAppendOptions(params),
   );
 }
 
@@ -676,8 +701,9 @@ export async function appendSessionTranscriptMessagesByIdentity<TMessage>(
   params: SessionTranscriptAppendMessagesParams<TMessage>,
 ): Promise<TranscriptMessageAppendResult<TMessage>[]> {
   return await appendTranscriptMessages(params, {
-    ...params,
-    messages: params.messages.map(publicTranscriptAppendOptions),
+    config: params.config,
+    cwd: params.cwd,
+    messages: params.messages.map(projectSessionTranscriptAppendOptions),
   });
 }
 

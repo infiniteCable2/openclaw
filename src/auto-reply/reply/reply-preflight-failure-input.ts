@@ -18,7 +18,7 @@ export async function persistReplyInputAfterPreflightFailure(
         expectedSessionId: operation.sessionId,
         beforeFreshMessageCommit: () => {
           operation.abortSignal.throwIfAborted();
-          followupRun.operatorAuthority?.assertCurrent();
+          followupRun.assertSourceCurrent?.();
           if (operation.lifecycleGeneration) {
             assertAgentRunLifecycleGenerationCurrent(operation.lifecycleGeneration);
           }

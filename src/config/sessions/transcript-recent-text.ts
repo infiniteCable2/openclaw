@@ -18,6 +18,10 @@ import type {
   SessionTranscriptBoundedMessageTailOptions,
   SessionTranscriptBoundedMessageTailPage,
 } from "./session-accessor.sqlite-projection-read.js";
+import {
+  MAX_VISIBLE_MESSAGE_MAX_BYTES,
+  MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
+} from "./session-accessor.sqlite-visible-cursor.js";
 
 function readPreferredUpstreamUserText(message: {
   __openclaw?: unknown;
@@ -41,10 +45,13 @@ export type SessionRecentConversationText = {
 export type SessionRecentConversationTurn = SessionRecentConversationText & {
   messageId?: string;
   isCompletedAnswer?: true;
+  runId?: string;
+  steerTargetRunId?: string;
 };
 
 export type ReadRecentSessionConversationTextOptions = {
   beforeTimestampMs?: number;
+  deliveryOnly?: boolean;
   includeCronDirectDeliveryContext?: boolean;
   /** Filter after the native recent-turn bound; never rescan for rare mirrors. */
   onlyCronDirectDeliveryContext?: boolean;
@@ -57,12 +64,23 @@ export type ReadRecentSessionConversationTextOptions = {
 
 export type ReadRecentSessionConversationTurnOptions = ReadRecentSessionConversationTextOptions & {
   includeTurnIdentity?: boolean;
+  /**
+   * Internal history candidates; stop at their newest occurrences within the bounded tail.
+   * With candidates, the first message older than `minTimestampMs` also ends the lookup.
+   */
+  candidateMessageIds?: readonly string[];
+};
+
+type ExtractedRecentConversationText = {
+  deliveryOnly: boolean;
+  isCronDirectDeliveryContext: boolean;
+  entry: SessionRecentConversationTurn;
 };
 
 function extractRecentConversationText(
   event: TranscriptEvent,
   options: ReadRecentSessionConversationTurnOptions = {},
-): { entry: SessionRecentConversationTurn; isCronDirectDeliveryContext: boolean } | undefined {
+): ExtractedRecentConversationText | undefined {
   const parsed = asOptionalRecord(event);
   const message = asOptionalRecord(parsed?.message);
   if (
@@ -80,12 +98,15 @@ function extractRecentConversationText(
     !Array.isArray(deliveryMirror) &&
     "kind" in deliveryMirror &&
     deliveryMirror.kind === CRON_DIRECT_DELIVERY_CONTEXT_KIND;
-  if (
-    message.role === "assistant" &&
-    isTranscriptOnlyOpenClawAssistantMessage(message) &&
-    !includeCronDirectDeliveryContext &&
-    !(options.includeMessageToolSourceReplies && readTerminalSourceReplyDeliveryMirror(message))
-  ) {
+  const transcriptOnlyAssistant =
+    message.role === "assistant" && isTranscriptOnlyOpenClawAssistantMessage(message);
+  const deliveryOnly =
+    transcriptOnlyAssistant &&
+    (includeCronDirectDeliveryContext ||
+      Boolean(
+        options.includeMessageToolSourceReplies && readTerminalSourceReplyDeliveryMirror(message),
+      ));
+  if (transcriptOnlyAssistant && !deliveryOnly) {
     return undefined;
   }
   const upstreamUserText =
@@ -99,7 +120,8 @@ function extractRecentConversationText(
     message.role === "assistant"
       ? extractAssistantPhaseText(message)
       : (upstreamUserText ?? extractFirstTextBlock(message)?.trim());
-  if (!text) {
+  // Private attribution must not pair an earlier request across a textless user.
+  if (!text && !(options.includeTurnIdentity && message.role === "user")) {
     return undefined;
   }
   const provenance = asOptionalRecord(message.provenance);
@@ -107,7 +129,7 @@ function extractRecentConversationText(
   const entry: SessionRecentConversationTurn = {
     ...(typeof parsed?.id === "string" && parsed.id ? { id: parsed.id } : {}),
     role: message.role,
-    text,
+    text: text ?? "",
     ...(timestamp !== undefined ? { timestamp } : {}),
     ...(typeof provenance?.sourceChannel === "string" && provenance.sourceChannel.trim()
       ? { sourceChannel: provenance.sourceChannel.trim() }
@@ -115,6 +137,16 @@ function extractRecentConversationText(
   };
   if (options.includeTurnIdentity) {
     const metadata = asOptionalRecord(message["__openclaw"]);
+    if (typeof metadata?.runId === "string" && metadata.runId.trim()) {
+      entry.runId = metadata.runId;
+    }
+    if (
+      message.role === "user" &&
+      typeof metadata?.steerTargetRunId === "string" &&
+      metadata.steerTargetRunId.trim()
+    ) {
+      entry.steerTargetRunId = metadata.steerTargetRunId;
+    }
     const messageId =
       message.role === "user" ? asOptionalRecord(metadata?.transport)?.messageId : undefined;
     if (typeof messageId === "string" && messageId) {
@@ -134,7 +166,7 @@ function extractRecentConversationText(
       entry.isCompletedAnswer = true;
     }
   }
-  return { entry, isCronDirectDeliveryContext: includeCronDirectDeliveryContext };
+  return { deliveryOnly, isCronDirectDeliveryContext: includeCronDirectDeliveryContext, entry };
 }
 
 /** Select recent text inside the caller's single transcript snapshot. */
@@ -146,25 +178,69 @@ export function readRecentTranscriptConversationText(
 ): SessionRecentConversationTurn[] {
   const limit = Math.max(1, Math.floor(options.limit ?? 10));
   const pageSize = 250;
-  const recent: Array<NonNullable<ReturnType<typeof extractRecentConversationText>>> = [];
-  for (let offset = 0; recent.length < limit; offset += pageSize) {
-    const page = readPage({ maxMessages: pageSize, maxBytes: Number.MAX_SAFE_INTEGER, offset });
-    for (const event of page.events.toReversed()) {
-      const selected = extractRecentConversationText(event.event, options);
-      const entry = selected?.entry;
+  const pending =
+    options.includeTurnIdentity && options.candidateMessageIds
+      ? new Set(options.candidateMessageIds)
+      : undefined;
+  // Reuse the transcript reader's physical-message ceiling. Missing candidates
+  // retain their platform context instead of turning this into an unbounded scan.
+  const maxMessages = pending ? MAX_VISIBLE_MESSAGE_MAX_MESSAGES : Number.POSITIVE_INFINITY;
+  let remainingBytes = MAX_VISIBLE_MESSAGE_MAX_BYTES;
+  const recent: ExtractedRecentConversationText[] = [];
+  scan: for (
+    let offset = 0;
+    offset < maxMessages && (pending ? pending.size > 0 : recent.length < limit);
+    offset += pageSize
+  ) {
+    const page = readPage({
+      maxMessages: Math.min(pageSize, maxMessages - offset),
+      maxBytes: pending ? remainingBytes : Number.MAX_SAFE_INTEGER,
+      offset,
+    });
+    // Never bridge a skipped message: an omitted user may separate this answer
+    // from a candidate. The byte-limited reader can also return older sparse rows.
+    const events = pending
+      ? page.events.slice(page.events.length - page.newestContiguousEventCount)
+      : page.events;
+    for (const event of events.toReversed()) {
+      // Candidates that never reached this session (other people's channel
+      // messages) would otherwise scan the whole bounded tail on every turn.
+      const timestamp = asFiniteNumber(
+        asOptionalRecord(asOptionalRecord(event.event)?.message)?.timestamp,
+      );
       if (
-        entry &&
-        (options.beforeTimestampMs === undefined ||
-          entry.timestamp === undefined ||
-          entry.timestamp < options.beforeTimestampMs) &&
-        (options.minTimestampMs === undefined ||
-          entry.timestamp === undefined ||
-          entry.timestamp >= options.minTimestampMs)
+        pending &&
+        options.minTimestampMs !== undefined &&
+        timestamp !== undefined &&
+        timestamp < options.minTimestampMs
       ) {
-        recent.push(selected!);
-        if (recent.length >= limit) {
+        break scan;
+      }
+      const extracted = extractRecentConversationText(event.event, options);
+      if (
+        extracted &&
+        (options.beforeTimestampMs === undefined ||
+          extracted.entry.timestamp === undefined ||
+          extracted.entry.timestamp < options.beforeTimestampMs) &&
+        (options.minTimestampMs === undefined ||
+          extracted.entry.timestamp === undefined ||
+          extracted.entry.timestamp >= options.minTimestampMs)
+      ) {
+        // Preserve intervening user rows: they prevent unrelated later answers
+        // from suppressing an earlier unanswered candidate.
+        recent.push(extracted);
+        if (extracted.entry.messageId) {
+          pending?.delete(extracted.entry.messageId);
+        }
+        if (pending ? pending.size === 0 : recent.length >= limit) {
           break;
         }
+      }
+    }
+    if (pending) {
+      remainingBytes -= page.serializedBytes;
+      if (remainingBytes <= 0 || page.newestContiguousEventCount < page.scannedMessages) {
+        break;
       }
     }
     if (offset + page.scannedMessages >= page.totalMessages) {
@@ -173,6 +249,10 @@ export function readRecentTranscriptConversationText(
   }
   return recent
     .toReversed()
-    .filter((item) => !options.onlyCronDirectDeliveryContext || item.isCronDirectDeliveryContext)
-    .map((item) => item.entry);
+    .flatMap(({ deliveryOnly, isCronDirectDeliveryContext, entry }) =>
+      (!options.deliveryOnly || deliveryOnly) &&
+      (!options.onlyCronDirectDeliveryContext || isCronDirectDeliveryContext)
+        ? [entry]
+        : [],
+    );
 }

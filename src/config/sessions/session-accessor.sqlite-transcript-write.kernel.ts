@@ -162,7 +162,11 @@ export function appendTranscriptMessageSync<TMessage>(
 
 export function appendTranscriptMessageSnapshotSync<TMessage>(
   scope: SessionTranscriptWriteScope,
-  inputOptions: TranscriptMessageAppendOptions<TMessage>,
+  inputOptions: TranscriptMessageAppendOptions<TMessage> &
+    Pick<
+      import("./session-accessor.types.js").SessionTranscriptTurnMessageAppend,
+      "mentionInvitation"
+    >,
   preparedMessage?: PreparedTranscriptMessageAppend<TMessage>,
   workerOptions?: {
     scheduleProjectionReconcile?: boolean;

@@ -12,12 +12,12 @@ import type { LockedTranscriptMessageAppendOptions } from "../config/sessions/se
 import { assertLegacyTranscriptPreparation } from "../config/sessions/session-transcript-preparation.js";
 import { warnSessionTranscriptPreparationDeprecation } from "../plugins/compat/session-transcript-preparation-deprecation.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { projectSessionTranscriptAppendOptions } from "./session-transcript-append-options.js";
 import {
   formatSessionTranscriptMemoryHitKey,
   type SessionTranscriptMemoryHitKey,
   type SessionTranscriptReadParams,
 } from "./session-transcript-memory-hit.js";
-import { publicTranscriptAppendOptions } from "./session-transcript-public-options.js";
 
 export type InternalSessionTranscriptTarget = {
   agentId: string;
@@ -103,10 +103,10 @@ export async function withProjectedSessionTranscriptWriteLock<
     readMessageFacts: (query) => whileOpen(() => locked.readMessageFacts(query)),
     replaceEvents: (events) => whileOpen(() => locked.replaceEvents(events)),
     appendMessage: (options) =>
-      whileOpen(() => locked.appendMessage(publicTranscriptAppendOptions(options))),
+      whileOpen(() => locked.appendMessage(projectSessionTranscriptAppendOptions(options))),
     appendMessageWithMessageSequence: (options) =>
       whileOpen(() =>
-        locked.appendMessageWithMessageSequence(publicTranscriptAppendOptions(options)),
+        locked.appendMessageWithMessageSequence(projectSessionTranscriptAppendOptions(options)),
       ),
   });
   const runOpen = async (context: TContext) => {
@@ -131,7 +131,7 @@ export async function withProjectedSessionTranscriptWriteLock<
           appendMessage: (options) =>
             whileOpen(() =>
               locked.appendMessage({
-                ...publicTranscriptAppendOptions(options),
+                ...projectSessionTranscriptAppendOptions(options),
                 ...(params.config !== undefined ? { config: params.config } : {}),
               }),
             ),

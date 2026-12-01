@@ -1,4 +1,5 @@
 import { isSessionBoundaryCommandText } from "../../auto-reply/command-detection.js";
+import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import {
   readRecentUserAssistantTextForSession,
@@ -6,12 +7,15 @@ import {
 } from "../../config/sessions/transcript.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 
+const RECENT_HISTORY_CLOCK_SKEW_MS = 10 * 60_000;
+
 /**
  * A platform-selected recent window keeps its own rows, except rows the model
  * already answered as user turns of this session: the conversation (and a
  * native runtime thread fed by it) holds them, so quoting them again on every
- * later turn only duplicates context. Only completed answers cover the preceding
- * request. Changed platform text and requests with incomplete output stay eligible.
+ * later turn only duplicates context. Completed answers cover their admitted run
+ * inputs, or the preceding request when run identity is unavailable. Changed
+ * platform text and requests with incomplete output stay eligible.
  */
 async function omitAnsweredRecentHistory(params: {
   agentId: string;
@@ -20,35 +24,51 @@ async function omitAnsweredRecentHistory(params: {
   storePath: string;
 }): Promise<void> {
   const history = params.ctx.InboundHistory ?? [];
-  let candidates = 0;
-  for (const entry of history) {
-    candidates += entry.messageId ? 1 : 0;
-  }
-  if (candidates === 0) {
+  const candidates = history.filter((entry) => entry.messageId);
+  if (candidates.length === 0) {
     return;
   }
-  // Roughly one user row and one reply per answered turn; a shorter read only keeps rows.
+  const timestamps = candidates.map((entry) => entry.timestamp);
+  // Internal runtime activity is not a channel candidate; follow the selected identities.
+  // A session row is never older than its platform message, give or take clock skew,
+  // so the oldest candidate bounds the lookup.
   const turns = await readRecentUserAssistantTurnsForSession({
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     storePath: params.storePath,
-    limit: candidates * 2,
+    candidateMessageIds: candidates.map((entry) => entry.messageId!),
+    ...(timestamps.every((timestamp) => timestamp !== undefined)
+      ? { minTimestampMs: Math.min(...timestamps) - RECENT_HISTORY_CLOCK_SKEW_MS }
+      : {}),
     includeMessageToolSourceReplies: true,
   });
-  // A reply proves only the user row right before it; earlier rows in the same gap
-  // (a failed turn, or collected extras) stay, since a duplicate beats lost context.
+  // Accepted steering belongs to the completed run even with intervening user rows.
+  // Without that identity, retain the conservative nearest-user fallback: an
+  // unrelated earlier request must not disappear merely because a later one finished.
   const answered = new Map<string, string>();
+  const completedRuns = new Set<string>();
   let replied = false;
+  let unidentifiedReply = false;
   for (let index = turns.length - 1; index >= 0; index--) {
     const turn = turns[index]!;
     if (turn.role === "assistant") {
       replied ||= turn.isCompletedAnswer === true;
+      if (turn.isCompletedAnswer && turn.runId) {
+        completedRuns.add(turn.runId);
+      }
+      unidentifiedReply ||= turn.isCompletedAnswer === true && !turn.runId;
       continue;
     }
-    if (replied && turn.messageId && !answered.has(turn.messageId)) {
+    const runId = turn.steerTargetRunId ?? turn.runId;
+    if (
+      ((replied && (!runId || unidentifiedReply)) || (runId && completedRuns.has(runId))) &&
+      turn.messageId &&
+      !answered.has(turn.messageId)
+    ) {
       answered.set(turn.messageId, turn.text);
     }
     replied = false;
+    unidentifiedReply = false;
   }
   if (answered.size > 0) {
     params.ctx.InboundHistory = history.filter(
@@ -96,7 +116,8 @@ export async function mergeSessionTranscriptContext(params: {
     }
     return;
   }
-  if (!options?.chatWindow) {
+  const hasSeparateRecord = Boolean(params.ctx.SessionKey && params.ctx.SessionKey !== params.sessionKey);
+  if (!options?.chatWindow && !hasSeparateRecord) {
     return;
   }
   if (!agentId) {
@@ -107,17 +128,27 @@ export async function mergeSessionTranscriptContext(params: {
     sessionKey: params.sessionKey,
     storePath: params.storePath,
     limit,
-    includeCronDirectDeliveryContext: true,
-    onlyCronDirectDeliveryContext: true,
-    ...((options.beforeTimestampMs ?? params.ctx.Timestamp) !== undefined
-      ? { beforeTimestampMs: options.beforeTimestampMs ?? params.ctx.Timestamp }
+    ...(options?.chatWindow
+      ? {
+          includeCronDirectDeliveryContext: true,
+          ...(!hasSeparateRecord ? { onlyCronDirectDeliveryContext: true } : {}),
+          ...(hasSeparateRecord ? { includeMessageToolSourceReplies: true } : {}),
+          ...(options.deliveryOnly ? { deliveryOnly: true } : {}),
+        }
       : {}),
-    ...(options.minTimestampMs !== undefined ? { minTimestampMs: options.minTimestampMs } : {}),
+    ...((options?.beforeTimestampMs ?? params.ctx.Timestamp) !== undefined
+      ? { beforeTimestampMs: options?.beforeTimestampMs ?? params.ctx.Timestamp }
+      : {}),
+    ...(options?.minTimestampMs !== undefined ? { minTimestampMs: options.minTimestampMs } : {}),
   });
   if (turns.length === 0) {
     return;
   }
-  const labels = options.senderLabels ?? { assistant: "Assistant", user: "User" };
+  const labels = options?.senderLabels ?? { assistant: "Assistant", user: "User" };
+  if (!options?.chatWindow) {
+    mergeSeparateRecordHistory(params.ctx, turns, labels, limit);
+    return;
+  }
   params.ctx.ChannelStructuredContext = [
     ...(params.ctx.ChannelStructuredContext ?? []),
     {
@@ -142,4 +173,37 @@ export async function mergeSessionTranscriptContext(params: {
       },
     },
   ];
+}
+
+function mergeSeparateRecordHistory(
+  ctx: FinalizedMsgContext,
+  turns: Awaited<ReturnType<typeof readRecentUserAssistantTextForSession>>,
+  labels: { assistant: string; user: string },
+  limit: number,
+) {
+  const history = ctx.InboundHistory ?? [];
+  const messageIds = new Set(history.map((entry) => entry.messageId).filter(Boolean));
+  const textKey = (entry: Pick<HistoryEntry, "body" | "timestamp">) =>
+    entry.timestamp === undefined ? undefined : JSON.stringify([entry.timestamp, entry.body.trim()]);
+  const timestampedText = new Set(history.map(textKey).filter(Boolean));
+  const added: HistoryEntry[] = [];
+  for (const turn of turns) {
+    const messageId = turn.id ? "session:" + turn.id : undefined;
+    const body = turn.text;
+    const key = textKey({ body, timestamp: turn.timestamp });
+    if ((messageId && messageIds.has(messageId)) || (key && timestampedText.has(key))) continue;
+    if (messageId) messageIds.add(messageId);
+    if (key) timestampedText.add(key);
+    added.push({
+      sender: labels[turn.role] + (turn.sourceChannel ? " (" + turn.sourceChannel + ")" : ""),
+      body,
+      ...(messageId ? { messageId } : {}),
+      ...(turn.timestamp === undefined ? {} : { timestamp: turn.timestamp }),
+    });
+  }
+  if (added.length) {
+    ctx.InboundHistory = [...history, ...added]
+      .toSorted((left, right) => (left.timestamp ?? 0) - (right.timestamp ?? 0))
+      .slice(-limit);
+  }
 }

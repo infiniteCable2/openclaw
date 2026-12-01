@@ -2,10 +2,12 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
+import { assertAgentInitializationComplete } from "../../config/sessions/agent-initialization.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadReplySessionInitializationSnapshot } from "../../config/sessions/session-accessor.reset.js";
-import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
+import type { SessionAdmissionTransition } from "../../config/sessions/session-admission-transition.types.js";
+import { buildNewSessionCreationFields } from "../../config/sessions/session-diff-baseline-capture.js";
 import { resolveSessionKey } from "../../config/sessions/session-key.js";
 import {
   composeSessionSourceAssertion,
@@ -25,8 +27,11 @@ import {
   readConversationPrivateAudience,
 } from "../../sessions/conversation-private-audience.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
+import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
+import { cancelSelfSnooze } from "../../sessions/session-self-snooze.js";
 import type { FinalizedRuntimeMsgContext } from "../templating.js";
 import { shouldBypassAcpDispatchForCommand } from "./dispatch-acp-command-bypass.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
@@ -52,6 +57,7 @@ export type InitSessionStateParams = {
   ctx: FinalizedRuntimeMsgContext;
   expectedExistingSessionId?: string;
   recordedSessionActivity?: InternalGetReplyOptions["recordedSessionActivity"];
+  inputOwnedByRecorder?: boolean;
   pinExpectedExistingSession?: boolean;
   newlyCreatedSessionId?: string;
   requestedSessionId?: string;
@@ -91,7 +97,7 @@ export function prepareReplySessionCreation(
     audience,
     patch: {
       ...(!entry && params.ctx.SessionCreation
-        ? buildSessionCreationStamp(params.ctx.SessionCreation)
+        ? buildNewSessionCreationFields(params.ctx.SessionCreation)
         : {}),
       ...(audience ? { visibility: "draft" as const } : {}),
     },
@@ -103,6 +109,42 @@ export function prepareReplySessionCreation(
       }
     },
   };
+}
+
+export async function loadReplySessionInitializationForAttempt(
+  target: Parameters<typeof loadReplySessionInitializationSnapshot>[0],
+  params: InitSessionStateParams,
+  attemptContext: InitSessionStateAttemptContext,
+  mainSessionKey: string,
+) {
+  const snapshot = await loadReplySessionInitializationSnapshot(target, {
+    reader: resolveInitializationSessionReader(params, attemptContext),
+    includeLifecycle: true,
+    assertCurrent: () => {
+      params.assertSourceCurrent?.();
+      params.signal?.throwIfAborted();
+    },
+  });
+  assertAgentInitializationComplete(snapshot.readEntry(mainSessionKey));
+  return snapshot;
+}
+
+export function acknowledgeCommittedReplyInitialization(
+  params: Pick<InitSessionStateParams, "replyOperation" | "inputOwnedByRecorder">,
+  target: Pick<InitSessionStateAttemptContext, "agentId" | "storePath" | "sessionKey">,
+  transition: SessionAdmissionTransition,
+  isUserInput: boolean,
+) {
+  // Gateway/recorded inputs transfer custody upstream, not again at dispatch.
+  // Plain channel inputs without a recorder are accepted by this initialization.
+  if (isUserInput && !params.inputOwnedByRecorder) {
+    cancelSelfSnooze(target);
+  }
+  return acknowledgeReplySessionTransition(
+    params.replyOperation,
+    transition,
+    captureSessionTarget({ ...target, storeScope: target.storePath }),
+  );
 }
 
 export function assertReplySessionInitializationAllowed(
@@ -184,7 +226,7 @@ export async function resolveInitSessionStateAttemptContext(
   };
 }
 
-export function resolveInitializationSessionReader(
+function resolveInitializationSessionReader(
   params: InitSessionStateParams,
   attemptContext: InitSessionStateAttemptContext,
 ) {
@@ -291,6 +333,7 @@ export function resolveReplySessionInitializationOptions(
     providerReviewAcknowledgment: opts?.providerReviewAcknowledgment,
     replyOperation: opts?.replyOperation,
     recordedSessionActivity: opts?.recordedSessionActivity,
+    inputOwnedByRecorder: opts?.userTurnTranscriptRecorder !== undefined,
     ...(opts?.expectedExistingSessionId
       ? { expectedExistingSessionId: opts.expectedExistingSessionId }
       : {}),

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { PreparedAgentRunAdmission } from "../../agents/admitted-run-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureAgentRunLifecycleGeneration } from "../../infra/agent-events.js";
@@ -10,6 +11,7 @@ import {
   progressCardRefreshRunProjection,
 } from "../../sessions/input-provenance.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { readRunReplyOrigin } from "./agent-runner-admission.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import { resolveReplySessionEventDelivery } from "./reply-operation-run-state.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
@@ -30,6 +32,7 @@ export function registerAgentTurnExecutionContext(
   if (params.sessionKey) {
     registerAgentRunContext(runId, {
       sessionKey: params.sessionKey,
+      ...readRunReplyOrigin(params.sessionCtx),
       ...(params.followupRun.run.sessionId ? { sessionId: params.followupRun.run.sessionId } : {}),
       agentId: params.followupRun.run.agentId,
       lifecycleGeneration,
@@ -38,10 +41,15 @@ export function registerAgentTurnExecutionContext(
       ...progressCardRefreshRunProjection(params.followupRun.run.inputProvenance),
       // Scheduled checks must not replace foreground status; their authored results still publish.
       ...(isCronExecutionInputProvenance(params.followupRun.run.inputProvenance)
-        ? { projectSessionActive: false, projectSessionLifecycle: false }
+        ? { projectSessionActive: false, projectSessionLifecycle: false, preserveSessionActivity: true }
         : {}),
       completionSource: params.completionSource,
+      ...(params.opts?.onRestartResumeSaved &&
+      params.opts.sourceReplyDeliveryMode !== "message_tool_only"
+        ? { onRestartResumeSaved: AsyncLocalStorage.bind(params.opts.onRestartResumeSaved) }
+        : {}),
       sessionEventDelivery: resolveReplySessionEventDelivery(params.opts, params.followupRun.run),
+      sessionEventScheduledOrigin: params.followupRun.run.internalEventExecution?.scheduledOrigin,
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { withCommandSenderAuthority } from "../auto-reply/command-sender-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PairedDeviceTokenIdentity } from "../infra/device-pairing-core.types.js";
@@ -14,6 +15,7 @@ import { onUserProfilesChanged } from "../state/user-profile-events.js";
 import type {
   UserChannelAuthorization,
   UserChannelAuthorizationReference,
+  UserChannelAuthorizationPolicy,
   UserChannelIdentity,
 } from "../state/user-profiles.types.js";
 import type { GatewayOperatorAccessAuthority } from "./operator-access-policy.types.js";
@@ -79,6 +81,11 @@ export async function prepareGatewayPairedDeviceProfileBinding(
   credential: PairedDeviceTokenIdentity,
   scopes: readonly string[],
   assertCurrent: () => void,
+  saved?: {
+    reference: UserChannelAuthorizationReference;
+    policy: UserChannelAuthorizationPolicy;
+    grant: UserChannelAuthorization["grant"];
+  },
 ): Promise<GatewayPairedDeviceProfileBinding | undefined> {
   assertCurrent();
   const identity = Object.freeze({
@@ -106,10 +113,17 @@ export async function prepareGatewayPairedDeviceProfileBinding(
     // Observe this exact credential before any worker lookup can yield. A
     // revoke-and-restore while preparing the person cannot revive admission.
     watcher = watchPairedDeviceProfile(credential, scopes, new WeakRef(check));
-    linked = await prepareUserChannelIdentityAuthority(identity);
+    linked = await prepareUserChannelIdentityAuthority(
+      saved ? { authorizationId: saved.reference.id, policy: saved.policy } : identity,
+    );
     assertCurrent();
     check();
-    if (!linked) {
+    if (
+      !linked ||
+      (saved &&
+        (linked.linked.authorization?.subject !== userChannelIdentitySubject(identity) ||
+          !isDeepStrictEqual(linked.linked.authorization.grant, saved.grant)))
+    ) {
       watcher.release();
       return undefined;
     }
@@ -131,6 +145,13 @@ export async function prepareGatewayPairedDeviceProfileBinding(
         return authorizations.get(binding);
       },
     });
+    if (saved) {
+      authorizations.set(binding, Object.freeze({
+        reference: saved.reference,
+        subject: userChannelIdentitySubject(identity),
+        grant: saved.grant,
+      }));
+    }
     return binding;
   } catch (error) {
     watcher?.release();

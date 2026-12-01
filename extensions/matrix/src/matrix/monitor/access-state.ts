@@ -58,6 +58,7 @@ function normalizeMatrixEntry(raw?: string | null): string | null {
 // This verifies the Matrix account identity, not device cross-signing or room privacy.
 const matrixIngressIdentity = defineStableChannelIngressIdentity({
   key: "sender-id",
+  // The homeserver authenticates event senders (federation signatures); names never match here.
   authentication: "verified",
   normalize: normalizeMatrixEntry,
   resolveParticipant: resolveMatrixSenderParticipant,

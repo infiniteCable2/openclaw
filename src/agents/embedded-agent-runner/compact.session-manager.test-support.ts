@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import type { SessionManager } from "../sessions/session-manager.js";
 
 export function createCompactionSessionManagerMock(messages: unknown[]) {
@@ -6,6 +7,7 @@ export function createCompactionSessionManagerMock(messages: unknown[]) {
     getSessionTarget: () => ({ ...target }),
     getTranscriptSnapshotVersion: vi.fn<SessionManager["getTranscriptSnapshotVersion"]>(),
     buildSessionContext: vi.fn(() => ({ messages })),
+    [sessionManagerReadTranscriptBranch]: () => [],
   });
   return {
     open: vi.fn(open),

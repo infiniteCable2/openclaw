@@ -57,8 +57,8 @@ describe("Matrix sync admission", () => {
           account_data: { events: [] },
         },
       };
-      await monitor.admitSync(sync, { hasSavedSync: true });
-      await monitor.admitSync(sync, { hasSavedSync: true });
+      await monitor.admitSync(sync, { hasSavedSync: true, cached: false });
+      await monitor.admitSync(sync, { hasSavedSync: true, cached: false });
       expect(await queue.listPending()).toMatchObject([
         {
           id: "$ciphertext",
@@ -135,6 +135,7 @@ describe("Matrix sync admission", () => {
         sync.rooms.join[roomId]!.timeline!.events.push(...later);
         await first.admitSync(sync, {
           hasSavedSync: true,
+          cached: false,
         });
         first.start();
         await first.waitForIdle();
@@ -169,6 +170,7 @@ describe("Matrix sync admission", () => {
         await retry.waitForIdle();
         await retry.admitSync(matrixSyncResponse("replay", roomId, event, "previous"), {
           hasSavedSync: true,
+          cached: false,
         });
         await retry.waitForIdle();
         expect(dispatch.mock.calls.map(([, raw]) => raw.event_id)).toEqual([
@@ -209,7 +211,7 @@ describe("Matrix sync admission", () => {
       dispatch,
     });
     try {
-      await monitor.admitSync(sync, { hasSavedSync: true });
+      await monitor.admitSync(sync, { hasSavedSync: true, cached: false });
       monitor.start();
       await monitor.waitForIdle();
       expect(dispatch).toHaveBeenCalledTimes(1);
@@ -262,6 +264,7 @@ describe("Matrix sync admission", () => {
     });
     await initial.admitSync(matrixSyncResponse("initial", roomId, event, "previous"), {
       hasSavedSync: true,
+      cached: false,
     });
     initial.start();
     await initial.waitForIdle();
@@ -293,6 +296,7 @@ describe("Matrix sync admission", () => {
     try {
       await monitor.admitSync(matrixSyncResponse("active", roomId, plain("$active"), "previous"), {
         hasSavedSync: true,
+        cached: false,
       });
       monitor.start();
       await started.promise;
@@ -300,6 +304,7 @@ describe("Matrix sync admission", () => {
       clock.mockReturnValue(now + 2_000);
       await monitor.admitSync(matrixSyncResponse("tail", roomId, plain("$tail"), "previous"), {
         hasSavedSync: true,
+        cached: false,
       });
       await vi.waitFor(async () => {
         expect(await queue.listPending()).toMatchObject([
@@ -347,6 +352,7 @@ describe("Matrix sync admission", () => {
     try {
       await monitor.admitSync(matrixSyncResponse("stop", roomId, event, "previous"), {
         hasSavedSync: true,
+        cached: false,
       });
       monitor.start();
       await started.promise;
@@ -394,7 +400,7 @@ describe("Matrix sync admission", () => {
         },
       };
       const first = createMatrixIngressMonitor(params);
-      await first.admitSync(sync, { hasSavedSync: true });
+      await first.admitSync(sync, { hasSavedSync: true, cached: false });
       await first.stop();
       if (headState === "claimed") {
         await queue.claim("$a-second", { ownerId: "2147483647:0:dead-worker" });
@@ -404,7 +410,7 @@ describe("Matrix sync admission", () => {
       try {
         await restarted.admitSync(
           matrixSyncResponse("second-batch", roomId, { ...event, event_id: "$0-third" }, "next"),
-          { hasSavedSync: true },
+          { hasSavedSync: true, cached: false },
         );
         restarted.start();
         await restarted.waitForIdle();

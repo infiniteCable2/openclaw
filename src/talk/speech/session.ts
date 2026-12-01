@@ -163,6 +163,11 @@ export async function startSpeechSession(
   const lifecycle = createSpeechSessionLifecycle({
     logger: params.logger,
     logScope: `${params.surface.logScope} ${agentLogScope}`,
+    drainInput: () => {
+      if (realtimeReady && !openingAudio && params.config.inputEndMode !== "client") {
+        transcriptionInput.drainAudio(params.transport.drainInput?.());
+      }
+    },
     fence() {
       stopped = true;
       activity.close();
@@ -694,9 +699,12 @@ export async function startSpeechSession(
       await racePromiseWithAbortSignal(params.connectionPreparation.ready(), params.signal);
     }
     assertStarting();
+    if (!openingAudio) {
+      params.transport.drainInput?.();
+    }
   } catch (error) {
     try {
-      await stop();
+      await stop(false);
     } catch (cleanupError) {
       throw new AggregateError(
         [error, cleanupError],

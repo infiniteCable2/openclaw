@@ -126,7 +126,7 @@ export type TranscriptReportCommit = {
   committed: boolean;
   projectionNeedsReconcile: boolean;
   deferred?: true;
-  cliHistoryChanged?: boolean;
+  assistantUpdate?: { messageId: string; messageSeq?: number; lifecycleRevision?: string };
   abortedPartial?: AbortedSessionTranscriptPartialResult;
   sessionEntryChanged?: boolean;
   /** Exact committed target; metadata-only wakeups never re-resolve a caller's selector. */
@@ -165,7 +165,7 @@ export type TranscriptReportWorkerOperations = {
   };
   prepare: {
     input: TranscriptReportSelection;
-    output: Result<PreparedTranscriptReport, TranscriptAppendRefusal>;
+    output: Result<PreparedTranscriptReport | "cold", TranscriptAppendRefusal>;
   };
   append: {
     input: Extract<SelectedTranscriptReport, { kind: "custom" }>;

@@ -4,16 +4,21 @@ import { listAgentIds } from "../agents/agent-scope-config.js";
 import { resolveAgentConversationMode } from "../config/agent-conversation-mode.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { prepareSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
+import type {
+  createSessionTranscriptFactsBackfill,
+  SessionTranscriptFactsBackfill,
+} from "../config/sessions/session-transcript-facts-backfill.js";
 import {
   runSessionStartupMigration,
   type SessionStartupMigrationLogger,
 } from "../config/sessions/startup-migration-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
-import {
-  assertExistingDatabaseIdentity,
-  readDatabasePathIdentitySync,
-} from "../infra/sqlite-worker-identity.js";
+import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { getSqliteDatabaseAdmissionSourceForPath } from "../infra/sqlite-database-admission.js";
+import { assertExistingDatabaseIdentity, readDatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
+import { getCommandLaneSnapshot } from "../process/command-queue.js";
+import { CommandLane } from "../process/lanes.js";
 import {
   captureAgentDatabaseAdmission,
   readAgentDatabaseAdmissionRefusal,
@@ -27,6 +32,7 @@ import {
 } from "../state/openclaw-agent-db.paths.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateReadContext } from "../state/openclaw-state-worker-context.js";
+import { scheduleGatewayIdleTask } from "./server-idle-task.js";
 import { measureStartup, type GatewayStartupTrace } from "./server-startup-trace.js";
 
 type SessionMigrationDeps = {
@@ -37,7 +43,85 @@ type SessionMigrationDeps = {
 export type PreparedStartupSessionDatabase = {
   database: OpenClawAgentDatabaseOptions & { path: string };
   assertCurrent: () => void;
+  backfillSource: Pick<
+    Parameters<typeof createSessionTranscriptFactsBackfill>[0],
+    "assertCurrent" | "readCustody"
+  >;
 };
+
+export type GatewaySessionFactsBackfillScheduler = (
+  databases: readonly PreparedStartupSessionDatabase[],
+) => void;
+
+/** Normal and deferred admission share one pass per physical database per Gateway. */
+export function createGatewaySessionFactsBackfillScheduler(params: {
+  scheduler: GatewayScheduler;
+  signal: AbortSignal;
+  waitForReady?: () => Promise<void>;
+  log: SessionStartupMigrationLogger;
+}): GatewaySessionFactsBackfillScheduler {
+  const scheduled = new Set<string>();
+  return (databases) => {
+    for (const { database, backfillSource } of databases) {
+      if (scheduled.has(database.path)) {
+        continue;
+      }
+      // Same-ID jobs replace queued ticks, but cannot replace an already running pass.
+      scheduled.add(database.path);
+      let complete = false;
+      let delayMs = 250;
+      let backfill: SessionTranscriptFactsBackfill | undefined;
+      let deferrals = 0;
+      scheduleGatewayIdleTask({
+        id: `maintenance:transcript-facts:${database.path}`,
+        scheduler: params.scheduler,
+        delayMs: 250,
+        repeatDelayMs: () => delayMs,
+        retryDelayMs: 1_000,
+        waitForReady: params.waitForReady,
+        isClosing: () => complete || params.signal.aborted,
+        // Resumed turns stay active in this lane for hours; only recovery work still
+        // waiting for a slot defers the pass. Record a long wait instead of parking silently.
+        isBusy: () => {
+          const queued = getCommandLaneSnapshot(CommandLane.RestartRecovery).queuedCount;
+          if (queued === 0) {
+            deferrals = 0;
+            return false;
+          }
+          if (++deferrals === 60) {
+            params.log.info(
+              `session: transcript facts backfill waiting for ${queued} queued restart-recovery turn(s)`,
+            );
+          }
+          return true;
+        },
+        log: params.log,
+        errorMessage: "Transcript facts backfill failed",
+        run: async (signal) => {
+          signal.throwIfAborted();
+          params.signal.throwIfAborted();
+          backfillSource.assertCurrent();
+          if (!backfill) {
+            const { createSessionTranscriptFactsBackfill } =
+              await import("../config/sessions/session-transcript-facts-backfill.js");
+            backfill = createSessionTranscriptFactsBackfill({
+              database,
+              ...backfillSource,
+              signal: AbortSignal.any([signal, params.signal]),
+              log: params.log,
+            });
+          }
+          // Foreground arrivals can wait for the publication, including preparation/reply.
+          // An indivisible cold read can exceed the native budget; pacing limits average duty.
+          ({ complete, delayMs } = await backfill.runBatch());
+          if (complete) {
+            backfill = undefined;
+          }
+        },
+      });
+    }
+  };
+}
 
 /** Validate logical branch owners before startup can create roots or adopt history. */
 async function assertConversationBranchStoresSupported(params: {
@@ -114,24 +198,53 @@ export async function prepareGatewayStartupSessions(params: {
 }): Promise<PreparedStartupSessionDatabase[]> {
   await assertConversationBranchStoresSupported(params);
   const databases: PreparedStartupSessionDatabase[] = [];
-  const retainDatabase = (database: OpenClawAgentDatabaseOptions) => {
+  const retainDatabase = async (
+    database: OpenClawAgentDatabaseOptions,
+    newlyCreated = false,
+  ) => {
     params.assertCurrent?.();
-    const identity = readDatabasePathIdentitySync(resolveOpenClawAgentSqlitePath(database));
+    const location = resolveOpenClawAgentSqlitePath(database);
+    const source = getSqliteDatabaseAdmissionSourceForPath(location);
+    // A branch root may have created its database after the normal startup handoff.
+    const identity = source
+      ? { ...source.identity, canonicalPath: source.canonicalPath }
+      : newlyCreated
+        ? await readDatabasePathIdentity(location)
+        : undefined;
+    params.signal?.throwIfAborted();
+    params.assertCurrent?.();
+    if (!identity) {
+      throw new Error("Startup session database admission was not retained");
+    }
     const state = captureOpenClawStateReadContext(resolveOpenClawStateSqlitePath(database.env));
     const assertAdmitted = captureAgentDatabaseAdmission(database.agentId, { env: database.env });
+    const assertCurrent = () => {
+      state.admission.assertCurrent();
+      assertAdmitted();
+    };
     databases.push({
       database: { ...database, path: identity.canonicalPath },
       assertCurrent: () => {
-        state.admission.assertCurrent();
-        assertAdmitted();
+        assertCurrent();
         assertExistingDatabaseIdentity(identity.canonicalPath, identity.key, identity.birthtime);
+      },
+      backfillSource: {
+        assertCurrent,
+        readCustody: [
+          {
+            sourcePath: identity.canonicalPath,
+            candidates: [
+              { path: identity.canonicalPath, physicalPath: identity.canonicalPath, identity },
+            ],
+          },
+        ],
       },
     });
   };
   await runSessionStartupMigration({
     ...params,
     handoffDatabase: async (database) => {
-      retainDatabase(database);
+      await retainDatabase(database);
     },
   });
   for (const agentId of listAgentIds(params.cfg)) {
@@ -216,7 +329,7 @@ export async function prepareGatewayStartupSessions(params: {
     });
     assertCurrent();
     if (!admitted) {
-      retainDatabase({ agentId: physical.agentId ?? agentId, env, path: physical.path });
+      await retainDatabase({ agentId: physical.agentId ?? agentId, env, path: physical.path }, true);
     }
   }
   return databases;

@@ -318,7 +318,7 @@ export type ReplyPayloadMetadata = {
   commandReply?: true;
   /** Inline acknowledgements accompany a model turn and do not own another command input. */
   inlineCommandReply?: true;
-  /** A read-only status command exchange belongs in history, not model context. */
+  /** A status or fast approval exchange belongs in history, not model context. */
   contextFreeCommand?: true;
   /** Host-owned acknowledgement after this final payload is confirmed delivered. */
   onFinalDeliverySuccess?: () => void;
@@ -345,7 +345,7 @@ export type ReplyPayloadMetadata = {
   };
   /** The final-dispatch owner joins cleanup to the core dispatcher's settled receipt. */
   pendingFinalDeliveryCleanup?: { preserveActivity?: boolean };
-  /** replyToId existed before reply threading could inject an implicit target. */
+  /** Explicit quote identity; false retains a producer-selected implicit reply target. */
   replyToIdExplicit?: boolean;
   /** The host's single-use reply policy already consumed its target. */
   replyTargetSuppressed?: true;
@@ -424,6 +424,14 @@ export function setReplyPayloadMetadata<T extends object>(
 
 export function getReplyPayloadMetadata(payload: object): ReplyPayloadMetadata | undefined {
   return replyPayloadMetadata.get(payload);
+}
+
+export function hasExplicitReplyTarget(payload: ReplyPayload): boolean {
+  return Boolean(
+    getReplyPayloadMetadata(payload)?.replyToIdExplicit ||
+    payload.replyToTag ||
+    payload.replyToCurrent,
+  );
 }
 
 /** Remove only recorded normalization decoration when appending a preview chunk. */
@@ -547,7 +555,8 @@ export function copyReplyPayloadMetadata<T extends object>(source: object, paylo
 
 export function retainSilentFinalPayloads(payloads: readonly ReplyPayload[]): ReplyPayload[] {
   return payloads.flatMap((payload) => {
-    if (payload.isError) {
+    // Silence belongs to the last input; an earlier steered input keeps its answer.
+    if (payload.isError || getReplyPayloadMetadata(payload)?.precedingInputAnswer) {
       return [payload];
     }
     const nonTextPayload = { ...payload, text: undefined };

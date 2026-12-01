@@ -7,6 +7,7 @@ import {
 } from "../../sessions/model-overrides.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
+import { forkCliHistoryBoundary } from "./cli-history-boundary.js";
 import { forkCliSessionBindings } from "./cli-session-binding.js";
 import type {
   ForkSessionEntryFromParentTargetResult,
@@ -27,8 +28,12 @@ import {
   resolveParentForkSourceTranscript,
   type ParentForkSourceTranscript,
 } from "./session-accessor.sqlite-parent-fork.js";
+import {
+  hydrateSqliteParentForkEvent,
+  planSqliteParentForkSource,
+} from "./session-accessor.sqlite-parent-plan.js";
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
-import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-state.js";
+import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-publication.js";
 import {
   formatLegacySqliteSessionMarkerForScope,
   type ResolvedSqliteScope,
@@ -229,14 +234,17 @@ function forkSessionEntryInTransaction(
     return { result: { status: "failed" } };
   }
   assertModelSelectionUnlocked(freshParent, MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
-  const source = resolveParentForkSourceTranscript(
-    loadTranscriptEventsFromDatabase(writeDatabase, freshParent.sessionId),
-    params.forkFrom,
+  const source = planSqliteParentForkSource(writeDatabase, freshParent.sessionId, params.forkFrom);
+  const decision = planParentForkDecision(
+    freshParent,
+    estimateParentForkPromptTokens(source, (event) =>
+      hydrateSqliteParentForkEvent(writeDatabase, freshParent.sessionId, event),
+    ),
+    {
+      maxTokens: params.maxTokens,
+      preferTranscriptEstimate: params.forkFrom === "last-completed",
+    },
   );
-  const decision = planParentForkDecision(freshParent, estimateParentForkPromptTokens(source), {
-    maxTokens: params.maxTokens,
-    preferTranscriptEstimate: params.forkFrom === "last-completed",
-  });
   if (decision.status === "skip") {
     return { skip: { decision, base: freshBase, parentEntry: freshParent } };
   }
@@ -266,6 +274,10 @@ function forkSessionEntryInTransaction(
     totalTokensFresh: false,
     totalTokensVersion: undefined,
     cliSessionBindings: params.forkFrom === "last-completed" ? undefined : cliSessionBindings,
+    cliHistoryBoundary:
+      params.forkFrom === "last-completed"
+        ? undefined
+        : forkCliHistoryBoundary(freshParent, fork.transcript.sessionId),
     cliSessionIds: undefined,
     claudeCliSessionId: undefined,
   };
@@ -310,15 +322,14 @@ function forkSqliteParentTranscriptInTransaction(
   }
   const source =
     params.source === undefined
-      ? resolveParentForkSourceTranscript(
-          loadTranscriptEventsFromDatabase(database, params.parentEntry.sessionId),
-          params.forkFrom,
-        )
+      ? planSqliteParentForkSource(database, params.parentEntry.sessionId, params.forkFrom)
       : params.source;
   if (!source) {
     return { status: "failed" };
   }
-  const limitDecision = resolveParentForkLimitDecision(params, source);
+  const readEvent = (event: Parameters<typeof hydrateSqliteParentForkEvent>[2]) =>
+    hydrateSqliteParentForkEvent(database, params.parentEntry.sessionId, event);
+  const limitDecision = resolveParentForkLimitDecision(params, source, readEvent);
   if (limitDecision) {
     return { status: "too-large", decision: limitDecision };
   }
@@ -338,7 +349,15 @@ function forkSqliteParentTranscriptInTransaction(
   appendTranscriptEventsInTransaction(
     database,
     targetScope,
-    buildForkedChildTranscriptEvents({ parentSessionFile, source, targetSessionId: sessionId }),
+    (function* () {
+      for (const event of buildForkedChildTranscriptEvents({
+        parentSessionFile,
+        source,
+        targetSessionId: sessionId,
+      })) {
+        yield readEvent(event);
+      }
+    })(),
   );
   return {
     status: "created",

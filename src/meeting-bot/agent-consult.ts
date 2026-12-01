@@ -194,6 +194,14 @@ async function consultMeetingAgent(
       runIdPrefix: `${params.surface.id}:${params.meetingSessionId}`,
       spawnedBy: requesterSessionKey,
       contextMode: "fork",
+      runner:
+        params.onSpeakableText ||
+        params.onRunControl ||
+        speechExpressionContext ||
+        params.speechExpressionCaptureOnly ||
+        params.images?.length
+          ? "embedded"
+          : "agent-turn",
       args: params.args,
       images: params.images,
       toolBindings: params.toolBindings,

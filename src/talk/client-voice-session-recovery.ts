@@ -36,6 +36,7 @@ export async function recoverStaleClientVoiceSessions(
   // A new voice session remains a retry point, but channel I/O is detached so a
   // stalled adapter cannot block stale-session recovery.
   const physicalSource = captureClientVoiceSessionSource(params.agentId);
+  await physicalSource.prepare();
   owner.retryAgent(params.agentId, {
     config: params.config,
     source: physicalSource,

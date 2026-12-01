@@ -1,6 +1,7 @@
 import { resolveUserMessages } from "../../shared/user-messages.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 /** Active-run queue admission for prepared reply turns. */
+import type { GetReplyOptions } from "../get-reply-options.types.js";
 import type { ReplyPayload } from "../types.js";
 import type { QueueSettings } from "./queue/types.js";
 
@@ -14,6 +15,21 @@ export function buildReplyRunShuttingDownPayload(language?: string): ReplyPayloa
       previousRunStillShuttingDown: true,
     },
   );
+}
+
+export function prepareQueuedOriginDelivery(opts: GetReplyOptions | undefined) {
+  return {
+    deliveryCorrelations: opts?.queuedDeliveryCorrelations,
+    prepareQueuedOriginReply: opts?.prepareQueuedOriginReply,
+    queuedOriginReply: opts?.queuedOriginReply,
+    ...(opts && "onQueuedFollowupReplyBatch" in opts
+      ? {
+          queuedFollowupReplyDisposition: opts.onQueuedFollowupReplyBatch
+            ? { kind: "deliver" as const, deliver: opts.onQueuedFollowupReplyBatch }
+            : { kind: "drop" as const, reason: "source-unavailable" as const },
+        }
+      : {}),
+  };
 }
 
 /** Waits for admitted active work and returns guidance if it still has not settled. */

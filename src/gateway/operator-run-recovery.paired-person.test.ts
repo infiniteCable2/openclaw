@@ -41,28 +41,23 @@ describe("restart recovery paired person authority", () => {
           version: 1,
           id: expect.any(String),
         });
-        const mutableSnapshot =
-          change === "mutable device" ? structuredClone(fixture.snapshot) : fixture.snapshot;
+        if (change === "mutable device") {
+          const snapshot = structuredClone(fixture.snapshot);
+          expectDefined(snapshot.device, "original device").deviceId = "replacement-device";
+          await expect(
+            restoreGatewayOperatorSource({
+              snapshot,
+              context: fixture.context,
+              assertCurrent: () => {},
+            }),
+          ).rejects.toThrow();
+          return;
+        }
         const restored =
-          change === "mutable device"
-            ? await restoreGatewayOperatorSource({
-                snapshot: mutableSnapshot,
-                context: fixture.context,
-                assertCurrent: () => {},
-              })
-            : change === "while retained"
-              ? expectDefined(await fixture.restore(), "original person")
-              : undefined;
+          change === "while retained"
+            ? expectDefined(await fixture.restore(), "original person")
+            : undefined;
         try {
-          restored?.authority.assertCurrent();
-          if (change === "mutable device") {
-            expectDefined(mutableSnapshot.device, "original device").deviceId =
-              "replacement-device";
-            expect(expectDefined(restored, "original source").authority.assertCurrent).toThrow(
-              /binding changed/,
-            );
-            return;
-          }
           const identity = {
             channelId: "gateway",
             accountId: "paired-device",
@@ -74,10 +69,7 @@ describe("restart recovery paired person authority", () => {
           }
           if (restored) {
             expect(restored.authority.signal?.aborted).toBe(true);
-            expect(restored.authority.assertCurrent).toThrow(/operator authority changed/);
-            expect(restored.authority.signal?.reason).toMatchObject({
-              cause: expect.objectContaining({ message: expect.stringMatching(/binding changed/) }),
-            });
+            expect(() => restored.authority.signal?.throwIfAborted()).toThrow(/binding changed/);
           } else {
             await expect(fixture.restore()).rejects.toThrow(/binding changed/);
           }

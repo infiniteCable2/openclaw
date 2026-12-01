@@ -302,6 +302,7 @@ function isTranscriptReceipt(value: unknown): value is SessionTranscriptAuthorit
           !Number.isSafeInteger(row.unchangedPrefix.beforeRawSeq) ||
           Number(row.unchangedPrefix.beforeRawSeq) < 0)) ||
       (row.projectionReady !== undefined && row.projectionReady !== true) ||
+      (row.hasMessages !== undefined && typeof row.hasMessages !== "boolean") ||
       (row.lastMessagePreview !== undefined &&
         row.lastMessagePreview !== null &&
         typeof row.lastMessagePreview !== "string") ||

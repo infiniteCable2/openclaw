@@ -6,6 +6,7 @@ import type { SpeechConnectionPreparation } from "./types.js";
 export function createSpeechSessionLifecycle(params: {
   logger: RuntimeLogger;
   logScope: string;
+  drainInput?: () => void;
   fence: () => void;
   closeTranscription: () => void | Promise<void>;
   stopWaiting: () => Promise<void>;
@@ -35,9 +36,16 @@ export function createSpeechSessionLifecycle(params: {
     resources.closeConnectionPreparation,
   ]);
 
-  const stop = async () => {
+  const stop = async (drainInput = true) => {
     if (!fenced) {
       fenced = true;
+      if (drainInput) {
+        try {
+          params.drainInput?.();
+        } catch (error) {
+          params.logger.warn(`${params.logScope} input drain failed: ${formatErrorMessage(error)}`);
+        }
+      }
       params.connectionPreparation?.cancel();
       params.fence();
     }
@@ -94,7 +102,7 @@ export function createSpeechSessionLifecycle(params: {
     }
   };
   const stopAfterFailure = (source: string) => {
-    void stop().catch((error: unknown) => {
+    void stop(false).catch((error: unknown) => {
       params.logger.warn(
         `${params.logScope} ${source} cleanup failed: ${formatErrorMessage(error)}`,
       );

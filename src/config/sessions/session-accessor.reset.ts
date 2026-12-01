@@ -1,5 +1,6 @@
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
+import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
 import { clearAllCliSessions } from "./cli-session-binding.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
 import { createReplySessionInitializationRevision } from "./session-accessor.entry-mutation.js";
@@ -226,6 +227,7 @@ export async function commitReplySessionInitialization(params: {
     }
     let staleCommit: SessionEntry | null | undefined;
     let usedMemoryBackend = false;
+    let writtenSource: AgentDatabaseExecutionFileIdentity | undefined;
     let committedSessionEntry = sessionEntry;
     let beforeEntryMutationDone = false;
     const descriptor: ReplySessionInitializationUpsertDescriptor = {
@@ -295,6 +297,9 @@ export async function commitReplySessionInitialization(params: {
     }
     try {
       const mutation = {
+        onLifecycleCommitted: (committedSource?: AgentDatabaseExecutionFileIdentity) => {
+          writtenSource = committedSource;
+        },
         creationSource: params.creationSource,
         activeSessionKey: params.activeSessionKey,
         agentId: params.agentId,
@@ -489,6 +494,7 @@ export async function commitReplySessionInitialization(params: {
     if (!usedMemoryBackend) {
       // Reply preparation shares ordinary writes' maintenance owner, never forced cleanup.
       kickSessionEntryMaintenanceAfterWrite({
+        source: writtenSource,
         activeSessionKey: params.activeSessionKey,
         archiveDirectory: resolveSqliteTranscriptArchiveDirectory(captured),
         maintenanceConfig: params.maintenanceConfig,

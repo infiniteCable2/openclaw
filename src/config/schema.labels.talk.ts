@@ -1,4 +1,5 @@
 export const TALK_FIELD_LABELS: Record<string, string> = {
+  "talk.transcription.provider": "Talk Transcription Provider",
   talk: "Talk",
   "talk.agentId": "Talk Agent",
   "talk.speechLocale": "Talk Speech Locale",

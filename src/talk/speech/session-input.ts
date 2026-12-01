@@ -83,6 +83,18 @@ export function createSpeechTranscriptionInput(params: {
     get supportsInputEnd() {
       return typeof params.getSession()?.finishInput === "function";
     },
+    drainAudio(tail?: Buffer) {
+      if (opening || finishing || params.inputEndMode === "client" || !params.isReady()) {
+        return;
+      }
+      if (tail?.length) {
+        sendAudio(tail);
+      }
+      const remaining = converter.flush();
+      if (remaining.length) {
+        params.getSession()?.sendAudio(remaining);
+      }
+    },
     sendAudio(audio: Buffer, metadata?: { captureId: string }) {
       if (!opening) {
         sendAudio(audio, metadata);

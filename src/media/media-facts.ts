@@ -11,7 +11,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { cloneTranscriptEnvelope } from "../config/sessions/transcript-json.js";
+import { cloneTranscriptEnvelope } from "../shared/transcript-payload-ownership.js";
 import {
   normalizeMediaProcessingPurpose,
   resolveMediaProcessingIntent,
@@ -39,6 +39,8 @@ export type MediaFact = {
   /** Explicit use of the original media; raw recording/relay bypass automatic understanding. */
   purpose?: MediaProcessingPurpose;
   messageId?: string;
+  /** Supplemental quote provenance; absent on current-message media. */
+  source?: "quote";
   workspaceDir?: string;
   /** Internal proof that this exact fact was covered by a legacy staged projection. */
   staged?: boolean;
@@ -421,6 +423,7 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
     ...(typeof input.speechInput === "boolean" ? { speechInput: input.speechInput } : {}),
     ...(purpose ? { purpose } : {}),
     messageId: normalizeOptionalString(input.messageId) ?? defaults.messageId,
+    ...(input.source === "quote" ? { source: "quote" } : {}),
     ...(workspaceDir ? { workspaceDir } : {}),
     ...(input.staged === true ? { staged: true } : {}),
     ...(input.hydrationSuppressed === true ? { hydrationSuppressed: true } : {}),

@@ -48,6 +48,8 @@ export interface SpeechAudioTransport {
   startInput(
     onAudio: (audio: Buffer, metadata?: { captureId: string }) => void,
   ): void | Promise<void>;
+  /** Drain a transport encoder's buffered input once, and reset its input state. */
+  drainInput?(): Buffer | undefined;
   /** Optional sampled video; stop()/dispose() own both captures. Never backpressure PCM. */
   startVideoInput?(onFrame: (frame: SpeechVideoFrame) => void): void | Promise<void>;
   /** A captured signal ends when this audio output becomes unavailable. */

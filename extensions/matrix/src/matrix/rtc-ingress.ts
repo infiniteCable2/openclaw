@@ -3,7 +3,7 @@ import {
   defineStableChannelIngressIdentity,
   type ConversationInputSourceV1,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
-import { prepareSessionBindingInspections } from "openclaw/plugin-sdk/conversation-binding-inspection-runtime";
+import { prepareConversationBindingInspections } from "openclaw/plugin-sdk/conversation-binding-inspection-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { resolveAgentSpeechConversationRoute } from "openclaw/plugin-sdk/routing";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
@@ -101,8 +101,8 @@ export function createMatrixRtcConversationInputSource(
     assertCallCurrent();
   };
   let closed = false;
-  let retained: Awaited<ReturnType<typeof prepareSessionBindingInspections>> | undefined;
-  let preparing: ReturnType<typeof prepareSessionBindingInspections> | undefined;
+  let retained: Awaited<ReturnType<typeof prepareConversationBindingInspections>> | undefined;
+  let preparing: ReturnType<typeof prepareConversationBindingInspections> | undefined;
   let publishedConfig:
     | {
         capture: NonNullable<ReturnType<typeof getRuntimeConfigSnapshot>>;
@@ -124,7 +124,7 @@ export function createMatrixRtcConversationInputSource(
     return publishedConfig.cfg;
   };
   const prepareBindings = async (
-    ref: Parameters<typeof prepareSessionBindingInspections>[0][number],
+    ref: Parameters<typeof prepareConversationBindingInspections>[0][number],
   ) => {
     if (retained) {
       try {
@@ -136,7 +136,7 @@ export function createMatrixRtcConversationInputSource(
       }
     }
     if (!preparing) {
-      preparing = prepareSessionBindingInspections([ref])
+      preparing = prepareConversationBindingInspections([ref])
         .then((value) => {
           if (closed) {
             value.dispose();
@@ -153,7 +153,7 @@ export function createMatrixRtcConversationInputSource(
   };
   const selectCurrent = (
     inspect?: () => ReturnType<
-      Awaited<ReturnType<typeof prepareSessionBindingInspections>>["inspect"]
+      Awaited<ReturnType<typeof prepareConversationBindingInspections>>["inspect"]
     >,
   ) => {
     if (closed) {

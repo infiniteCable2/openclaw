@@ -2,11 +2,15 @@ import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalo
 import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { AgentModelSchema, DecisionModelSchema } from "./zod-schema.agent-model.js";
+import { RecommendedPromptsSchema } from "./zod-schema.recommended-prompts.js";
 
 export const WorkspaceFileModeSchema = z.enum(["0600", "0620", "0640", "0660"], {
   error:
     "Expected an octal string: 0600, 0620, 0640, or 0660 (owner read/write; group access optional)",
 });
+
+/** Persisted client-side summary ceiling; the active model token budget may require less. */
+export const AgentCompactionMaxSummaryCharsSchema = z.number().int().min(1_000).max(200_000);
 
 export const AgentRuntimePolicySchema = z
   .strictObject({
@@ -87,6 +91,7 @@ export const AgentEntryBaseSchema = z.strictObject({
   id: z.string(),
   name: z.string().optional(),
   description: z.string().optional(),
+  recommendedPrompts: RecommendedPromptsSchema.optional(),
   /** External conversation routing; omitted preserves native session scoping. */
   conversationMode: z.enum(["native", "branches"]).optional(),
   workspace: z.string().optional(),
@@ -109,6 +114,7 @@ export const AgentEntryBaseSchema = z.strictObject({
     .optional(),
   bootstrapMaxChars: z.number().int().positive().optional(),
   bootstrapTotalMaxChars: z.number().int().positive().optional(),
+  sharedUserDir: z.string().trim().min(1).optional(),
   experimental: z
     .strictObject({
       localModelLean: z.boolean().optional(),
@@ -128,6 +134,12 @@ export const AgentEntryBaseSchema = z.strictObject({
   embeddedAgent: z
     .strictObject({
       executionContract: z.union([z.literal("default"), z.literal("strict-agentic")]).optional(),
+    })
+    .optional(),
+  compaction: z
+    .strictObject({
+      /** Override the default persisted client-side summary character ceiling. */
+      maxSummaryChars: AgentCompactionMaxSummaryCharsSchema.optional(),
     })
     .optional(),
   params: z.record(z.string(), z.unknown()).optional(),

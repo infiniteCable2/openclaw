@@ -400,7 +400,9 @@ describe("session transcript runtime read fence", () => {
       AgentId: scope.agentId,
       SessionKey: scope.sessionKey,
       Timestamp: 3_000,
-      SessionTranscriptContext: { historyLimit: 10 },
+      // A session-generated chat window still reads the running session's own
+      // transcript; flat history skips it because the session replays it.
+      SessionTranscriptContext: { chatWindow: true, historyLimit: 10 },
     };
     let dispatched = false;
     await runWithSessionTranscriptReadFence(receipt, () =>
@@ -413,7 +415,7 @@ describe("session transcript runtime read fence", () => {
         runDispatch: async () => {
           dispatched = true;
           // Native history owns ordinary turns; channel context must not replay them.
-          expect(ctx.InboundHistory).toBeUndefined();
+          expect(ctx.ChannelStructuredContext?.some((part) => part.source === "session" && part.type === "chat_window")).not.toBe(true);
           expect(await readEntries(scope)).toMatchObject([
             { message: { role: "user", content: "prompt" } },
             { message: { role: "assistant", content: "prior" } },

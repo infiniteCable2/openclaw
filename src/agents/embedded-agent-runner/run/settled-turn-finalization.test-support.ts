@@ -179,7 +179,6 @@ export function projectSettledProviderFailureAttempt(
     getMessagingToolSourceReplyPayloads: () => [],
     getSourceReplyDelivered: () => undefined,
     getSourceReplyDeliveryState: () => undefined,
-    endsWithSourceProgress: () => false,
     getPendingToolMediaReply: () => undefined,
     getToolAutoDeliveryMediaUrls: () => [],
     getReplayState: () => ({ replayInvalid: false, hadPotentialSideEffects: true }),
@@ -216,7 +215,7 @@ export function projectSettledProviderFailureAttempt(
         state: {},
       },
     },
-    preparedStreamRuntime: { stream: { subscription } },
+    preparedStreamRuntime: { stream: { subscription, getFinalPresentation: () => undefined } },
   };
   return completeEmbeddedAttemptResult(input as never, settled, prompt);
 }

@@ -19,6 +19,7 @@ export function createHostedCronTool(
 ): AnyAgentTool {
   return createCronTool({
     ...options,
+    requireCreationPlan: options?.requireCronCreationPlan,
     // Use the durable runSessionKey; cleanup-retired policy keys leave cron jobs dangling.
     agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
     agentId: sessionAgentId,
@@ -51,7 +52,7 @@ export function createHostedGatewayTools(
   return [
     createPresenceTool({ runId: options?.runId }),
     createGatewayTool({
-      allowConfigReads: options?.gatewayConfigReadAllowed === true,
+      allowManagementActions: options?.gatewayManagementActionsAllowed === true,
       senderIsOwner: options?.senderIsOwner,
       operatorAuthority: options?.pluginExecutionAuthority,
       requesterSenderId: options?.requesterSenderId,

@@ -3,8 +3,6 @@ import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { OpenClawConfig, TtsConfig } from "openclaw/plugin-sdk/config-contracts";
-import { MAX_TIMER_TIMEOUT_MS as MAX_TIMER_TIMEOUT_MS_CORE } from "openclaw/plugin-sdk/number-runtime";
-import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { clearRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type {
   SpeechListVoicesRequest,
@@ -15,6 +13,7 @@ import type {
 } from "openclaw/plugin-sdk/speech-core";
 import { expect, vi } from "vitest";
 import { createRequireRecord } from "../../test/helpers/record.js";
+import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { TtsAudioPersistence } from "./tts-synthesis.js";
 
 type MockSpeechSynthesisResult = Awaited<ReturnType<SpeechProviderPlugin["synthesize"]>>;
@@ -44,7 +43,7 @@ const {
     vi.fn<(providerId: string, cfg?: OpenClawConfig) => SpeechProviderPlugin | null | undefined>(),
   // Keep the real return union so individual cases can enable transcoding.
   transcodeAudioBufferMock: vi.fn<
-    () => ReturnType<typeof import("../media/audio-transcode.js").transcodeAudioBuffer>
+    typeof import("../media/audio-transcode.js").transcodeAudioBuffer
   >(async () => ({ ok: false, reason: "platform-unsupported" })),
 }));
 
@@ -108,28 +107,38 @@ vi.mock("./tts-local-service.js", async (importOriginal) => ({
   acquireSpeechProviderLocalService: acquireSpeechProviderLocalServiceMock,
 }));
 
-export const {
+const {
   buildTtsSystemPromptHint,
   getTtsPersona,
   getTtsProviderAsync,
   isTtsProviderConfiguredAsync,
   listSpeechVoices,
-  prepareTextToSpeech,
   prepareTextToSpeechTelephony,
   resolveTtsConfig,
   setTtsMachinePrefsPathResolver,
-  setSummarizationEnabled,
-  setTtsMaxLength,
-  synthesizeSpeech,
   streamTextToSpeechTelephony,
+  synthesizeSpeech,
   textToSpeechStream,
   textToSpeechTelephony,
 } = await import("./runtime-api.js");
+export {
+  buildTtsSystemPromptHint,
+  getTtsPersona,
+  getTtsProviderAsync,
+  isTtsProviderConfiguredAsync,
+  listSpeechVoices,
+  prepareTextToSpeechTelephony,
+  resolveTtsConfig,
+  setTtsMachinePrefsPathResolver,
+  streamTextToSpeechTelephony,
+  synthesizeSpeech,
+  textToSpeechStream,
+  textToSpeechTelephony,
+};
 export const { prepareTtsRequest } = await import("./tts-request.js");
 export const { maybeApplyTtsToPayloadCore } = await import("./tts-payload.js");
 export const { textToSpeechCore } = await import("./tts-synthesis.js");
 
-export const MAX_TIMER_TIMEOUT_MS = MAX_TIMER_TIMEOUT_MS_CORE;
 export {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -225,15 +234,19 @@ export function requireFirstCallParam(calls: ReadonlyArray<readonly unknown[]>, 
   return call[0];
 }
 
-export function requireFirstSynthesisRequest(label: string): Record<string, unknown> {
-  return requireRecord(requireFirstCallParam(synthesizeMock.mock.calls, label), label);
-}
-
 export function requireAttempt(attempts: unknown[] | undefined, index: number) {
   if (!attempts) {
     throw new Error("expected synthesis attempts");
   }
   return requireRecord(attempts[index], `synthesis attempt ${index}`);
+}
+
+export function requireFirstSynthesisRequest(label: string): SpeechSynthesisRequest {
+  const call = synthesizeMock.mock.calls[0];
+  if (!call) {
+    throw new Error(`expected ${label} call`);
+  }
+  return call[0];
 }
 
 export async function expectTtsPayloadResult(params: {

@@ -1,10 +1,6 @@
 import type { Result } from "@openclaw/normalization-core/result";
 import type { BashExecutionMessage, CustomMessage } from "../../agents/sessions/messages.js";
 import type {
-  CommittedCompactionBoundary,
-  PreparedCompactionAppend,
-} from "../../agents/sessions/session-compaction-persistence.js";
-import type {
   ModelChangeEntry,
   SessionEntry,
   SessionLeafControl,
@@ -14,7 +10,6 @@ import type { SqliteWorkerStore } from "../../infra/sqlite-worker-contract.js";
 import type { Message } from "../../llm/types.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { OpenClawStateWorkerErrorPayload } from "../../state/openclaw-state-worker-error.js";
-import type { CliHistoryWriterFacts } from "./cli-history-boundary.js";
 import type {
   SessionTranscriptContextVersion,
   SessionTranscriptWriteScope,
@@ -27,6 +22,10 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import type {
+  CommittedCompactionBoundary,
+  PreparedCompactionAppend,
+} from "./session-compaction-persistence.types.js";
+import type {
   PreparedSessionTranscriptHydration as PreparedSessionTranscriptReload,
   SessionTranscriptContextSelection,
 } from "./session-history-read.types.js";
@@ -34,6 +33,7 @@ import type {
   SessionPendingInputWorkerFacts,
   SessionPendingInputWorkerReceipt,
 } from "./session-pending-input.types.js";
+import type { SessionMentionInvitation } from "./session-sharing-authority.types.js";
 import type { SessionSourcePredicate } from "./session-source-authority.js";
 import type {
   InitialSessionTranscriptWriter,
@@ -67,6 +67,7 @@ export type InitialSessionEntryCommit = {
 };
 
 export type SessionMetadataMessageControl = {
+  mentionInvitation?: SessionMentionInvitation;
   conversationPublication?: import("./conversation-publication.types.js").ConversationPublicationIntent;
   pendingInput?: { facts: SessionPendingInputWorkerFacts; relocation?: string };
   freshMessageCheck?: true;
@@ -147,7 +148,6 @@ export type SessionMetadataOperations = SessionMaintenanceOperations &
         scope: MetadataTarget;
         messageJson: string;
         cwd: string;
-        cliWriter?: CliHistoryWriterFacts;
       } & SessionMetadataMessageControl;
       output: {
         snapshot: Result<
@@ -175,7 +175,6 @@ export type SessionMetadataOperations = SessionMaintenanceOperations &
         initialModel?: ModelChangeEntry;
         /** Prepared native source predicates for a compaction at the admitted version. */
         compactionSources?: SessionSourcePredicate[];
-        cliWriter?: CliHistoryWriterFacts;
         message?: {
           messageJson: string;
           cwd: string;
