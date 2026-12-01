@@ -5,7 +5,6 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
-import { resolveEmbeddedSessionContextLimits } from "../../agents/embedded-agent-runner/run/session-context-limits.js";
 import { CONVERSATION_KNOWLEDGE_CONTEXT } from "../../config/sessions/conversation-knowledge-packets.js";
 import {
   readConversationKnowledgeBranch,
@@ -269,18 +268,22 @@ describe("ordered native branch Knowledge scenario", () => {
               const recipient = await fixture.branch("catch-up");
               // Old retained media can exceed native hydration without being new
               // catch-up growth. Keep new packet coverage independently visible.
+              const contextLimits = { maxBytes: 1024 * 1024, maxEvents: 10_000 };
               await appendTranscriptMessage(recipient, {
                 message: {
                   role: "user",
-                  content: [{ type: "image", mimeType: "image/png", data: "A".repeat(8_100_000) }],
+                  content: [
+                    {
+                      type: "image",
+                      mimeType: "image/png",
+                      data: "A".repeat(contextLimits.maxBytes + 4),
+                    },
+                  ],
                   timestamp: 1,
                 },
               });
               await fixture.append(recipient, "old-image-reply");
               const owner = await fixture.claim(recipient);
-              const contextLimits = resolveEmbeddedSessionContextLimits({
-                contextTokenBudget: 1_000_000,
-              });
               for (let index = 0; index < 7; index += 1) {
                 const donor = await fixture.branch(`donor-${index}`);
                 const sourceOwner = await fixture.claim(donor);
