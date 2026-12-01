@@ -456,7 +456,9 @@ describe("meeting shutdown", () => {
           "turn.ended",
         ]);
         expect(fixture.logger.warn).toHaveBeenCalledOnce();
-        expect(eventsAtWarning).toEqual(fixture.eventTypes());
+        expect(eventsAtWarning?.filter((type) => type !== "session.activity")).toEqual(
+          speechEvents,
+        );
         await fixture.handle.stop();
         expect(fixture.eventTypes().filter((type) => type !== "session.activity")).toEqual([
           ...speechEvents,
