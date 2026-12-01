@@ -102,6 +102,30 @@ function fixture(maxBytes?: number) {
 }
 
 describe("incremental infrastructure root receipts", () => {
+  it("advances the raw cursor without copying receipts for an unrelated linear append", async () => {
+    const f = fixture();
+    const initial = await f.read();
+    const before = readConversationKnowledgeRootSnapshot(initial)!;
+    f.append().event.customType = "unrelated";
+    const next = await f.read();
+    const after = readConversationKnowledgeRootSnapshot(next)!;
+    expect(next).not.toBe(initial);
+    expect(after).not.toBe(before);
+    expect(after.events).toBe(before.events);
+    expect(after.bytes).toBe(before.bytes);
+    expect(after.maxSeq).toBe(before.maxSeq + 1);
+    f.params.raw.mockClear();
+    f.append();
+    const advanced = await f.read();
+    expect(advanced).toHaveLength(2);
+    expect(readConversationKnowledgeRootSnapshot(advanced)!.events).not.toBe(after.events);
+    expect(parseRawTranscriptCursor(f.params.raw.mock.calls[0]![0].cursor!)?.lastSeq).toBe(
+      after.maxSeq,
+    );
+    expect(f.params.full).toHaveBeenCalledOnce();
+    expect(f.params.revalidate).toHaveBeenCalledTimes(3);
+  });
+
   it("reads only linear deltas and revalidates authority even at the same watermark", async () => {
     const f = fixture();
     expect(await f.read()).toHaveLength(1);

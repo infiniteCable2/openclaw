@@ -167,7 +167,7 @@ export class ConversationKnowledgeRootCache {
         if (delta) {
           snapshot = {
             ...delta.boundary,
-            events: [...previous.events, ...delta.events],
+            events: delta.events.length ? [...previous.events, ...delta.events] : previous.events,
             bytes: previous.bytes + delta.bytes,
             previous: new WeakRef(previous),
           };

@@ -72,6 +72,12 @@ function rootPayload(
   const owned = nativeSnapshot?.events ?? freezeJsonSnapshot(structuredClone([...events]));
   const prefix = nativeSnapshot?.previous?.deref();
   const retained = prefix && nativeRootPayloads.get(prefix);
+  if (nativeSnapshot && retained && retained.events === owned) {
+    // Group proofs are bound to payload identity. Keep a distinct payload for the new boundary.
+    const payload = Object.freeze({ ...retained });
+    nativeRootPayloads.set(nativeSnapshot, payload);
+    return payload;
+  }
   const references = new Map<string, ConversationKnowledgeReference>(retained?.references);
   const byKey = new Map<string, TranscriptEvent>(retained?.byKey);
   for (let index = retained?.events.length ?? 0; index < owned.length; index++) {

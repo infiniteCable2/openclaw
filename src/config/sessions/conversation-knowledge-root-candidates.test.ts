@@ -192,6 +192,62 @@ function fixture() {
 beforeEach(() => boundary.reports.mockReset());
 
 describe("prepared native knowledge root candidates", () => {
+  it("preserves receipts across filtered appends while renewing the contribution proof", async () => {
+    const f = fixture();
+    const cache = new ConversationKnowledgeRootCache();
+    const first = f.events[0]!;
+    const rows = [{ seq: 1, event: first }];
+    const request: Parameters<ConversationKnowledgeRootCache["read"]>[0] = {
+      source: f.source,
+      agentId: f.branch.agentId,
+      ...f.branch.root,
+      customTypes: [CONVERSATION_KNOWLEDGE_REPORT],
+      watermark: async () => ({ generation: "root-generation", maxSeq: rows.length }),
+      raw: async () => ({
+        kind: "page",
+        events: rows.slice(-1),
+        cursor: "unused-boundary-cursor",
+        hasMore: false,
+        serializedBytes: 0,
+      }),
+      full: vi.fn(async () => [first]),
+      assertCurrent: () => f.reader.assertCurrent(),
+      revalidate: async () => f.reader.assertCurrent(),
+    };
+    const read = async () => {
+      boundary.reports.mockResolvedValueOnce(await cache.read(request));
+      return readConversationKnowledgeRoot({ ...f, assertCurrent: request.assertCurrent });
+    };
+    const original = await read();
+    const proof = prepareNativeKnowledgeRootContributionGroup(original.evidence, f.branch, [
+      f.receipt,
+    ]);
+    rows.push({
+      seq: 2,
+      event: Object.assign({}, first, {
+        id: "ignored",
+        parentId: first.id,
+        customType: "unrelated",
+      }),
+    });
+    const current = await read();
+    expect(current).toHaveLength(1);
+    expect(current[0]).toBe(original[0]);
+    expect(request.full).toHaveBeenCalledOnce();
+    assertNativeKnowledgeRootContribution(current.evidence, f.branch, f.receipt);
+    expect(() =>
+      assertNativeKnowledgeRootContributionGroup(current.evidence, f.branch, proof),
+    ).toThrow("Prepared contribution group root changed");
+    const fresh = prepareNativeKnowledgeRootContributionGroup(current.evidence, f.branch, [
+      f.receipt,
+    ]);
+    assertNativeKnowledgeRootContributionGroup(current.evidence, f.branch, fresh);
+    f.releaseReader();
+    expect(() =>
+      assertNativeKnowledgeRootContributionGroup(current.evidence, f.branch, fresh),
+    ).toThrow("Native reader released");
+  });
+
   it("rebinds repeated recipient subsets before payload construction while preserving scope and selection", async () => {
     const f = fixture();
     const references = Array.from({ length: 3 }, (_, index) => {
