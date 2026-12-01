@@ -12,10 +12,12 @@ import type { RunEmbeddedAgentParams } from "../agents/embedded-agent-runner/run
 import type { EmbeddedAgentRunMeta } from "../agents/embedded-agent-runner/types.js";
 import type { ProviderLocalServiceLease } from "../agents/provider-local-service-target.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
+import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import { resolveLoadedSessionThreadInfo } from "../channels/plugins/session-thread-info-loaded.js";
 import type { SessionTranscriptContextVersion } from "../config/sessions/session-transcript-context-version.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { OutboundPayloadJson } from "../infra/outbound/payloads.js";
 import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
 import type { RuntimeLogger, PluginRuntimeCore } from "../plugins/runtime/types-core.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -45,6 +47,17 @@ export {
 } from "./agent-consult-model-lock.js";
 
 type RealtimeVoiceAgentConsultRuntime = PluginRuntimeCore["agent"];
+
+function isConsultReplyPayload(
+  payload: ReplyPayload | OutboundPayloadJson,
+): payload is ReplyPayload {
+  return payload.mediaUrl !== null;
+}
+
+function normalizeConsultReplyPayload(payload: ReplyPayload | OutboundPayloadJson): ReplyPayload {
+  // Keep the original internal object and its associated speech metadata.
+  return isConsultReplyPayload(payload) ? payload : { ...payload, mediaUrl: undefined };
+}
 
 /**
  * Speakable text returned to the realtime voice bridge after an agent consult.
@@ -717,7 +730,8 @@ async function consultRealtimeVoiceAgentInternal(
         if (!result || !("meta" in result) || !result.meta) {
           throw new Error("The agent consult completed without a turn result.");
         }
-        const payloads = "payloads" in result ? result.payloads : undefined;
+        const payloads =
+          "payloads" in result ? result.payloads?.map(normalizeConsultReplyPayload) : undefined;
         assertRealtimeVoiceConsultNotInterrupted(abortSignal, result.meta);
         const yielded = result.meta?.yielded === true;
         const acknowledgment = resolveRealtimeVoiceYieldAcknowledgment(result.meta);

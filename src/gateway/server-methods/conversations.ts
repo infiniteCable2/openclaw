@@ -233,7 +233,7 @@ export const conversationHandlers: GatewayRequestHandlers = {
           limit: request.limit ?? 50,
           presentActiveConnections: connections ? connections.present.bind(connections) : undefined,
         });
-        captured?.authority.assertCurrent();
+        captured?.authority.signal?.throwIfAborted();
         respond(true, payload, undefined);
       } finally {
         try {

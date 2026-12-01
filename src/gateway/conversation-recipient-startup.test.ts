@@ -51,7 +51,8 @@ vi.mock("./session-row-projection-access.js", () => ({
 vi.mock("../process/background-work.js", () => ({
   getBackgroundOwnerLane: (owner: string) => `background:${owner}`,
 }));
-vi.mock("../process/command-queue.js", () => ({
+vi.mock("../process/command-queue.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../process/command-queue.js")>()),
   enqueueCommandInLane: (_lane: string, run: () => Promise<void>) => Promise.resolve().then(run),
 }));
 
