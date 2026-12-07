@@ -84,6 +84,12 @@ export async function registerMatrixRtcMonitor(
           client,
           signal: params.abortSignal,
           attachGateway: host.attachGateway,
+          async sendWake(peer, roomId, check) {
+            const { sendWakeToMatrixDevice } = await import("./node-wake-probe.js");
+            return (
+              await sendWakeToMatrixDevice(params.client, roomId, peer.userId, peer.deviceId, check)
+            ).eventId;
+          },
           async readPrivateImage(file, options) {
             const crypto = params.client.crypto;
             if (!crypto || !accountServer || parseMxc(file.url)?.server !== accountServer) {

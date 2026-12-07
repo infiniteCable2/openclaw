@@ -1,5 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { listConnectedNodePluginTools } from "../../gateway/node-plugin-tool-snapshot.js";
+import { listCallableNodePluginTools } from "../../gateway/node-plugin-tool-snapshot.js";
 import {
   MATRIX_NODE_SCREENSHOT_COMMAND,
   NODE_MCP_TOOLS_CALL_COMMAND,
@@ -65,7 +65,7 @@ export async function callNodesToolNodeInvoke<T = Record<string, unknown>>(
   // Node-published agent tools own their model policy. Every Nodes action must
   // stay out of commands omitted from this agent's materialized tool set.
   const dedicatedTool = DEDICATED_TOOL_INVOKE_COMMANDS.get(command);
-  const nodePublishedTool = listConnectedNodePluginTools().some(
+  const nodePublishedTool = listCallableNodePluginTools().some(
     (entry) =>
       entry.nodeId === params.nodeId &&
       normalizeLowercaseStringOrEmpty(entry.descriptor.command) === command,

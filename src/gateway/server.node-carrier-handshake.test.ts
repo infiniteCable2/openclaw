@@ -7,12 +7,14 @@ import {
   releaseAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
 import { issueDeviceBootstrapToken } from "../infra/device-bootstrap.js";
+import { captureNodePairingGeneration } from "../infra/device-pairing-node-state.js";
 import { approveNodePairing, listNodePairing } from "../infra/device-pairing-node.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } from "../shared/device-bootstrap-profile.js";
 import type { AgentRuntimeIdentity } from "./agent-runtime-identity-token.js";
 import { readKnownNodeCatalog } from "./node-catalog-read.js";
+import { resolveNodeCommandAllowlist } from "./node-command-policy.js";
 import { unwrapGatewayMethodDispatchResponse } from "./server-in-process-dispatch.js";
 import { useAuthIdentityFixture } from "./server.auth.identity-fixture.test-support.js";
 import {
@@ -177,6 +179,130 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
         [...initialToolbox].toSorted(),
       );
       legacy.link.close();
+
+      checkpoint = "authenticated-offline-wake";
+      const wakeOwner = {
+        allowCrossChannelAccess: true,
+        profileActions: true,
+        privateRequester: { profileId: "fixture-owner", isCurrent: () => true },
+        wake: {
+          assertCurrent() {},
+          send: vi.fn(async (check: () => void) => {
+            check();
+            return "$fixture-wake";
+          }),
+        },
+      };
+      const installWakeCatalog = async () => {
+        const link = open(wakeOwner);
+        expect(link.sent[0]?.payload).toMatchObject({ matrixNodeWakeState: true });
+        expect((await link.connect({ deviceToken }, { caps: ["matrix.nodeWake.v1"] })).ok).toBe(
+          true,
+        );
+        expect(
+          (
+            await link.request("node.pluginTools.update", {
+              tools: [
+                {
+                  pluginId: "fixture-toolbox",
+                  name: "maps_search",
+                  description: "Fixture map search",
+                  command: "maps.search",
+                },
+              ],
+            })
+          ).ok,
+        ).toBe(true);
+        return link;
+      };
+      const enrolled = await installWakeCatalog();
+      const session = registry.get(identity.deviceId)!;
+      const wakeTarget = registry.getWakeTarget(identity.deviceId, session.pairingGeneration!);
+      const digest = wakeTarget?.tools[0]?.wakeToolDigest;
+      expect(digest).toMatch(/^[a-f0-9]{64}$/);
+      enrolled.link.close();
+      await vi.waitFor(() => expect(registry.get(identity.deviceId)).toBeUndefined());
+      const wakeRun = { runId: "wake-test", instanceId: "wake-instance" };
+      const delegated = claimAgentRunDelegatedAuthority(wakeRun, () => {});
+      const wakeIdentity: AgentRuntimeIdentity = {
+        kind: "agentRuntime",
+        agentId: "main",
+        sessionKey,
+        operationalRunInstance: wakeRun,
+        delegatedAuthority: { kind: "local", ...delegated },
+      };
+      const wakeInvoke = createMatrixNodeCarrierHandshakeInvoker(
+        context,
+        identity.deviceId,
+        wakeIdentity,
+      );
+      const profile = vi.spyOn(runState, "captureActiveEmbeddedRunPersonalToolParticipants");
+      try {
+        expect((await wakeInvoke(null, { wakeToolDigest: digest }))?.[2]).toMatchObject({
+          code: "FORBIDDEN",
+          details: { nodeCommandDispatched: false },
+        });
+        expect(wakeOwner.wake.send).not.toHaveBeenCalled();
+        profile.mockReturnValue({
+          participants: {
+            isPrivateRequesterProfile: (id: string) => id === "fixture-owner",
+          } as NonNullable<
+            NonNullable<
+              ReturnType<typeof runState.captureActiveEmbeddedRunPersonalToolParticipants>
+            >["participants"]
+          >,
+          assertCurrent() {},
+        });
+        const afterClose = await captureNodePairingGeneration(identity.deviceId);
+        expect(afterClose?.key).toBe(session.pairingGeneration);
+        expect(context.nodeRegistry.getWakeTarget(identity.deviceId, afterClose!.key)).toBe(
+          wakeTarget,
+        );
+        expect(context.validateAgentRuntimeApprovalAuthority?.(wakeIdentity)).toBe(true);
+        expect(
+          resolveNodeCommandAllowlist(context.getRuntimeConfig(), wakeTarget!.policy).has(
+            "maps.search",
+          ),
+        ).toBe(true);
+        expect(
+          wakeTarget!.tools.find((tool) => tool.wakeToolDigest === digest)?.descriptor.command,
+        ).toBe("maps.search");
+        const result = wakeInvoke(wakeIdentity, { wakeToolDigest: digest, timeoutMs: 10000 });
+        await Promise.race([
+          vi.waitFor(() => expect(wakeOwner.wake.send).toHaveBeenCalledOnce(), { timeout: 5000 }),
+          result.then((answer) => {
+            throw new Error("Synthetic wake ended before push: " + JSON.stringify(answer));
+          }),
+        ]);
+        const awake = await installWakeCatalog();
+        const report = (eventId: string) =>
+          awake.request("node.event", {
+            event: "matrix.nodeWake.state",
+            payloadJSON: JSON.stringify({
+              foreground: false,
+              wakeEventId: eventId,
+              remainingMs: 95000,
+            }),
+          });
+        expect((await report("$unrelated")).payload).toMatchObject({ handled: true });
+        expect(wakeTarget!.target.withinWindow(registry.get(identity.deviceId)!)).toBe(false);
+        const framePromise = awake.next((frame) => frame.event === "node.invoke.request");
+        expect((await report("$fixture-wake")).payload).toMatchObject({ handled: true });
+        const frame = await Promise.race([framePromise, result.then(() => undefined)]);
+        expect(frame?.payload?.command).toBe("maps.search");
+        await awake.request("node.invoke.result", {
+          id: frame!.payload!.id,
+          nodeId: identity.deviceId,
+          ok: true,
+          payload: { ok: true },
+        });
+        expect((await result)?.[0]).toBe(true);
+        expect(awake.sent.filter((frame) => frame.event === "node.invoke.request")).toHaveLength(1);
+        awake.link.close();
+      } finally {
+        profile.mockRestore();
+        releaseAgentRunDelegatedAuthority(delegated);
+      }
 
       checkpoint = "reconnect-with-upgraded-toolbox";
       const current = open({

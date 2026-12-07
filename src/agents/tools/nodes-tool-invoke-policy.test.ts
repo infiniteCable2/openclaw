@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   callGatewayTool: vi.fn(),
-  listConnectedNodePluginTools: vi.fn<
+  listCallableNodePluginTools: vi.fn<
     () => Array<{ nodeId: string; descriptor: { name: string; command?: string } }>
   >(() => []),
   resolveAgentNodeId: vi.fn(async () => "node-1"),
@@ -15,7 +15,7 @@ vi.mock("./gateway.js", async (importOriginal) => ({
 }));
 vi.mock("./nodes-utils.js", () => ({ resolveAgentNodeId: mocks.resolveAgentNodeId }));
 vi.mock("../../gateway/node-plugin-tool-snapshot.js", () => ({
-  listConnectedNodePluginTools: mocks.listConnectedNodePluginTools,
+  listCallableNodePluginTools: mocks.listCallableNodePluginTools,
 }));
 
 const { createNodesTool } = await import("./nodes-tool.js");
@@ -31,7 +31,7 @@ async function invoke(command: string) {
 describe("generic node invoke policy", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.listConnectedNodePluginTools.mockReturnValue([]);
+    mocks.listCallableNodePluginTools.mockReturnValue([]);
   });
 
   it.each([
@@ -39,7 +39,7 @@ describe("generic node invoke policy", () => {
     ["remote.secret", "remote_secret"],
     ["constructor", "remote_constructor"],
   ])("blocks raw %s commands in favor of policy-filtered tools", async (command, rawToolName) => {
-    mocks.listConnectedNodePluginTools.mockReturnValue([
+    mocks.listCallableNodePluginTools.mockReturnValue([
       { nodeId: "node-1", descriptor: { name: rawToolName, command } },
     ]);
 
@@ -58,7 +58,7 @@ describe("generic node invoke policy", () => {
   it.each(["device.status", "constructor", "__proto__", "toString"])(
     "allows generic %s when another node publishes the same command",
     async (command) => {
-      mocks.listConnectedNodePluginTools.mockReturnValue([
+      mocks.listCallableNodePluginTools.mockReturnValue([
         { nodeId: "node-2", descriptor: { name: "remote_status", command } },
       ]);
       mocks.callGatewayTool.mockResolvedValue({ payload: { ok: true } });
@@ -91,7 +91,7 @@ describe("generic node invoke policy", () => {
   );
 
   it("blocks a typed action when the selected node publishes its command as an agent tool", async () => {
-    mocks.listConnectedNodePluginTools.mockReturnValue([
+    mocks.listCallableNodePluginTools.mockReturnValue([
       { nodeId: "node-1", descriptor: { name: "remote_status", command: "device.status" } },
     ]);
 
@@ -102,7 +102,7 @@ describe("generic node invoke policy", () => {
   });
 
   it("allows a typed action when only another node publishes its command", async () => {
-    mocks.listConnectedNodePluginTools.mockReturnValue([
+    mocks.listCallableNodePluginTools.mockReturnValue([
       { nodeId: "node-2", descriptor: { name: "remote_status", command: "device.status" } },
     ]);
     mocks.callGatewayTool.mockResolvedValue({ payload: { ok: true } });

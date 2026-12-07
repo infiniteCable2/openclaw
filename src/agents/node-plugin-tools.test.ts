@@ -1,19 +1,22 @@
-/** Tests connected node-hosted plugin tool materialization. */
-
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { expectDefined } from "@openclaw/normalization-core";
+/** Tests connected node-hosted plugin tool materialization. */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import type { NodePluginToolDescriptor } from "../../packages/gateway-protocol/src/index.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { NodeMcpElicitationRegistry } from "../gateway/node-mcp-elicitation.js";
 import {
+  retainWakeableNodeTools,
+  forgetWakeableNodeTools,
+  readConnectedNodeTools,
   listConnectedNodePluginTools,
   removeConnectedNodePluginTools,
   publishNodeSessionPluginTools,
 } from "../gateway/node-plugin-tool-snapshot.js";
 import { makeNodeSession } from "../gateway/node-registry.test-helpers.js";
 import type { NodeSession } from "../gateway/node-session.types.js";
+import { NodeWakeTarget } from "../gateway/node-wake-route.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import {
   appendRuntimePluginToolGrant,
@@ -502,7 +505,59 @@ describe("materializeNodeTools", () => {
       });
       expect(restrictedTools).toHaveLength(1);
       expect(restrictedTools[0]?.description).toBe(tool.description);
+      const target = new NodeWakeTarget(
+        {
+          routeId: "route",
+          agentId,
+          profileId,
+          assertCurrent() {},
+          async send() {
+            return "$test";
+          },
+        },
+        "gen",
+      );
+      const wakeableTools = readConnectedNodeTools(nodeId).map(
+        ({ matrixCarrier: _binding, ...entry }) => ({
+          ...entry,
+          matrixAccountId: "default",
+          wakeTarget: target,
+          wakeToolDigest: "a".repeat(64),
+        }),
+      );
+      Object.assign(gateway, {
+        nodeRegistry: { getWakeTarget: () => ({ target, tools: wakeableTools }) },
+      });
       removeConnectedNodePluginTools(nodeId);
+      retainWakeableNodeTools(nodeId, () => wakeableTools);
+      try {
+        const callable = finalizeAgentToolAvailability(
+          materializeNodeTools({ agentSessionKey: sessionKey }),
+        );
+        expect(callable.find((entry) => entry.name === clock.name)?.description).toContain(
+          sourcePhone.id,
+        );
+        const listed = await callable
+          .find((entry) => entry.name === fallback.name)!
+          .execute("wake-check", {});
+        expect(listed.details).toMatchObject({
+          devices: expect.arrayContaining([
+            expect.objectContaining({
+              id: sourcePhone.id,
+              connected: false,
+              actionAvailability: "wakeable",
+              actions: [{ command: clock.command, tool: clock.name }],
+            }),
+          ]),
+        });
+        expect(
+          materializeNodeTools({ agentSessionKey: sessionKey, toolDenylist: [clock.name] }).some(
+            (entry) => entry.name === clock.name,
+          ),
+        ).toBe(false);
+      } finally {
+        forgetWakeableNodeTools(nodeId);
+      }
       personalToolParticipants.accept({
         privateAudience: {
           ...privateAudience,

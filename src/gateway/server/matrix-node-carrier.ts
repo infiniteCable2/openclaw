@@ -25,6 +25,7 @@ export type MatrixNodeCarrierOwner = {
   privateRequesterSenderId?: string;
   allowCrossChannelAccess?: boolean;
   profileActions?: boolean;
+  wake?: { assertCurrent(): void; send(assertCurrent: () => void): Promise<string> };
   /** Throws unless the Gateway-verified session still owns this live RTC admission. */
   assertInvokeSession?(sessionKey: string): void;
   readPrivateImage?: MatrixNodePrivateImageReader;
@@ -82,6 +83,29 @@ export function attachMatrixNodeCarrier(
     privateRequester: owner.privateRequester,
     allowCrossChannelAccess: owner.allowCrossChannelAccess,
     profileActions: supportsProfileActions && owner.profileActions === true,
+    ...(supportsProfileActions &&
+      owner.profileActions &&
+      owner.wake &&
+      owner.privateRequester && {
+        wake: {
+          routeId: JSON.stringify([
+            "matrix",
+            owner.accountId,
+            owner.roomId,
+            owner.peerKey,
+            owner.agentId,
+            owner.privateRequester.profileId,
+          ]),
+          agentId: owner.agentId,
+          profileId: owner.privateRequester.profileId,
+          assertCurrent() {
+            owner.wake!.assertCurrent();
+            if (!owner.privateRequester!.isCurrent())
+              throw new Error("Matrix Node requester changed");
+          },
+          send: owner.wake.send,
+        },
+      }),
     isCurrent: () => {
       current();
       return true;
@@ -133,7 +157,7 @@ export function attachMatrixNodeCarrier(
           payload: {
             ...payload,
             ...(binding.profileActions
-              ? { matrixProfileActions: true }
+              ? { matrixProfileActions: true, ...(binding.wake && { matrixNodeWakeState: true }) }
               : {
                   matrixForegroundCallsOnly: true,
                   ...(supportsProfileActions ? { matrixSupportsProfileActions: true } : {}),

@@ -13,6 +13,7 @@ import type { GatewayWsClient } from "./server/ws-types.js";
 export type NodeSession = {
   nodeId: string;
   connId: string;
+  wake?: import("./node-wake-route.js").NodeWakeRoute;
   /** Persistent device key and node-token identity authenticated for this connection. */
   pairingIdentity?: string;
   /** Persistent pairing generation authenticated before this session was registered. */
@@ -67,6 +68,7 @@ export type NodeSessionConnectParams = GatewayWsClient["connect"] &
       | "uiVersion"
     >
   > & {
+    advertisedCarrierWake?: boolean;
     withheldCommands?: string[];
   };
 

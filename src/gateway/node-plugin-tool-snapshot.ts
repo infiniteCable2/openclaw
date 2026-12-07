@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 /** Connected node-hosted plugin tools available to agent tool resolution. */
 import { asOptionalRecord as normalizeRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -8,7 +9,10 @@ import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import type { NodeSession } from "./node-session.types.js";
 import type { MatrixNodeCarrierBinding } from "./server/matrix-node-carrier-authority.js";
 
-type ConnectedNodePluginTool = {
+export type ConnectedNodePluginTool = {
+  matrixAccountId?: string;
+  wakeToolDigest?: string;
+  wakeTarget?: import("./node-wake-route.js").NodeWakeTarget;
   nodeId: string;
   displayName?: string;
   modelIdentifier?: string;
@@ -17,6 +21,17 @@ type ConnectedNodePluginTool = {
   /** See NormalizedNodePluginTool.registered. */
   registered: boolean;
 };
+
+export function wakeToolDigest(
+  node: NodeSession,
+  descriptor: NodePluginToolDescriptor,
+): string | undefined {
+  return node.wake && node.pairingGeneration
+    ? createHash("sha256")
+        .update(JSON.stringify([node.wake.routeId, node.pairingGeneration, descriptor]))
+        .digest("hex")
+    : undefined;
+}
 
 export type RegisteredNodePluginToolCommand = {
   pluginId: string;
@@ -40,6 +55,31 @@ const NODE_PLUGIN_TOOL_DESCRIPTION_MAX_LENGTH = 1024;
 const NODE_PLUGIN_TOOL_MAX_DESCRIPTORS = 128;
 const log = createSubsystemLogger("gateway/node-plugin-tools");
 let snapshotVersion = 0;
+
+const offlineTools = new Map<string, () => ConnectedNodePluginTool[]>();
+
+export function forgetWakeableNodeTools(nodeId: string): void {
+  if (offlineTools.delete(nodeId)) snapshotVersion++;
+}
+
+export function retainWakeableNodeTools(
+  nodeId: string,
+  read: () => ConnectedNodePluginTool[],
+): void {
+  offlineTools.set(nodeId, read);
+  snapshotVersion++;
+}
+
+export function readConnectedNodeTools(nodeId: string): ConnectedNodePluginTool[] {
+  return toolsByNodeId.get(nodeId) ?? [];
+}
+
+export function listCallableNodePluginTools(): ConnectedNodePluginTool[] {
+  return [
+    ...listConnectedNodePluginTools(),
+    ...[...offlineTools.values()].flatMap((read) => read()),
+  ];
+}
 
 function defaultParameters(): Record<string, unknown> {
   return { type: "object", properties: {}, additionalProperties: true };
@@ -236,4 +276,7 @@ export function publishNodeSessionPluginTools(
     matrixCarrier: node.client?.matrixNodeCarrier,
     tools: normalized,
   });
+  for (const entry of readConnectedNodeTools(node.nodeId)) {
+    if (node.wake) entry.wakeToolDigest = wakeToolDigest(node, entry.descriptor);
+  }
 }

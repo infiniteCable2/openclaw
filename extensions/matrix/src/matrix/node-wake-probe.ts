@@ -1,5 +1,6 @@
 import type { CoreConfig } from "../types.js";
 import { resolveEnabledMatrixRtcAccount } from "./node-carrier-admission.js";
+import type { MatrixClient } from "./sdk.js";
 
 export async function sendMatrixNodeWakeProbe(
   cfg: CoreConfig,
@@ -29,13 +30,32 @@ export async function sendMatrixNodeWakeProbe(
   const { withStartedActionClient } = await import("./actions/client.js");
   return await withStartedActionClient({ accountId, cfg }, async (client, signal) => {
     signal?.throwIfAborted();
-    if (!client.createNodeCarrier().isEncryptedDirectRoom(admission.roomId, admission.userId)) {
+    return sendWakeToMatrixDevice(client, admission.roomId, admission.userId, deviceId);
+  });
+}
+
+export async function sendWakeToMatrixDevice(
+  client: Pick<MatrixClient, "createNodeCarrier" | "sendEvent">,
+  roomId: string,
+  userId: string,
+  deviceId: string,
+  assertCurrent?: () => void,
+) {
+  function check() {
+    assertCurrent?.();
+    if (!client.createNodeCarrier().isEncryptedDirectRoom(roomId, userId)) {
       throw new Error("The paired Matrix direct room is unavailable or unencrypted");
     }
-    const eventId = await client.sendEvent(admission.roomId, "m.room.message", {
+  }
+  check();
+  const eventId = await client.sendEvent(
+    roomId,
+    "m.room.message",
+    {
       msgtype: "io.openclaw.node.wake",
       body: deviceId,
-    });
-    return { eventId };
-  });
+    },
+    check,
+  );
+  return { eventId };
 }

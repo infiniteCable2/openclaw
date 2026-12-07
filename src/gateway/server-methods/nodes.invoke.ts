@@ -5,6 +5,7 @@ import {
   missingScopeErrorShape,
   validateNodeInvokeParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { captureActiveEmbeddedRunPersonalToolParticipants } from "../../agents/embedded-agent-runner/run-state.js";
 import { captureNodePairingGeneration } from "../../infra/device-pairing-node-state.js";
 import {
   isAdminOnlyNodeInvokeCommand,
@@ -268,6 +269,93 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         let nodeSession = resolveDispatchableNodeSession(
           context.nodeRegistry.getForPairingGeneration(nodeId, generation.key),
         );
+        const wakeEntry = context.nodeRegistry.getWakeTarget?.(nodeId, generation.key);
+        const target = wakeEntry?.target;
+        const readSession = () =>
+          resolveDispatchableNodeSession(
+            context.nodeRegistry.getForPairingGeneration(nodeId, generation.key),
+          );
+        const getTool = () =>
+          context.nodeRegistry
+            .getWakeTarget?.(nodeId, generation.key)
+            ?.tools.find(
+              (tool) =>
+                tool.descriptor.command === command &&
+                p.wakeToolDigest &&
+                tool.wakeToolDigest === p.wakeToolDigest,
+            );
+        const denyWake = () =>
+          respondError(
+            respond,
+            ErrorCodes.FORBIDDEN,
+            "Node wake requires a current admitted run and published tool",
+            {
+              details: { code: "NOT_AUTHORIZED", nodeCommandDispatched: false },
+            },
+          );
+        if ((nodeSession?.wake && !target) || (p.wakeToolDigest && (!target || !getTool()))) {
+          denyWake();
+          return;
+        }
+        let currentWakeDispatch = () => true;
+        if (target && target.requiresWake(nodeSession)) {
+          const tool = getTool();
+          const isAuthorized = () =>
+            Boolean(
+              identity &&
+              (!sessionKey || sessionKey === identity.sessionKey) &&
+              identity.agentId === target.route.agentId &&
+              context.validateAgentRuntimeApprovalAuthority?.(identity) === true &&
+              captureActiveEmbeddedRunPersonalToolParticipants(
+                identity,
+              )?.participants?.isPrivateRequesterProfile(target.route.profileId) &&
+              !invocationLifecycle.aborted &&
+              hasCurrentClientAuthority?.() !== false &&
+              isUploadAllowed() &&
+              resolveNodeCommandAllowlist(context.getRuntimeConfig(), {
+                ...wakeEntry.policy,
+                approvedCommands: wakeEntry.policy.commands,
+              }).has(command) &&
+              context.nodeRegistry.getWakeTarget(nodeId, generation.key)?.target === target &&
+              getTool() &&
+              isGoECallerCurrent?.() !== false &&
+              (!localNetworkInvocation || localNetworkInvocation.isCurrent()),
+            );
+          if (!tool || !isAuthorized()) {
+            denyWake();
+            return;
+          }
+          nodeSession = await target.connect({
+            read: readSession,
+            current: isAuthorized,
+            descriptor: tool.descriptor,
+            deadline: invokeDeadlineAtMs,
+            signal: invocationLifecycle,
+          });
+          if (!nodeSession) {
+            respondError(
+              respond,
+              ErrorCodes.UNAVAILABLE,
+              "Node wake did not establish a usable connection",
+              {
+                details: { code: "NOT_CONNECTED", nodeCommandDispatched: false },
+              },
+            );
+            return;
+          }
+          currentWakeDispatch = isAuthorized;
+        }
+        const acceptedWakeSession = nodeSession;
+        const wakeDispatchCurrent = () =>
+          currentWakeDispatch() &&
+          (!target ||
+            Boolean(
+              acceptedWakeSession &&
+              acceptedWakeSession === readSession() &&
+              target.withinWindow(acceptedWakeSession) &&
+              context.nodeRegistry.getWakeTarget(nodeId, generation.key)?.target === target &&
+              (!p.wakeToolDigest || getTool()),
+            ));
         if (!nodeSession) {
           const wakeReqId = req.id;
           const wakeFlowStartedAtMs = Date.now();
@@ -349,7 +437,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         if (nodeInvokePolicy.rejectUnsupportedTransport(command, Boolean(matrixBinding), respond)) {
           return;
         }
-        let isNativeDispatchCurrent = () => isUploadAllowed();
+        let isNativeDispatchCurrent = () => wakeDispatchCurrent() && isUploadAllowed();
         const matrixDispatch = captureNodeInvokeMatrixDispatch({
           nodeSession,
           generation: generation.key,
@@ -456,6 +544,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           }
         }
         isNativeDispatchCurrent = () =>
+          wakeDispatchCurrent() &&
           isUploadAllowed() &&
           (!localNetworkInvocation || localNetworkInvocation.isCurrent()) &&
           (nodeInvokeStream?.isRuntimeCurrent() ?? true);
@@ -591,7 +680,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         } satisfies Parameters<typeof context.nodeRegistry.invoke>[0];
         // Do not send a second stop request if the first one was sent to the phone.
         const res =
-          command === NODE_NETWORK_DEVICE_STOP_COMMAND
+          target || command === NODE_NETWORK_DEVICE_STOP_COMMAND
             ? await context.nodeRegistry.invoke(dispatchRequest)
             : await invokeNodeWithReadinessRetry(context.nodeRegistry, dispatchRequest);
         if (!(await continuePairingWork())) {

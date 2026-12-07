@@ -43,6 +43,7 @@ export type MatrixNodeCarrierAttach = (owner: {
   privateRequesterSenderId?: string;
   allowCrossChannelAccess?: boolean;
   profileActions?: boolean;
+  wake?: { assertCurrent(): void; send(assertCurrent: () => void): Promise<string> };
   signal: AbortSignal;
   assertCurrent(): void;
   assertInvokeSession(sessionKey: string): void;
@@ -84,6 +85,7 @@ function samePeer(left: MatrixNodePeer, right: MatrixNodePeer): boolean {
 /** The Matrix account owns the carrier lifetime; the native Gateway owns Node authority. */
 export function registerMatrixNodeCarrier(params: {
   client: Pick<MatrixNodeCarrierFacade, "subscribe" | "send">;
+  sendWake?(peer: MatrixNodePeer, roomId: string, assertCurrent: () => void): Promise<string>;
   signal: AbortSignal;
   admit(peer: MatrixNodePeer, roomId: string): Promise<MatrixNodeAdmission | undefined>;
   attachGateway: MatrixNodeCarrierAttach;
@@ -199,6 +201,22 @@ export function registerMatrixNodeCarrier(params: {
         privateRequesterSenderId: admission.privateRequesterSenderId,
         allowCrossChannelAccess: admission.allowCrossChannelAccess,
         ...(allowProfileActions ? { profileActions: true } : {}),
+        ...(allowProfileActions &&
+          params.sendWake && {
+            wake: {
+              assertCurrent() {
+                params.signal.throwIfAborted();
+                admission.assertCurrent();
+              },
+              async send(check: () => void) {
+                return await params.sendWake!(peer, room_id, () => {
+                  params.signal.throwIfAborted();
+                  admission.assertCurrent();
+                  check();
+                });
+              },
+            },
+          }),
         signal: link.controller.signal,
         assertCurrent,
         assertInvokeSession(sessionKey) {

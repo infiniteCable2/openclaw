@@ -70,6 +70,19 @@ export async function prepareGatewayNodeConnect(
     (deviceApprovedVia === "silent" ||
       deviceApprovedVia === "ssh-verified" ||
       deviceApprovedVia === "bootstrap");
+  // The carrier opt-in describes delivery while disconnected. It grants no Node commands.
+  const carrier = context.handler.ingressAttribution;
+  if (
+    carrier?.kind === "matrix-node-carrier" &&
+    carrier.binding.expectedNodeId === nodeId &&
+    connectParams.auth?.deviceToken &&
+    connectParams.caps?.includes("matrix.nodeWake.v1")
+  ) {
+    (connectParams as NodeSessionConnectParams).advertisedCarrierWake = Boolean(
+      carrier.binding.wake,
+    );
+    connectParams.caps = connectParams.caps.filter((cap) => cap !== "matrix.nodeWake.v1");
+  }
   let reconciliation: Awaited<ReturnType<typeof reconcileNodePairingOnConnect>>;
   try {
     reconciliation = await reconcileNodePairingOnConnect({

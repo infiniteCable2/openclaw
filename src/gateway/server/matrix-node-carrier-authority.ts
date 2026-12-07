@@ -20,6 +20,7 @@ export type MatrixNodeCarrierBinding = Readonly<{
   privateRequester?: Readonly<{ profileId: string; isCurrent(): boolean }>;
   allowCrossChannelAccess?: boolean;
   profileActions?: boolean;
+  wake?: import("../node-wake-route.js").NodeWakeRoute;
   isCurrent: () => boolean;
 }>;
 

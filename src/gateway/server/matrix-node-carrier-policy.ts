@@ -91,7 +91,11 @@ export function isMatrixNodeCarrierConnect(
     params.scopes?.length === 0 &&
     Boolean(params.device) &&
     (expectedNodeId === undefined || params.device?.id === expectedNodeId) &&
-    (!params.caps || params.caps.length === 0) &&
+    (!params.caps?.length ||
+      (expectedNodeId !== undefined &&
+        Boolean(auth?.deviceToken?.trim()) &&
+        params.caps.length === 1 &&
+        params.caps[0] === "matrix.nodeWake.v1")) &&
     (!params.permissions || Object.keys(params.permissions).length === 0) &&
     (params.commands ?? []).length <=
       ANDROID_TOOLBOX_COMMANDS.size + NATIVE_ANDROID_UI_COMMANDS.size &&
@@ -114,6 +118,13 @@ export function isMatrixNodeCarrierRequest(value: unknown): boolean {
   }
   if (frame.method === "node.event") {
     const params = asOptionalObjectRecord(frame.params);
+    if (params?.event === "matrix.nodeWake.state") {
+      return (
+        !Object.hasOwn(params, "payload") &&
+        typeof params.payloadJSON === "string" &&
+        params.payloadJSON.length <= 1024
+      );
+    }
     return (
       params?.event === NODE_LOCAL_NETWORK_LINK_EVENT &&
       !Object.hasOwn(params, "payloadJSON") &&

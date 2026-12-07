@@ -34,7 +34,7 @@ import {
   prepareGatewayLocalUserIngress,
 } from "../../local-user-ingress.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE } from "../../method-scopes.js";
-import { serializeEventPayload } from "../../node-registry.js";
+import { serializeEventPayload, type NodeSessionConnectParams } from "../../node-registry.js";
 import { resolveOpenClawIdOwnerProfile } from "../../openclaw-id/owner-account.js";
 import { openclawIdSubjectRolePolicy } from "../../openclaw-id/tunnel-principal.js";
 import { isOperatorApprovalRuntimeToken } from "../../operator-approval-runtime-token.js";
@@ -673,6 +673,9 @@ export async function attachAuthenticatedGatewayConnect(
     const pairingGeneration = admittedNodePairing.generation?.key;
     const requestContext = buildRequestContext();
     const nodeSession = requestContext.nodeRegistry.register(nextClient, {
+      ...((connectParams as NodeSessionConnectParams).advertisedCarrierWake && {
+        wake: nextClient.matrixNodeCarrier?.wake,
+      }),
       remoteIp: reportedClientIp,
       pairingIdentity: admittedNodePairing.identity.key,
       approvedSurface: admittedNodePairing.approvedSurface,

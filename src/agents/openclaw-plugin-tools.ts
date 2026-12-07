@@ -8,7 +8,7 @@ import {
   resolveMessageActionTurnCapability,
   selectMessageActionRequesterIdentity,
 } from "../gateway/message-action-turn-capability.js";
-import { listConnectedNodePluginTools } from "../gateway/node-plugin-tool-snapshot.js";
+import { listCallableNodePluginTools } from "../gateway/node-plugin-tool-snapshot.js";
 import {
   NODE_MCP_TOOL_CALL_GATEWAY_TIMEOUT_MS,
   NODE_MCP_TOOL_CALL_TIMEOUT_MS,
@@ -75,7 +75,7 @@ const NODE_PLUGIN_TOOL_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const NODE_PLUGIN_TOOL_NAME_MAX_LENGTH = 64;
 const NODE_MCP_PLUGIN_ID = "node-mcp";
 
-type MaterializedNodeToolEntry = ReturnType<typeof listConnectedNodePluginTools>[number] & {
+type MaterializedNodeToolEntry = ReturnType<typeof listCallableNodePluginTools>[number] & {
   command: string;
   normalizedName: string;
 };
@@ -552,7 +552,7 @@ function* resolveOpenClawPluginToolSteps(
     assertCallerCurrent,
   );
   const nameCounts = new Map<string, number>();
-  for (const entry of listConnectedNodePluginTools()) {
+  for (const entry of listCallableNodePluginTools()) {
     const descriptor = entry.descriptor;
     const command = descriptor.command?.trim();
     const normalizedName = normalizeToolPolicyName(descriptor.name);
@@ -648,6 +648,7 @@ function* resolveOpenClawPluginToolSteps(
           {
             nodeId: entry.nodeId,
             command: entry.command,
+            ...(entry.wakeToolDigest && { wakeToolDigest: entry.wakeToolDigest }),
             params: mcpTool
               ? {
                   server: mcpTool.server,

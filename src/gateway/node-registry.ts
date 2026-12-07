@@ -11,6 +11,7 @@ import type {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setActiveNodeContexts } from "../infra/active-node-context.js";
 import type { PairedDeviceNodeBinding } from "../infra/device-pairing-node-state.js";
+import { getPublishedPairedDeviceBinding } from "../infra/device-pairing-publication.js";
 import { isPrivateNodeInvokeCommand, NODE_MCP_TOOLS_CALL_COMMAND } from "../infra/node-commands.js";
 import {
   intersectNodePermissionSurface,
@@ -39,6 +40,10 @@ import {
 import type { NodeInvokeParams, NodeInvokeResult } from "./node-invoke.types.js";
 import { NodeMcpPolicy } from "./node-mcp-policy.js";
 import {
+  forgetWakeableNodeTools,
+  retainWakeableNodeTools,
+  readConnectedNodeTools,
+  type ConnectedNodePluginTool,
   publishNodeSessionPluginTools,
   removeConnectedNodePluginTools,
   type RegisteredNodePluginToolCommand,
@@ -83,6 +88,7 @@ import type {
   NodeSessionConnectParams,
 } from "./node-session.types.js";
 import { normalizeNodeSkillDescriptors } from "./node-skill-descriptors.js";
+import { NodeWakeTarget } from "./node-wake-route.js";
 import { WEBSOCKET_OPEN_READY_STATE } from "./server-constants.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 
@@ -118,6 +124,7 @@ const log = createSubsystemLogger("gateway/nodes");
 const failedEventLogAtByNode = new WeakMap<NodeSession, number>();
 
 type NodeSessionRegistrationOptions = {
+  wake?: NodeSession["wake"];
   remoteIp?: string | undefined;
   pairingIdentity: string;
   pairingGeneration?: string | undefined;
@@ -143,6 +150,84 @@ export type NodeRegistryOptions = {
 };
 
 export class NodeRegistry {
+  private wakeTargets = new Map<
+    string,
+    {
+      target: NodeWakeTarget;
+      tools: ConnectedNodePluginTool[];
+      policy: Pick<NodeSession, "nodeId" | "platform" | "deviceFamily" | "caps" | "commands">;
+    }
+  >();
+
+  getWakeTarget(nodeId: string, generation: string) {
+    const entry = this.wakeTargets.get(nodeId);
+    if (
+      !entry ||
+      entry.target.generation !== generation ||
+      getPublishedPairedDeviceBinding(nodeId)?.generation !== generation
+    )
+      return undefined;
+    try {
+      entry.target.route.assertCurrent();
+      return entry;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private refreshWakeTarget(node: NodeSession) {
+    const id = node.nodeId;
+    const existing = node.pairingGeneration
+      ? this.getWakeTarget(id, node.pairingGeneration)
+      : undefined;
+    if (
+      !node.wake ||
+      !node.pairingGeneration ||
+      existing?.target.route.routeId !== node.wake.routeId ||
+      existing.target.generation !== node.pairingGeneration
+    ) {
+      this.wakeTargets.delete(id);
+      forgetWakeableNodeTools(id);
+    }
+    if (!node.wake || !node.pairingGeneration) return;
+    if (!this.wakeTargets.has(id)) {
+      if (this.wakeTargets.size >= 256) {
+        const oldest = this.wakeTargets.keys().next().value;
+        if (oldest !== undefined) {
+          this.wakeTargets.delete(oldest);
+          forgetWakeableNodeTools(oldest);
+        }
+      }
+      this.wakeTargets.set(id, {
+        target: new NodeWakeTarget(node.wake, node.pairingGeneration),
+        tools: [],
+        policy: {
+          nodeId: id,
+          platform: node.platform,
+          deviceFamily: node.deviceFamily,
+          caps: [],
+          commands: [],
+        },
+      });
+    }
+    const entry = this.wakeTargets.get(id)!;
+    if (node.nodePluginToolsPublished) {
+      entry.policy = {
+        nodeId: id,
+        platform: node.platform,
+        deviceFamily: node.deviceFamily,
+        caps: node.caps,
+        commands: node.commands,
+      };
+      entry.tools = readConnectedNodeTools(id).map(({ matrixCarrier: _carrier, ...tool }) => ({
+        ...tool,
+        matrixAccountId: _carrier?.accountId,
+        wakeTarget: entry.target,
+      }));
+    }
+    forgetWakeableNodeTools(id);
+  }
+
   private nodesById = new Map<string, PairingBoundNodeSession>();
   private nodesByConn = new Map<string, string>();
   private eventTransportsByConn = new Map<string, NodeEventTransport>();
@@ -255,7 +340,11 @@ export class NodeRegistry {
       setLocalMcpAvailable: this.mcpPolicy.setAvailableForConnection,
       rememberAuthorizedSystemRunEvent: (event) => this.systemRunEvents.remember(event),
       publishActiveNodeContext: () => this.publishActiveNodeContext(),
-      closeHostStats: () => this.hostStatsCheckpoints.close(),
+      closeHostStats: () => {
+        for (const id of this.wakeTargets.keys()) forgetWakeableNodeTools(id);
+        this.wakeTargets.clear();
+        return this.hostStatsCheckpoints.close();
+      },
     });
   }
 
@@ -370,6 +459,7 @@ export class NodeRegistry {
       cfg?.gateway?.nodes?.pluginTools?.enabled,
       this.options.listRegisteredNodePluginToolCommands?.(),
     );
+    this.refreshWakeTarget(node);
     node.nodeSkills = cfg?.gateway?.nodes?.allowSkills === false ? [] : policy.skills;
     recordRemoteSkillNodeInfo(node);
     replaceRemoteNodeSkills({
@@ -397,6 +487,10 @@ export class NodeRegistry {
   refreshRuntimePolicy(config = this.committedConfig): NodeSession[] {
     // Plugin attachment can overlap speculative config publication. Only the
     // committed reload owner supplies a new config; other refreshes reuse it.
+    if (config !== this.committedConfig) {
+      for (const id of this.wakeTargets.keys()) forgetWakeableNodeTools(id);
+      this.wakeTargets.clear();
+    }
     this.committedConfig = config;
     const nodes = this.listConnected();
     for (const node of nodes) {
@@ -460,6 +554,7 @@ export class NodeRegistry {
     const session: PairingBoundNodeSession = {
       nodeId,
       connId: client.connId,
+      ...(opts.wake && opts.pairingGeneration && { wake: opts.wake }),
       pairingIdentity: opts.pairingIdentity,
       ...(opts.pairingGeneration ? { pairingGeneration: opts.pairingGeneration } : {}),
       client,
@@ -558,6 +653,15 @@ export class NodeRegistry {
       const hadPresence = node.lastActiveAtMs !== undefined;
       this.nodesById.delete(nodeId);
       this.clearDesktopAvailability(node);
+      const wake = this.wakeTargets.get(nodeId);
+      if (wake && node.nodePluginToolsPublished && node.wake && node.pairingGeneration) {
+        const generation = node.pairingGeneration;
+        retainWakeableNodeTools(nodeId, () =>
+          this.getWakeTarget(nodeId, generation) === wake && !this.nodesById.has(nodeId)
+            ? wake.tools
+            : [],
+        );
+      }
       removeConnectedNodePluginTools(nodeId);
       removeRemoteNodeSkills(nodeId);
       if (hadPresence) {
@@ -917,6 +1021,7 @@ export class NodeRegistry {
     if (!node || node.connId !== connId) {
       return null;
     }
+    node.nodePluginToolsPublished = true;
     node.declaredNodePluginTools = [...tools];
     this.refreshSessionPolicy(node);
     return Object.assign(node, { nodePluginToolsPublished: true as const });

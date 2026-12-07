@@ -147,6 +147,8 @@ export const NodeDescribeParamsSchema = closedObject({ nodeId: NonEmptyString })
 
 /** Invokes a command on a paired node; idempotency allows safe retries. */
 export const NodeInvokeParamsSchema = closedObject({
+  // Pins the previously materialized tool across a transport reconnect.
+  wakeToolDigest: Type.Optional(Type.String({ pattern: "^[0-9a-f]{64}$" })),
   nodeId: NonEmptyString,
   command: NonEmptyString,
   params: Type.Optional(Type.Unknown()),

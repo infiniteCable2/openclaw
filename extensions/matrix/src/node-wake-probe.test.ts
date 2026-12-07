@@ -48,10 +48,15 @@ describe("Matrix Node wake owner handler", () => {
     const req = request(nodeId);
     await handleNodeWakeProbe(req);
     expect(client.isEncryptedDirectRoom).toHaveBeenCalledWith(roomId, userId);
-    expect(client.sendEvent).toHaveBeenCalledExactlyOnceWith(roomId, "m.room.message", {
-      msgtype: "io.openclaw.node.wake",
-      body: "SYNTHETIC",
-    });
+    expect(client.sendEvent).toHaveBeenCalledExactlyOnceWith(
+      roomId,
+      "m.room.message",
+      {
+        msgtype: "io.openclaw.node.wake",
+        body: "SYNTHETIC",
+      },
+      expect.any(Function),
+    );
     expect(req.respond).toHaveBeenCalledExactlyOnceWith(true, {
       accountId: "test",
       result: { eventId: "synthetic-event" },

@@ -73,6 +73,22 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         }
         return sessionForGeneration(eventPairingGeneration)?.connId === eventConnId;
       };
+      if (p.event === "matrix.nodeWake.state") {
+        const handled = Boolean(
+          nodeSession?.wake &&
+          nodeSession.client.matrixNodeCarrier?.wake &&
+          p.payloadJSON &&
+          p.payloadJSON.length <= 1024 &&
+          eventPairingGeneration &&
+          (await isEventConnectionCurrent()) &&
+          context.nodeRegistry.get(nodeId) === nodeSession &&
+          context.nodeRegistry
+            .getWakeTarget(nodeId, eventPairingGeneration)
+            ?.target.report(nodeSession, safeParseJson(p.payloadJSON)),
+        );
+        respond(true, { ok: true, event: p.event, handled }, undefined);
+        return;
+      }
       if (p.event === NODE_LOCAL_NETWORK_LINK_EVENT) {
         const handled =
           nodeSession !== undefined &&

@@ -37,6 +37,13 @@ export function withMatrixNodeCarrierRuntime(params: {
             assertAccount();
             owner.assertCurrent();
           },
+          wake: owner.wake && {
+            assertCurrent() {
+              assertAccount();
+              owner.wake!.assertCurrent();
+            },
+            send: owner.wake.send,
+          },
           privateRequester,
         });
       if (!privateRequesterSenderId) {

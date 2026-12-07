@@ -29,9 +29,11 @@ const deviceScopeKey = (entry: PublishedTool) =>
 type DeviceActions = {
   name: string;
   model?: string;
+  connected?: boolean;
   actions: { command: string; tool: string }[];
 };
 type DeviceActionAvailability =
+  | "wakeable"
   | "available"
   | "offline"
   | "catalog_pending"
@@ -82,6 +84,7 @@ export function prepareConnectedDeviceInventory(
       const device: DeviceActions = devices.get(entry.nodeId) ?? {
         name: entry.displayName?.trim() || "Paired device",
         model: entry.modelIdentifier,
+        connected: !entry.wakeTarget,
         actions: [],
       };
       device.actions.push({ command, tool });
@@ -145,7 +148,11 @@ export function prepareConnectedDeviceInventory(
     const paired = new Map<string, PairedDeviceActions>(
       [...collectActions(isCallable)].map(([nodeId, info]) => [
         nodeId,
-        { ...info, connected: true, actionAvailability: "available" },
+        {
+          ...info,
+          connected: info.connected !== false,
+          actionAvailability: info.connected === false ? "wakeable" : "available",
+        },
       ]),
     );
     for (const node of nodes) {
@@ -206,6 +213,22 @@ export function prepareConnectedDeviceInventory(
 
   return {
     admits(entry: PublishedTool) {
+      if (entry.wakeTarget) {
+        const target = entry.wakeTarget;
+        const guard = () => {
+          const scope = readPersonalInventoryScope();
+          if (
+            !scope ||
+            scope.agentId !== target.route.agentId ||
+            scope.profileId !== target.route.profileId
+          )
+            return false;
+          const record = scope.gateway.nodeRegistry.getWakeTarget(entry.nodeId, target.generation);
+          return record?.target === target && record.tools.includes(entry);
+        };
+        deviceScopes.set(deviceScopeKey(entry), guard);
+        return guard();
+      }
       const binding = entry.matrixCarrier;
       if (!binding) {
         return true;
@@ -232,14 +255,15 @@ export function prepareConnectedDeviceInventory(
       return deviceScopes.get(key)?.() === true;
     },
     record(entry: PublishedTool, command: string, tool: string) {
-      if (entry.matrixCarrier) {
+      if (entry.matrixCarrier || entry.wakeTarget) {
         actions.push({ entry, command, tool });
       }
     },
     describeTarget(entry: PublishedTool): string {
       const reportedName = entry.displayName?.trim();
-      const binding = entry.matrixCarrier;
-      if (!binding) {
+      const accountId = entry.matrixCarrier?.accountId ?? entry.matrixAccountId;
+      if (!accountId) {
+        if (entry.wakeTarget) return `paired device: ${pairedDeviceInventoryId(entry.nodeId)}`;
         return `node: ${reportedName || entry.nodeId}`;
       }
       if (!configuredNames) {
@@ -261,7 +285,7 @@ export function prepareConnectedDeviceInventory(
           );
         }
       }
-      const name = configuredNames.get(`${binding.accountId}\0${entry.nodeId}`) || reportedName;
+      const name = configuredNames.get(`${accountId}\0${entry.nodeId}`) || reportedName;
       const reference = `paired device: ${pairedDeviceInventoryId(entry.nodeId)}`;
       return name ? `${name}; ${reference}` : reference;
     },
