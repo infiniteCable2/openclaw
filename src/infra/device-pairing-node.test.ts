@@ -1,4 +1,3 @@
-// Tests node-role capability approvals stored on canonical paired-device records.
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
@@ -9,6 +8,8 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { approveDevicePairing } from "./device-pairing-approval.js";
 import { withDevicePairingLock } from "./device-pairing-lock.js";
+// Tests node-role capability approvals stored on canonical paired-device records.
+import { updatePairedNodeWakeHint } from "./device-pairing-node-facts.js";
 import { updatePairedNodeBins, updatePairedNodeSessionHost } from "./device-pairing-node-facts.js";
 import {
   approveNodePairing,
@@ -24,6 +25,7 @@ import {
   reusePendingNodePairingForReconnect,
 } from "./device-pairing-node.js";
 import { seedNodeDevice, setupPairedNode } from "./device-pairing-node.test-support.js";
+import { publicNodeSurface } from "./device-pairing-redaction.js";
 import { revokeDeviceToken } from "./device-pairing-tokens.js";
 import {
   getPairedDevice,
@@ -578,6 +580,62 @@ describe("node surface approvals", () => {
     });
   });
 
+  test("bounds private wake discovery and rejects stale generation and connection writes", async () => {
+    await withNodePairingDir(async (baseDir) => {
+      const generation = await setupPairedNode(baseDir);
+      const params = {
+        nodeId: "node-1",
+        baseDir,
+        expectedPairingGeneration: generation,
+        isConnectionCurrent: () => true,
+      };
+      const hint = {
+        generation: generation.key,
+        routeDigest: "a".repeat(64),
+        tools: [
+          {
+            pluginId: "test",
+            name: "device_status",
+            command: "device.status",
+            description: "Private test descriptor",
+            parameters: { type: "object" },
+          },
+        ],
+      };
+      expect(await updatePairedNodeWakeHint({ ...params, hint })).toBe(true);
+      const surface = (await getPairedDevice("node-1", baseDir))?.nodeSurface;
+      expect(surface?.wakeHint).toEqual(hint);
+      expect(publicNodeSurface(surface)).not.toHaveProperty("wakeHint");
+      expect(
+        await updatePairedNodeWakeHint({
+          ...params,
+          hint: undefined,
+          isConnectionCurrent: () => false,
+        }),
+      ).toBe(false);
+      expect(
+        await updatePairedNodeWakeHint({
+          ...params,
+          expectedPairingGeneration: { ...generation, key: "wrong" },
+          hint: undefined,
+        }),
+      ).toBe(false);
+      await expect(
+        updatePairedNodeWakeHint({
+          ...params,
+          hint: { ...hint, tools: Array(129).fill(hint.tools[0]) },
+        }),
+      ).rejects.toThrow("Invalid Node wake discovery hint");
+      await expect(
+        updatePairedNodeWakeHint({
+          ...params,
+          hint: { ...hint, tools: [{ ...hint.tools[0]!, description: "x".repeat(17000) }] },
+        }),
+      ).rejects.toThrow("Invalid Node wake discovery hint");
+      expect(await updatePairedNodeWakeHint({ ...params, hint: undefined })).toBe(true);
+      expect((await getPairedDevice("node-1", baseDir))?.nodeSurface?.wakeHint).toBeUndefined();
+    });
+  });
   test("updates remote skill bins and reports missing nodes", async () => {
     await withNodePairingDir(async (baseDir) => {
       const generation = await setupPairedNode(baseDir);
