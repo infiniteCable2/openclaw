@@ -174,7 +174,11 @@ export function prepareConnectedDeviceInventory(
         device.name = node.inventory.name;
         device.kind = node.inventory.kind;
       }
-      if (device.actionAvailability !== "available" && node.waitingActions?.length) {
+      if (
+        device.actionAvailability !== "available" &&
+        device.actionAvailability !== "wakeable" &&
+        node.waitingActions?.length
+      ) {
         device.waitingActions = node.waitingActions;
       }
       // Cross-channel permission can authorize a target without making it the source.

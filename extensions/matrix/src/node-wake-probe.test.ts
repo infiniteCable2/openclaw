@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { sendWakeToMatrixDevice } from "./matrix/node-wake-probe.js";
 import { handleNodeWakeProbe } from "./plugin-entry.runtime.js";
 
 const client = vi.hoisted(() => ({
@@ -85,4 +86,29 @@ describe("Matrix Node wake owner handler", () => {
     );
     expect(client.sendEvent).not.toHaveBeenCalled();
   });
+});
+
+it("checks recipient trust again inside the send queue before dispatch", async () => {
+  const send = vi.fn();
+  const verify = vi.fn(async () => {
+    throw new Error("trust revoked");
+  });
+  const transport = {
+    createNodeCarrier: () => ({ isEncryptedDirectRoom: () => true }),
+    sendEvent: async (
+      _room: string,
+      _type: string,
+      _content: unknown,
+      guard: () => Promise<void>,
+    ) => {
+      await guard();
+      send();
+      return "$id";
+    },
+  } as unknown as Parameters<typeof sendWakeToMatrixDevice>[0];
+  await expect(
+    sendWakeToMatrixDevice(transport, roomId, userId, "SYNTHETIC", () => {}, verify),
+  ).rejects.toThrow("trust revoked");
+  expect(verify).toHaveBeenCalledOnce();
+  expect(send).not.toHaveBeenCalled();
 });

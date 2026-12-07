@@ -226,6 +226,7 @@ export class NodeRegistry {
         wakeToolDigest: wakeToolDigest(
           { wake: restored.route, pairingGeneration: generation.key },
           descriptor,
+          false,
         ),
       }));
     if (!tools.length) return false;

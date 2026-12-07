@@ -26,10 +26,13 @@ export type ConnectedNodePluginTool = {
 export function wakeToolDigest(
   node: Pick<NodeSession, "wake" | "pairingGeneration">,
   descriptor: NodePluginToolDescriptor,
+  registered: boolean,
 ): string | undefined {
   return node.wake && node.pairingGeneration
     ? createHash("sha256")
-        .update(stableStringify([node.wake.routeId, node.pairingGeneration, descriptor]))
+        .update(
+          stableStringify([node.wake.routeId, node.pairingGeneration, descriptor, registered]),
+        )
         .digest("hex")
     : undefined;
 }
@@ -278,6 +281,6 @@ export function publishNodeSessionPluginTools(
     tools: normalized,
   });
   for (const entry of readConnectedNodeTools(node.nodeId)) {
-    if (node.wake) entry.wakeToolDigest = wakeToolDigest(node, entry.descriptor);
+    if (node.wake) entry.wakeToolDigest = wakeToolDigest(node, entry.descriptor, entry.registered);
   }
 }
