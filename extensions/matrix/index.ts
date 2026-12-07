@@ -19,9 +19,14 @@ export function registerMatrixFullRuntime(api: OpenClawPluginApi): void {
     "matrix.verify.bootstrap": "handleVerificationBootstrap",
     "matrix.verify.status": "handleVerificationStatus",
   } as const;
-  for (const [method, handler] of Object.entries(methods)) {
-    for (const ownerBound of [false, true]) {
-      api.registerGatewayMethod(ownerBound ? `${method}.owner` : method, async (ctx) => {
+  function registerMethod(
+    method: string,
+    handler: keyof Awaited<ReturnType<typeof loadMatrixHandlersRuntimeModule>>,
+    ownerBound: boolean,
+  ) {
+    api.registerGatewayMethod(
+      ownerBound ? `${method}.owner` : method,
+      async (ctx) => {
         let response: Parameters<typeof ctx.respond> | undefined;
         let assertOwnerCurrent: (() => void) | undefined;
         let accepted = false;
@@ -64,9 +69,15 @@ export function registerMatrixFullRuntime(api: OpenClawPluginApi): void {
             ...(!accepted ? { details: { mutationAccepted: false } } : {}),
           });
         }
-      });
-    }
+      },
+      handler === "handleNodeWakeProbe" ? { scope: "operator.admin" } : undefined,
+    );
   }
+  for (const [method, handler] of Object.entries(methods)) {
+    registerMethod(method, handler, false);
+    registerMethod(method, handler, true);
+  }
+  registerMethod("matrix.nodeWakeProbe", "handleNodeWakeProbe", true);
 
   registerMatrixSubagentHooks(api);
 }

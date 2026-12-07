@@ -4,7 +4,7 @@ import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveMatrixAuthContext } from "./matrix/client.js";
 
-type MatrixVerificationRequest = Pick<GatewayRequestHandlerOptions, "params" | "respond"> & {
+type MatrixGatewayRequest = Pick<GatewayRequestHandlerOptions, "params" | "respond"> & {
   context: Pick<GatewayRequestHandlerOptions["context"], "getRuntimeConfig">;
 };
 
@@ -16,11 +16,7 @@ function sendError(respond: (ok: boolean, payload?: unknown) => void, err: unkno
   respond(false, { error: formatErrorMessage(err) });
 }
 
-function respondVerification(
-  request: MatrixVerificationRequest,
-  result: unknown,
-  success: boolean,
-) {
+function respondVerification(request: MatrixGatewayRequest, result: unknown, success: boolean) {
   if (request.params.expectedOwnerId !== undefined) {
     const accountId = resolveMatrixAuthContext({
       cfg: request.context.getRuntimeConfig(),
@@ -37,7 +33,7 @@ export async function handleVerifyRecoveryKey({
   params,
   respond,
   context,
-}: MatrixVerificationRequest): Promise<void> {
+}: MatrixGatewayRequest): Promise<void> {
   try {
     const { verifyMatrixRecoveryKey } = await loadMatrixVerificationRuntime();
     const key = normalizeOptionalString(params?.key);
@@ -60,7 +56,7 @@ export async function handleVerificationBootstrap({
   params,
   respond,
   context,
-}: MatrixVerificationRequest): Promise<void> {
+}: MatrixGatewayRequest): Promise<void> {
   try {
     const { bootstrapMatrixVerification } = await loadMatrixVerificationRuntime();
     const accountId = normalizeOptionalString(params?.accountId);
@@ -82,7 +78,7 @@ export async function handleVerificationStatus({
   params,
   respond,
   context,
-}: MatrixVerificationRequest): Promise<void> {
+}: MatrixGatewayRequest): Promise<void> {
   try {
     const { getMatrixVerificationStatus } = await loadMatrixVerificationRuntime();
     const accountId = normalizeOptionalString(params?.accountId);
@@ -97,4 +93,31 @@ export async function handleVerificationStatus({
   } catch (err) {
     sendError(respond, err);
   }
+}
+
+export async function handleNodeWakeProbe({
+  params,
+  respond,
+  context,
+}: MatrixGatewayRequest): Promise<void> {
+  const nodeId = params.nodeId;
+  if (typeof nodeId !== "string" || !/^[a-f0-9]{64}$/u.test(nodeId.trim())) {
+    respond(false, undefined, { code: "INVALID_REQUEST", message: "Invalid Matrix Node ID" });
+    return;
+  }
+  if (
+    params.accountId !== undefined &&
+    (typeof params.accountId !== "string" || !params.accountId.trim())
+  ) {
+    respond(false, undefined, { code: "INVALID_REQUEST", message: "Invalid Matrix account ID" });
+    return;
+  }
+  const cfg = context.getRuntimeConfig();
+  const { accountId } = resolveMatrixAuthContext({
+    cfg,
+    accountId: normalizeOptionalString(params.accountId),
+  });
+  const { sendMatrixNodeWakeProbe } = await import("./matrix/node-wake-probe.js");
+  const result = await sendMatrixNodeWakeProbe(cfg, accountId, nodeId);
+  respond(true, { result, accountId });
 }

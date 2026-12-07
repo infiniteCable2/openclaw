@@ -45,6 +45,29 @@ afterEach(() => {
 });
 
 describe("Matrix verification CLI owner admission", () => {
+  it("routes the manual Node wake probe through the active owner", async () => {
+    const nodeId = "a".repeat(64);
+    fixture.admit.mockResolvedValueOnce({
+      result: { eventId: "synthetic-event" },
+      accountId: "ops",
+    });
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const program = new Command();
+    registerMatrixCli({ program });
+    await program.parseAsync(
+      ["matrix", "node-wake-probe", "--account", "ops", "--node-id", nodeId, "--json"],
+      { from: "user" },
+    );
+    expect(fixture.admit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "matrix.nodeWakeProbe.owner",
+        params: { accountId: "ops", nodeId },
+      }),
+    );
+    expect(fixture.admit.mock.calls[0]?.[0].onForeignOwner).toBeUndefined();
+    expect(fixture.config).not.toHaveBeenCalled();
+  });
+
   it.each([
     [["list"], "matrix.cli"],
     [["sas", "fixture"], "matrix.cli"],
