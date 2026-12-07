@@ -5,6 +5,7 @@ import { registerMatrixAccountCommands } from "./cli-account.js";
 import { registerMatrixDirectCommands } from "./cli-direct.js";
 import { registerMatrixDoctorCommands } from "./cli-doctor.js";
 import { registerMatrixEncryptionCommands } from "./cli-encryption.js";
+import { registerMatrixNodeWakeProbeCommand } from "./cli-node-wake-probe.js";
 import * as cli from "./cli-shared.js";
 import { registerMatrixVerificationCommands } from "./cli-verification.js";
 import { listMatrixOwnDevices, pruneMatrixStaleGatewayDevices } from "./matrix/actions/devices.js";
@@ -82,6 +83,7 @@ export function registerMatrixCli(params: { program: Command }): void {
     );
   registerMatrixDirectCommands(root);
   registerMatrixEncryptionCommands(root);
+  registerMatrixNodeWakeProbeCommand(root);
   registerMatrixVerificationCommands(root);
   const devices = root.command("devices").description("Inspect and clean up Matrix devices");
 
