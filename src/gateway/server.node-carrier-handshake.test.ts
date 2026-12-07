@@ -926,3 +926,86 @@ test("keeps the Matrix attachment capability private to its current account runt
   expect(() => capability.attachGateway(owner)).toThrow();
   expect(attach).toHaveBeenCalledOnce();
 });
+
+test("restores discovery from the paired device after stopping and starting the native Gateway", async () => {
+  const roomId = "!restart:example.invalid";
+  const fixture = createMatrixNodeCarrierHandshakeFixture({
+    identityPath: makeIdentityPath("matrix-wake-restart"),
+    commands: ["device.status"],
+    roomId,
+    sessionKey: "agent:main:fixture:restart",
+  });
+  const owner = {
+    allowCrossChannelAccess: true,
+    profileActions: true,
+    privateRequester: { profileId: "fixture-owner", isCurrent: () => true },
+    wake: { assertCurrent() {}, send: vi.fn(async () => "$wake") },
+  };
+  const nodeId = fixture.identity.deviceId;
+  let generation = "";
+  let deviceToken = "";
+  let routeId = "";
+  try {
+    await writeConfigFile({ gateway: { nodes: { commands: { allow: ["device.status"] } } } });
+    await withGatewayServer(async () => {
+      const bootstrap = await issueDeviceBootstrapToken({
+        profile: NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
+      });
+      const first = fixture.open({ expectedNodeId: undefined, assertInvokeSession: undefined });
+      deviceToken = (await first.connect({ bootstrapToken: bootstrap.token })).payload!.auth!
+        .deviceToken!;
+      first.link.close();
+      const enrolled = fixture.open(owner);
+      expect((await enrolled.connect({ deviceToken }, { caps: ["matrix.nodeWake.v1"] })).ok).toBe(
+        true,
+      );
+      expect(
+        (
+          await enrolled.request("node.pluginTools.update", {
+            tools: [
+              {
+                pluginId: "fixture",
+                name: "device_status",
+                command: "device.status",
+                description: "Fixture status",
+              },
+            ],
+          })
+        ).ok,
+      ).toBe(true);
+      const session = fixture.getContext().nodeRegistry.get(nodeId)!;
+      generation = session.pairingGeneration!;
+      routeId = session.wake!.routeId;
+      enrolled.link.close();
+    });
+    await withGatewayServer(async () => {
+      const registry = fixture.getContext().nodeRegistry;
+      expect(registry.get(nodeId)).toBeUndefined();
+      expect(registry.getWakeTarget(nodeId, generation)).toBeUndefined();
+      const route = {
+        routeId,
+        agentId: "main",
+        profileId: "fixture-owner",
+        assertCurrent: vi.fn(),
+        send: vi.fn(async () => "$new"),
+      };
+      expect(await registry.restoreWakeTarget(nodeId, async () => undefined)).toBe(false);
+      expect(
+        await registry.restoreWakeTarget(nodeId, async () => ({ route, accountId: "fixture" })),
+      ).toBe(true);
+      expect(
+        registry.getWakeTarget(nodeId, generation)?.tools.map((tool) => tool.descriptor.name),
+      ).toEqual(["device_status"]);
+      expect(route.send).not.toHaveBeenCalled();
+      const optOut = fixture.open(owner);
+      expect((await optOut.connect({ deviceToken })).ok).toBe(true);
+      optOut.link.close();
+      expect((await getPairedDevice(nodeId))?.nodeSurface?.wakeHint).toBeUndefined();
+      expect(
+        await registry.restoreWakeTarget(nodeId, async () => ({ route, accountId: "fixture" })),
+      ).toBe(false);
+    });
+  } finally {
+    fixture.close();
+  }
+});
