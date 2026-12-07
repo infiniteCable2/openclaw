@@ -209,6 +209,22 @@ function normalizeNodePluginToolDescriptors(params: {
   return entries.slice(0, NODE_PLUGIN_TOOL_MAX_DESCRIPTORS);
 }
 
+/** Rebuild the trust classification from today's gateway registrations before use. */
+export function prepareRestoredNodeTools(
+  nodeId: string,
+  tools: readonly NodePluginToolDescriptor[],
+  allowedCommands: readonly string[],
+  registrations: readonly RegisteredNodePluginToolCommand[] | undefined,
+): NormalizedNodePluginTool[] {
+  const hints = new Set(tools.map((tool) => stableStringify(tool)));
+  return normalizeNodePluginToolDescriptors({
+    nodeId,
+    tools,
+    allowedCommands,
+    registeredDescriptors: createRegisteredNodePluginToolDescriptorMap(registrations),
+  }).filter((entry) => hints.has(stableStringify(entry.descriptor)));
+}
+
 function replaceConnectedNodePluginTools(params: {
   nodeId: string;
   displayName?: string;

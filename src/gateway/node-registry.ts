@@ -49,6 +49,7 @@ import {
   retainWakeableNodeTools,
   wakeToolDigest,
   readConnectedNodeTools,
+  prepareRestoredNodeTools,
   type ConnectedNodePluginTool,
   publishNodeSessionPluginTools,
   removeConnectedNodePluginTools,
@@ -212,23 +213,23 @@ export class NodeRegistry {
       ...policy,
       approvedCommands: policy.commands,
     });
-    const tools = hint.tools
-      .filter(
-        (tool) =>
-          tool.command && policy.commands.includes(tool.command) && allowed.has(tool.command),
-      )
-      .map((descriptor) => ({
-        nodeId,
+    const tools = prepareRestoredNodeTools(
+      nodeId,
+      hint.tools,
+      policy.commands.filter((command) => allowed.has(command)),
+      this.options.listRegisteredNodePluginToolCommands?.(),
+    ).map(({ descriptor, registered }) => ({
+      nodeId,
+      descriptor,
+      registered,
+      wakeTarget: target,
+      matrixAccountId: restored.accountId,
+      wakeToolDigest: wakeToolDigest(
+        { wake: restored.route, pairingGeneration: generation.key },
         descriptor,
-        registered: false,
-        wakeTarget: target,
-        matrixAccountId: restored.accountId,
-        wakeToolDigest: wakeToolDigest(
-          { wake: restored.route, pairingGeneration: generation.key },
-          descriptor,
-          false,
-        ),
-      }));
+        registered,
+      ),
+    }));
     if (!tools.length) return false;
     const entry = { target, tools, policy };
     this.wakeTargets.set(nodeId, entry);
