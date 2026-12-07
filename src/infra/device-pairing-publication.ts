@@ -278,6 +278,17 @@ export function getPublishedPairedDeviceBinding(
   return binding ? { ...binding } : null;
 }
 
+/** Current private consent for an offline hint, without exposing the discovery record. */
+export function isPublishedNodeWakeHintCurrent(
+  deviceId: string,
+  generation: string,
+  routeDigest: string,
+): boolean {
+  const owner = currentDevicePublication(deviceId);
+  const hint = owner.devices[deviceId]?.nodeSurface?.wakeHint;
+  return hint?.generation === generation && hint.routeDigest === routeDigest;
+}
+
 /** Exact role-token admission checked against committed owner memory, with no file/SQL reads. */
 export function isPublishedPairedDeviceTokenExact(
   identity: PairedDeviceTokenIdentity,

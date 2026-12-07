@@ -178,8 +178,16 @@ export async function finishGatewayStartup(params: {
     refreshHealthSnapshot: gatewayRequestContext.refreshHealthSnapshot,
     buildRequestContext: () => gatewayRequestContext,
   } satisfies Parameters<typeof attachGatewayWsConnectionHandler>[0];
-  channelManager.setMatrixNodeCarrierAttach((owner) =>
-    attachMatrixNodeCarrier(connectionOptions, owner),
+  channelManager.setMatrixNodeCarrierAttach(
+    Object.assign(
+      (owner: Parameters<typeof attachMatrixNodeCarrier>[1]) =>
+        attachMatrixNodeCarrier(connectionOptions, owner),
+      {
+        restoreWake: gatewayRequestContext.nodeRegistry.restoreWakeTarget.bind(
+          gatewayRequestContext.nodeRegistry,
+        ),
+      },
+    ),
   );
   await startupTrace.measure("gateway.ws-attach", () =>
     attachGatewayWsConnectionHandler(connectionOptions),

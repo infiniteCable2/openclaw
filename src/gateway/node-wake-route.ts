@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { NodeSession } from "./node-session.types.js";
@@ -11,6 +12,10 @@ export type NodeWakeRoute = {
   send(check: () => void): Promise<string>;
 };
 
+export function wakeRouteDigest(route: NodeWakeRoute): string {
+  return createHash("sha256").update(route.routeId).digest("hex");
+}
+
 type WakeAttempt = {
   started: number;
   guards: Set<() => boolean>;
@@ -21,6 +26,7 @@ type WakeAttempt = {
 export class NodeWakeTarget {
   readonly route: NodeWakeRoute;
   readonly generation: string;
+  readonly routeDigest: string;
   private attempt?: WakeAttempt;
   private state?: { connId: string; foreground: boolean; eventId?: string; until: number };
   private receipts: { eventId: string; until: number }[] = [];
@@ -71,6 +77,7 @@ export class NodeWakeTarget {
   constructor(route: NodeWakeRoute, generation: string) {
     this.route = route;
     this.generation = generation;
+    this.routeDigest = wakeRouteDigest(route);
   }
 
   requiresWake(session: NodeSession | undefined): boolean {

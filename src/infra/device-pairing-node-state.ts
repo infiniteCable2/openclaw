@@ -45,7 +45,9 @@ export async function captureAuthenticatedNodePairingState(params: {
   publicKey: string;
   token: string;
   baseDir?: string;
-}): Promise<(NodePairingState & { approvedSurface: NodeApprovalSurface }) | null> {
+}): Promise<
+  (NodePairingState & { approvedSurface: NodeApprovalSurface; wakeRouteDigest?: string }) | null
+> {
   const device = await getPairedDevice(params.nodeId, params.baseDir);
   if (
     !device ||
@@ -59,6 +61,7 @@ export async function captureAuthenticatedNodePairingState(params: {
   return state
     ? {
         ...state,
+        wakeRouteDigest: device.nodeSurface?.wakeHint?.routeDigest,
         approvedSurface: {
           caps: device.nodeSurface?.caps ?? [],
           commands: device.nodeSurface?.commands ?? [],

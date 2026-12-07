@@ -7,7 +7,11 @@ import {
 } from "./assistant-capability.js";
 import { resolveMatrixInboundRouteAsync } from "./monitor/route.js";
 import { createMatrixNodeCarrierAdmission } from "./node-carrier-admission.js";
-import { registerMatrixNodeCarrier, type MatrixNodeCarrierAttach } from "./node-carrier.js";
+import {
+  registerMatrixNodeCarrier,
+  matrixWakeOwner,
+  type MatrixNodeCarrierAttach,
+} from "./node-carrier.js";
 import { registerMatrixRtcController } from "./rtc-controller.js";
 import { parseMxc } from "./sdk/event-helpers.js";
 
@@ -25,7 +29,15 @@ export async function registerMatrixRtcMonitor(
         channelId: "matrix",
         accountId: params.accountId,
         capability: "matrix.node-carrier",
-      }) as { attachGateway?: MatrixNodeCarrierAttach } | undefined)
+      }) as
+        | {
+            attachGateway?: MatrixNodeCarrierAttach;
+            restoreWake?(
+              nodeId: string,
+              prepare: () => Promise<ReturnType<typeof matrixWakeOwner> | undefined>,
+            ): Promise<boolean | undefined>;
+          }
+        | undefined)
     : undefined;
   if (enabled && typeof host?.attachGateway !== "function") {
     throw new Error("Matrix Node devices require a host-owned Gateway carrier");
@@ -79,17 +91,84 @@ export async function registerMatrixRtcMonitor(
       },
     });
     disposeAssistantRoomAvailable = params.client.matrixRtc.onRoomAvailable(publishHints);
+    const admit = createMatrixNodeCarrierAdmission({
+      currentConfig,
+      accountId: params.accountId,
+      client,
+      signal: params.abortSignal,
+      preparePrivateAudience: params.preparePrivateAudience,
+      bindNodeConnection: (peer, roomId, agentId) =>
+        rtc.bindNodeConnection({
+          roomId,
+          agentId,
+          userId: peer.userId,
+          deviceId: peer.deviceId,
+        }),
+    });
+    const sendWake = async (
+      peer: Parameters<typeof matrixWakeOwner>[0],
+      roomId: string,
+      check: () => void,
+    ) => {
+      const { sendWakeToMatrixDevice } = await import("./node-wake-probe.js");
+      return (
+        await sendWakeToMatrixDevice(
+          params.client,
+          roomId,
+          peer.userId,
+          peer.deviceId,
+          check,
+          async () => {
+            const verified = await client.verifiedPeer(peer.userId, peer.deviceId);
+            if (!verified || verified.deviceKey !== peer.deviceKey)
+              throw new Error("Matrix wake peer trust changed");
+            const current = await admit(verified, roomId);
+            if (!current?.allowCrossChannelAccess) throw new Error("Matrix wake admission changed");
+            current.assertCurrent();
+          },
+        )
+      ).eventId;
+    };
+    let restoring = false;
+    const restoreDiscovery = async () => {
+      if (!host?.restoreWake || restoring || params.abortSignal.aborted) return;
+      restoring = true;
+      try {
+        // Read only configured routes. Restoring discovery never sends a push or grants a command.
+        const seen = new Set<string>();
+        for (const row of params.config.admissions) {
+          for (const device of row.nodeDevices ?? []) {
+            const nodeId = device.nodeId;
+            if (!nodeId || !device.allowCrossChannelAccess || seen.has(nodeId) || seen.size >= 256)
+              continue;
+            if (params.abortSignal.aborted) return;
+            seen.add(nodeId);
+            await host
+              .restoreWake(nodeId, async () => {
+                const peer = await client.verifiedPeer(row.userId, device.deviceId);
+                const admission = peer && (await admit(peer, row.roomId));
+                if (
+                  !peer ||
+                  !admission?.allowCrossChannelAccess ||
+                  admission.expectedNodeId !== nodeId
+                )
+                  return undefined;
+                admission.assertCurrent();
+                return matrixWakeOwner(peer, row.roomId, admission, params.abortSignal, sendWake);
+              })
+              .catch(() => params.logger.warn("Matrix Node wake discovery could not be restored"));
+          }
+        }
+      } finally {
+        restoring = false;
+      }
+    };
     const node = host?.attachGateway
       ? registerMatrixNodeCarrier({
           client,
           signal: params.abortSignal,
           attachGateway: host.attachGateway,
-          async sendWake(peer, roomId, check) {
-            const { sendWakeToMatrixDevice } = await import("./node-wake-probe.js");
-            return (
-              await sendWakeToMatrixDevice(params.client, roomId, peer.userId, peer.deviceId, check)
-            ).eventId;
-          },
+          sendWake,
           async readPrivateImage(file, options) {
             const crypto = params.client.crypto;
             if (!crypto || !accountServer || parseMxc(file.url)?.server !== accountServer) {
@@ -102,24 +181,12 @@ export async function registerMatrixRtcMonitor(
               hideUrlInTimeoutLog: true,
             });
           },
-          admit: createMatrixNodeCarrierAdmission({
-            currentConfig,
-            accountId: params.accountId,
-            client,
-            signal: params.abortSignal,
-            preparePrivateAudience: params.preparePrivateAudience,
-            bindNodeConnection: (peer, roomId, agentId) =>
-              rtc.bindNodeConnection({
-                roomId,
-                agentId,
-                userId: peer.userId,
-                deviceId: peer.deviceId,
-              }),
-          }),
+          admit,
         })
       : undefined;
     return {
       startExisting() {
+        void restoreDiscovery();
         rtc.startExisting();
         publishHints();
       },

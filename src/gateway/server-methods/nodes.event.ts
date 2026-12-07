@@ -19,6 +19,8 @@ import { respondUnavailableOnThrow } from "./response.js";
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
+const pendingWakeReports = new WeakMap<object, symbol>();
+
 export const nodeEventHandlers: GatewayRequestHandlers = {
   "node.event": async ({ params, respond: sendResponse, context, client }) => {
     let responded = false;
@@ -74,6 +76,9 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         return sessionForGeneration(eventPairingGeneration)?.connId === eventConnId;
       };
       if (p.event === "matrix.nodeWake.state") {
+        const receipt = Symbol();
+        if (nodeSession && nodeSession.connId === eventConnId)
+          pendingWakeReports.set(nodeSession, receipt);
         const handled = Boolean(
           nodeSession?.wake &&
           nodeSession.client.matrixNodeCarrier?.wake &&
@@ -81,6 +86,7 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
           p.payloadJSON.length <= 1024 &&
           eventPairingGeneration &&
           (await isEventConnectionCurrent()) &&
+          pendingWakeReports.get(nodeSession) === receipt &&
           context.nodeRegistry.get(nodeId) === nodeSession &&
           context.nodeRegistry
             .getWakeTarget(nodeId, eventPairingGeneration)

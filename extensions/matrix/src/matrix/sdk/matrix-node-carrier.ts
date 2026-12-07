@@ -122,6 +122,16 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
   }
 
   return {
+    async verifiedPeer(userId: string, deviceId: string): Promise<MatrixNodePeer | undefined> {
+      const crypto = client.getCrypto();
+      if (!crypto) return undefined;
+      const device = (await crypto.getUserDeviceInfo([userId], true)).get(userId)?.get(deviceId);
+      if (!device || device.dehydrated || device.userId !== userId || device.deviceId !== deviceId)
+        return undefined;
+      const key = device.getIdentityKey();
+      const status = await crypto.getDeviceVerificationStatus(userId, deviceId);
+      return key && status?.isVerified() ? { userId, deviceId, deviceKey: key } : undefined;
+    },
     isEncryptedDirectRoom(roomId: string, userId: string): boolean {
       const room = client.getRoom(roomId);
       const self = client.getUserId();

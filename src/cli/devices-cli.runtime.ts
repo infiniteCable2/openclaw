@@ -30,6 +30,7 @@ import {
   approveDevicePairing,
   formatDevicePairingForbiddenMessage,
 } from "../infra/device-pairing-approval.js";
+import { publicNodeSurface } from "../infra/device-pairing-redaction.js";
 import { summarizeDeviceTokens } from "../infra/device-pairing-tokens.js";
 import {
   listDevicePairing,
@@ -106,6 +107,7 @@ function redactLocalPairedDevice(device: InfraPairedDevice): PairedDevice {
   const { tokens, ...rest } = device;
   return {
     ...rest,
+    ...(rest.nodeSurface && { nodeSurface: publicNodeSurface(rest.nodeSurface) }),
     tokens: summarizeDeviceTokens(tokens),
   };
 }

@@ -9,12 +9,14 @@ import {
 import { issueDeviceBootstrapToken } from "../infra/device-bootstrap.js";
 import { captureNodePairingGeneration } from "../infra/device-pairing-node-state.js";
 import { approveNodePairing, listNodePairing } from "../infra/device-pairing-node.js";
+import { getPairedDevice } from "../infra/device-pairing.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } from "../shared/device-bootstrap-profile.js";
 import type { AgentRuntimeIdentity } from "./agent-runtime-identity-token.js";
 import { readKnownNodeCatalog } from "./node-catalog-read.js";
 import { resolveNodeCommandAllowlist } from "./node-command-policy.js";
+import { NodeRegistry } from "./node-registry.js";
 import { unwrapGatewayMethodDispatchResponse } from "./server-in-process-dispatch.js";
 import { useAuthIdentityFixture } from "./server.auth.identity-fixture.test-support.js";
 import {
@@ -222,6 +224,33 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
       expect(digest).toMatch(/^[a-f0-9]{64}$/);
       enrolled.link.close();
       await vi.waitFor(() => expect(registry.get(identity.deviceId)).toBeUndefined());
+      const persisted = (await getPairedDevice(identity.deviceId))?.nodeSurface?.wakeHint;
+      expect(persisted?.tools.map((tool) => tool.command)).toEqual(["maps.search"]);
+      expect(JSON.stringify(persisted)).not.toContain("fixture-owner");
+      const restarted = new NodeRegistry({ getConfig: () => context.getRuntimeConfig() });
+      const originalRoute = wakeTarget!.target.route;
+      const freshRoute = {
+        ...originalRoute,
+        assertCurrent: vi.fn(),
+        send: vi.fn(async () => "$new"),
+      };
+      expect(
+        await restarted.restoreWakeTarget(identity.deviceId, async () => ({
+          accountId: "fixture",
+          route: { ...freshRoute, routeId: "wrong-key" },
+        })),
+      ).toBe(false);
+      expect(
+        await restarted.restoreWakeTarget(identity.deviceId, async () => ({
+          accountId: "fixture",
+          route: freshRoute,
+        })),
+      ).toBe(true);
+      const recovered = restarted.getWakeTarget(identity.deviceId, session.pairingGeneration!)!;
+      expect(recovered.target.route).toBe(freshRoute);
+      expect(recovered.tools.map((tool) => tool.wakeToolDigest)).toEqual([digest]);
+      expect(recovered.target.withinWindow(session)).toBe(false);
+      expect(freshRoute.send).not.toHaveBeenCalled();
       const wakeRun = { runId: "wake-test", instanceId: "wake-instance" };
       const delegated = claimAgentRunDelegatedAuthority(wakeRun, () => {});
       const wakeIdentity: AgentRuntimeIdentity = {
@@ -312,6 +341,10 @@ test("bounds the Matrix carrier's native admission, hello, Toolbox upgrade and o
       });
       const reconnected = await current.connect({ deviceToken }, { commands: upgradedToolbox });
       expect(reconnected.ok).toBe(true);
+      expect((await getPairedDevice(identity.deviceId))?.nodeSurface?.wakeHint).toBeUndefined();
+      expect(
+        restarted.getWakeTarget(identity.deviceId, session.pairingGeneration!),
+      ).toBeUndefined();
       expect(reconnected.payload?.auth?.method).toBe("device-token");
       expect(reconnected.payload).toMatchObject({
         features: {

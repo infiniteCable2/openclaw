@@ -6,6 +6,7 @@ import {
 import { ConnectErrorDetailCodes } from "../../../../packages/gateway-protocol/src/connect-error-details.js";
 import { ErrorCodes, PROTOCOL_VERSION } from "../../../../packages/gateway-protocol/src/index.js";
 import { getRuntimeConfig } from "../../../config/io.js";
+import { updatePairedNodeWakeHint } from "../../../infra/device-pairing-node-facts.js";
 import { captureAuthenticatedNodePairingState } from "../../../infra/device-pairing-node-state.js";
 import { compareOpenClawReleaseVersions } from "../../../infra/npm-registry-spec.js";
 import { upsertPresence } from "../../../infra/system-presence.js";
@@ -35,6 +36,7 @@ import {
 } from "../../local-user-ingress.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE } from "../../method-scopes.js";
 import { serializeEventPayload, type NodeSessionConnectParams } from "../../node-registry.js";
+import { wakeRouteDigest } from "../../node-wake-route.js";
 import { resolveOpenClawIdOwnerProfile } from "../../openclaw-id/owner-account.js";
 import { openclawIdSubjectRolePolicy } from "../../openclaw-id/tunnel-principal.js";
 import { isOperatorApprovalRuntimeToken } from "../../operator-approval-runtime-token.js";
@@ -681,6 +683,27 @@ export async function attachAuthenticatedGatewayConnect(
       approvedSurface: admittedNodePairing.approvedSurface,
       ...(pairingGeneration ? { pairingGeneration } : {}),
     });
+    if (
+      admittedNodePairing.wakeRouteDigest &&
+      pairingGeneration &&
+      (!nodeSession.wake ||
+        wakeRouteDigest(nodeSession.wake) !== admittedNodePairing.wakeRouteDigest)
+    ) {
+      const current = await updatePairedNodeWakeHint({
+        nodeId: nodeSession.nodeId,
+        expectedPairingGeneration: { nodeId: nodeSession.nodeId, key: pairingGeneration },
+        hint: undefined,
+        isConnectionCurrent: () =>
+          requestContext.nodeRegistry.getForPairingGeneration(
+            nodeSession.nodeId,
+            pairingGeneration,
+          ) === nodeSession,
+      });
+      if (!current) {
+        await rejectNodePairing("Node wake ownership changed during connect");
+        return;
+      }
+    }
     recordRemoteNodeInfo({
       nodeId: nodeSession.nodeId,
       connId: nodeSession.connId,

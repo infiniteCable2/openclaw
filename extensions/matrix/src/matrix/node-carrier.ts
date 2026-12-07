@@ -82,6 +82,40 @@ function samePeer(left: MatrixNodePeer, right: MatrixNodePeer): boolean {
   );
 }
 
+export function matrixWakeOwner(
+  peer: MatrixNodePeer,
+  roomId: string,
+  admission: MatrixNodeAdmission,
+  signal: AbortSignal,
+  sendWake: (peer: MatrixNodePeer, roomId: string, check: () => void) => Promise<string>,
+) {
+  const assertCurrent = () => {
+    signal.throwIfAborted();
+    admission.assertCurrent();
+  };
+  return {
+    roomId,
+    agentId: admission.agentId,
+    expectedNodeId: admission.expectedNodeId,
+    privateRequesterSenderId: admission.privateRequesterSenderId,
+    peerKey: matrixPeerKey(roomId, peer),
+    wake: {
+      assertCurrent,
+      send: (check: () => void) =>
+        sendWake(peer, roomId, () => {
+          assertCurrent();
+          check();
+        }),
+    },
+  };
+}
+
+function matrixPeerKey(roomId: string, peer: MatrixNodePeer): string {
+  return createHash("sha256")
+    .update(JSON.stringify([roomId, peer.userId, peer.deviceId, peer.deviceKey]))
+    .digest("hex");
+}
+
 /** The Matrix account owns the carrier lifetime; the native Gateway owns Node authority. */
 export function registerMatrixNodeCarrier(params: {
   client: Pick<MatrixNodeCarrierFacade, "subscribe" | "send">;
@@ -192,9 +226,7 @@ export function registerMatrixNodeCarrier(params: {
         admission.allowCrossChannelAccess &&
         admission.expectedNodeId;
       const gateway = await params.attachGateway({
-        peerKey: createHash("sha256")
-          .update(JSON.stringify([address.room_id, peer.userId, peer.deviceId, peer.deviceKey]))
-          .digest("hex"),
+        peerKey: matrixPeerKey(address.room_id, peer),
         agentId: admission.agentId,
         expectedNodeId: admission.expectedNodeId,
         roomId: address.room_id,
@@ -203,19 +235,7 @@ export function registerMatrixNodeCarrier(params: {
         ...(allowProfileActions ? { profileActions: true } : {}),
         ...(allowProfileActions &&
           params.sendWake && {
-            wake: {
-              assertCurrent() {
-                params.signal.throwIfAborted();
-                admission.assertCurrent();
-              },
-              async send(check: () => void) {
-                return await params.sendWake!(peer, room_id, () => {
-                  params.signal.throwIfAborted();
-                  admission.assertCurrent();
-                  check();
-                });
-              },
-            },
+            wake: matrixWakeOwner(peer, room_id, admission, params.signal, params.sendWake).wake,
           }),
         signal: link.controller.signal,
         assertCurrent,

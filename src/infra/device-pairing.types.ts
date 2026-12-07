@@ -80,7 +80,15 @@ export type PairedDeviceApprovalKind =
  * approval or via node.rename; it must not be clobbered by reconnect
  * metadata refreshes, which is why it lives apart from the device fields.
  */
+export type PairedNodeWakeHint = {
+  generation: string;
+  routeDigest: string;
+  tools: import("../../packages/gateway-protocol/src/schema/nodes.js").NodePluginToolDescriptor[];
+};
+
 export type PairedDeviceNodeSurface = {
+  /** Private discovery metadata. Never grants commands or a background work window. */
+  wakeHint?: PairedNodeWakeHint;
   displayName?: string;
   version?: string;
   coreVersion?: string;

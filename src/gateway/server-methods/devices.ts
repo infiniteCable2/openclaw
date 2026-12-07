@@ -15,6 +15,7 @@ import {
   approveDevicePairing,
   formatDevicePairingForbiddenMessage,
 } from "../../infra/device-pairing-approval.js";
+import { publicNodeSurface } from "../../infra/device-pairing-redaction.js";
 import {
   type RevokeDeviceTokenDenyReason,
   type RotateDeviceTokenDenyReason,
@@ -100,6 +101,7 @@ function redactPairedDevice(
   const { tokens, approvedScopes: _approvedScopes, ...rest } = device;
   return {
     ...rest,
+    ...(rest.nodeSurface && { nodeSurface: publicNodeSurface(rest.nodeSurface) }),
     ...(connected !== undefined ? { connected } : {}),
     ...(managedByOpenClawId ? { managedBy: "openclaw-id" as const } : {}),
     tokens: summarizeDeviceTokens(tokens),

@@ -1,14 +1,18 @@
 import { createChannelRuntimeContextRegistry } from "../../plugins/runtime/channel-runtime-contexts.js";
 import type { PluginRuntimeChannel } from "../../plugins/runtime/types-channel.js";
+import type { NodeRegistry } from "../node-registry.js";
+import { createMatrixNodeWakeRoute } from "./matrix-node-carrier.js";
 import type {
   attachMatrixNodeCarrier,
   MatrixNodeCarrierHostOwner,
   MatrixNodeCarrierOwner,
 } from "./matrix-node-carrier.js";
 
-export type AttachMatrixNodeCarrier = (
+export type AttachMatrixNodeCarrier = ((
   owner: MatrixNodeCarrierHostOwner,
-) => ReturnType<typeof attachMatrixNodeCarrier>;
+) => ReturnType<typeof attachMatrixNodeCarrier>) & {
+  restoreWake?: NodeRegistry["restoreWakeTarget"];
+};
 
 export function withMatrixNodeCarrierRuntime(params: {
   runtime: PluginRuntimeChannel;
@@ -24,6 +28,55 @@ export function withMatrixNodeCarrierRuntime(params: {
   };
   const capability = "matrix.node-carrier";
   const context = {
+    restoreWake(
+      nodeId: string,
+      prepare: () => Promise<
+        | Pick<
+            MatrixNodeCarrierOwner,
+            | "expectedNodeId"
+            | "roomId"
+            | "agentId"
+            | "peerKey"
+            | "wake"
+            | "privateRequesterSenderId"
+          >
+        | undefined
+      >,
+    ) {
+      assertAccount();
+      return attach.restoreWake?.(nodeId, async () => {
+        const owner = await prepare();
+        if (!owner?.wake || !owner.privateRequesterSenderId || owner.expectedNodeId !== nodeId)
+          return undefined;
+        const { prepareUserChannelIdentityAuthority } =
+          await import("../../state/user-channel-identity-operations.js");
+        const authority = await prepareUserChannelIdentityAuthority({
+          channelId: "matrix",
+          accountId,
+          senderId: owner.privateRequesterSenderId,
+        });
+        assertAccount();
+        if (!authority?.isCurrent()) return undefined;
+        const wake = owner.wake;
+        const route = createMatrixNodeWakeRoute({
+          ...owner,
+          accountId,
+          peerKey: accountId + ":" + owner.peerKey,
+          wake: {
+            assertCurrent() {
+              assertAccount();
+              wake.assertCurrent();
+            },
+            send: wake.send,
+          },
+          privateRequester: {
+            profileId: authority.linked.profileId,
+            isCurrent: authority.isCurrent,
+          },
+        });
+        return route ? { route, accountId } : undefined;
+      });
+    },
     attachGateway(owner: MatrixNodeCarrierOwner) {
       assertAccount();
       const { privateRequesterSenderId, ...channelOwner } = owner;

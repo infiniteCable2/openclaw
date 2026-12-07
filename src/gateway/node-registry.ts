@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { validateNodePluginToolsUpdateParams } from "../../packages/gateway-protocol/src/index.js";
 // NodeSession is plugin-SDK-reachable; importing these types from the
 // gateway-protocol index would retain the whole ProtocolSchemas registry in
 // the public plugin-sdk dts (check-plugin-sdk-exports guards this).
@@ -11,7 +12,11 @@ import type {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setActiveNodeContexts } from "../infra/active-node-context.js";
 import type { PairedDeviceNodeBinding } from "../infra/device-pairing-node-state.js";
-import { getPublishedPairedDeviceBinding } from "../infra/device-pairing-publication.js";
+import {
+  getPublishedPairedDeviceBinding,
+  isPublishedNodeWakeHintCurrent,
+} from "../infra/device-pairing-publication.js";
+import { getPairedDevice, resolveNodePairingGeneration } from "../infra/device-pairing.js";
 import { isPrivateNodeInvokeCommand, NODE_MCP_TOOLS_CALL_COMMAND } from "../infra/node-commands.js";
 import {
   intersectNodePermissionSurface,
@@ -42,6 +47,7 @@ import { NodeMcpPolicy } from "./node-mcp-policy.js";
 import {
   forgetWakeableNodeTools,
   retainWakeableNodeTools,
+  wakeToolDigest,
   readConnectedNodeTools,
   type ConnectedNodePluginTool,
   publishNodeSessionPluginTools,
@@ -88,7 +94,7 @@ import type {
   NodeSessionConnectParams,
 } from "./node-session.types.js";
 import { normalizeNodeSkillDescriptors } from "./node-skill-descriptors.js";
-import { NodeWakeTarget } from "./node-wake-route.js";
+import { NodeWakeTarget, wakeRouteDigest, type NodeWakeRoute } from "./node-wake-route.js";
 import { WEBSOCKET_OPEN_READY_STATE } from "./server-constants.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 
@@ -159,15 +165,90 @@ export class NodeRegistry {
     }
   >();
 
+  async restoreWakeTarget(
+    nodeId: string,
+    prepare: () => Promise<{ route: NodeWakeRoute; accountId: string } | undefined>,
+  ): Promise<boolean> {
+    const device = await getPairedDevice(nodeId);
+    const hint = device?.nodeSurface?.wakeHint;
+    const generation = resolveNodePairingGeneration(device);
+    if (
+      !device ||
+      !hint ||
+      !generation ||
+      hint.generation !== generation.key ||
+      this.nodesById.has(nodeId) ||
+      this.wakeTargets.size >= 256 ||
+      !hint.tools.length ||
+      hint.tools.length > 128 ||
+      Buffer.byteLength(JSON.stringify(hint)) > 16384 ||
+      !validateNodePluginToolsUpdateParams({ tools: hint.tools })
+    )
+      return false;
+    const restored = await prepare();
+    if (!restored || wakeRouteDigest(restored.route) !== hint.routeDigest) return false;
+    const current = await getPairedDevice(nodeId);
+    if (
+      this.nodesById.has(nodeId) ||
+      this.wakeTargets.size >= 256 ||
+      resolveNodePairingGeneration(current)?.key !== generation.key ||
+      JSON.stringify(current?.nodeSurface?.wakeHint) !== JSON.stringify(hint)
+    )
+      return false;
+    restored.route.assertCurrent();
+    const existing = this.getWakeTarget(nodeId, generation.key);
+    if (existing) return existing.target.route.routeId === restored.route.routeId;
+    const target = new NodeWakeTarget(restored.route, generation.key);
+    const policy = {
+      nodeId,
+      platform: device.platform ?? "",
+      deviceFamily: device.deviceFamily,
+      caps: device.nodeSurface?.caps ?? [],
+      commands: device.nodeSurface?.commands ?? [],
+    };
+    const cfg = this.committedConfig;
+    if (!cfg || cfg.gateway?.nodes?.pluginTools?.enabled === false) return false;
+    const allowed = resolveNodeCommandAllowlist(cfg, {
+      ...policy,
+      approvedCommands: policy.commands,
+    });
+    const tools = hint.tools
+      .filter(
+        (tool) =>
+          tool.command && policy.commands.includes(tool.command) && allowed.has(tool.command),
+      )
+      .map((descriptor) => ({
+        nodeId,
+        descriptor,
+        registered: false,
+        wakeTarget: target,
+        matrixAccountId: restored.accountId,
+        wakeToolDigest: wakeToolDigest(
+          { wake: restored.route, pairingGeneration: generation.key },
+          descriptor,
+        ),
+      }));
+    if (!tools.length) return false;
+    const entry = { target, tools, policy };
+    this.wakeTargets.set(nodeId, entry);
+    retainWakeableNodeTools(nodeId, () =>
+      this.getWakeTarget(nodeId, generation.key) === entry && !this.nodesById.has(nodeId)
+        ? tools
+        : [],
+    );
+    return true;
+  }
+
   getWakeTarget(nodeId: string, generation: string) {
     const entry = this.wakeTargets.get(nodeId);
-    if (
-      !entry ||
-      entry.target.generation !== generation ||
-      getPublishedPairedDeviceBinding(nodeId)?.generation !== generation
-    )
-      return undefined;
+    if (!entry || entry.target.generation !== generation) return undefined;
     try {
+      if (
+        getPublishedPairedDeviceBinding(nodeId)?.generation !== generation ||
+        (!this.nodesById.has(nodeId) &&
+          !isPublishedNodeWakeHintCurrent(nodeId, generation, entry.target.routeDigest))
+      )
+        return undefined;
       entry.target.route.assertCurrent();
       return entry;
     } catch {

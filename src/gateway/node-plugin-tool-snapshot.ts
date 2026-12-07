@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 /** Connected node-hosted plugin tools available to agent tool resolution. */
 import { asOptionalRecord as normalizeRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { NodePluginToolDescriptor } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { isManagedGoENodeCommand, NODE_MCP_TOOLS_CALL_COMMAND } from "../infra/node-commands.js";
@@ -23,12 +24,12 @@ export type ConnectedNodePluginTool = {
 };
 
 export function wakeToolDigest(
-  node: NodeSession,
+  node: Pick<NodeSession, "wake" | "pairingGeneration">,
   descriptor: NodePluginToolDescriptor,
 ): string | undefined {
   return node.wake && node.pairingGeneration
     ? createHash("sha256")
-        .update(JSON.stringify([node.wake.routeId, node.pairingGeneration, descriptor]))
+        .update(stableStringify([node.wake.routeId, node.pairingGeneration, descriptor]))
         .digest("hex")
     : undefined;
 }

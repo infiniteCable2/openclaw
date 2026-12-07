@@ -40,6 +40,7 @@ export async function sendWakeToMatrixDevice(
   userId: string,
   deviceId: string,
   assertCurrent?: () => void,
+  verifyRecipient?: () => Promise<void>,
 ) {
   function check() {
     assertCurrent?.();
@@ -55,7 +56,13 @@ export async function sendWakeToMatrixDevice(
       msgtype: "io.openclaw.node.wake",
       body: deviceId,
     },
-    check,
+    verifyRecipient
+      ? async () => {
+          check();
+          await verifyRecipient();
+          check();
+        }
+      : check,
   );
   return { eventId };
 }

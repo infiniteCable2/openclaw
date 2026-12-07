@@ -338,6 +338,14 @@ export const nodePairingOperations = {
       updateNodeSurface(input, (surface) => ({ ...surface, bins: input.bins })),
     { pairedDeviceId: (input) => input.nodeId },
   ),
+  "node.updateWakeHint": devicePairingMutation(
+    (input: GenerationInput & { hint: NodeSurface["wakeHint"] }) =>
+      updateNodeSurface(input, (surface) => {
+        const { wakeHint: _previous, ...rest } = surface;
+        return input.hint ? { ...rest, wakeHint: input.hint } : rest;
+      }),
+    { pairedDeviceId: (input) => input.nodeId },
+  ),
   "node.updateSessionHost": devicePairingMutation(
     (input: GenerationInput & { sessionHost: boolean }) =>
       updateNodeSurface(input, (surface) => ({ ...surface, sessionHost: input.sessionHost })),

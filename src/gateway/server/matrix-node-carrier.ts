@@ -47,6 +47,33 @@ export type MatrixNodeCarrierHostOwner = Omit<
   privateRequester?: Readonly<{ profileId: string; isCurrent(): boolean }>;
 };
 
+export type MatrixWakeOwner = Pick<
+  MatrixNodeCarrierHostOwner,
+  "agentId" | "accountId" | "roomId" | "peerKey" | "expectedNodeId" | "wake" | "privateRequester"
+>;
+
+export function createMatrixNodeWakeRoute(owner: MatrixWakeOwner) {
+  const { wake, privateRequester } = owner;
+  if (!owner.expectedNodeId || !wake || !privateRequester) return undefined;
+  return {
+    routeId: JSON.stringify([
+      "matrix",
+      owner.accountId,
+      owner.roomId,
+      owner.peerKey,
+      owner.agentId,
+      privateRequester.profileId,
+    ]),
+    agentId: owner.agentId,
+    profileId: privateRequester.profileId,
+    assertCurrent() {
+      wake.assertCurrent();
+      if (!privateRequester.isCurrent()) throw new Error("Matrix Node requester changed");
+    },
+    send: wake.send,
+  };
+}
+
 export function attachMatrixNodeCarrier(
   connectionOptions: GatewayConnectionOptions,
   owner: MatrixNodeCarrierHostOwner,
@@ -84,28 +111,7 @@ export function attachMatrixNodeCarrier(
     allowCrossChannelAccess: owner.allowCrossChannelAccess,
     profileActions: supportsProfileActions && owner.profileActions === true,
     ...(supportsProfileActions &&
-      owner.profileActions &&
-      owner.wake &&
-      owner.privateRequester && {
-        wake: {
-          routeId: JSON.stringify([
-            "matrix",
-            owner.accountId,
-            owner.roomId,
-            owner.peerKey,
-            owner.agentId,
-            owner.privateRequester.profileId,
-          ]),
-          agentId: owner.agentId,
-          profileId: owner.privateRequester.profileId,
-          assertCurrent() {
-            owner.wake!.assertCurrent();
-            if (!owner.privateRequester!.isCurrent())
-              throw new Error("Matrix Node requester changed");
-          },
-          send: owner.wake.send,
-        },
-      }),
+      owner.profileActions && { wake: createMatrixNodeWakeRoute(owner) }),
     isCurrent: () => {
       current();
       return true;

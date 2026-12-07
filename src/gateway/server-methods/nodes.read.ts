@@ -6,7 +6,10 @@ import {
   validateNodePluginToolsUpdateParams,
   validateNodeSkillsUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { updatePairedNodeSessionHost } from "../../infra/device-pairing-node-facts.js";
+import {
+  updatePairedNodeSessionHost,
+  updatePairedNodeWakeHint,
+} from "../../infra/device-pairing-node-facts.js";
 import { listNodePairing } from "../../infra/device-pairing-node.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
@@ -21,6 +24,7 @@ import { recordRemoteNodeInfo, refreshRemoteNodeBins } from "../../skills/runtim
 import { readKnownNodeCatalog } from "../node-catalog-read.js";
 import { updateNodeRunnerInventory } from "../node-registry-private.js";
 import type { NodeSession } from "../node-registry.js";
+import { wakeRouteDigest } from "../node-wake-route.js";
 import {
   hasAuthorizedClientPluginNodeCapabilityUrl,
   pluginNodeCapabilityScopedHostUrlsConflict,
@@ -263,6 +267,32 @@ export const nodeReadHandlers: GatewayRequestHandlers = {
       if (!updated) {
         respondError(respond, ErrorCodes.INVALID_REQUEST, "unknown nodeId");
         return;
+      }
+      if (updated.wake && updated.pairingGeneration) {
+        const generation = updated.pairingGeneration;
+        const hint = {
+          generation,
+          routeDigest: wakeRouteDigest(updated.wake),
+          tools: updated.nodePluginTools,
+        };
+        const persisted = await updatePairedNodeWakeHint({
+          nodeId,
+          expectedPairingGeneration: { nodeId, key: generation },
+          hint:
+            hint.tools.length &&
+            hint.tools.length <= 128 &&
+            Buffer.byteLength(JSON.stringify(hint)) <= 16384
+              ? hint
+              : undefined,
+          isConnectionCurrent: () =>
+            context.nodeRegistry.getForPairingGeneration(nodeId, generation) === updated &&
+            updated.nodePluginTools === hint.tools &&
+            client?.isMatrixNodeCarrierCurrent?.() !== false,
+        });
+        if (!persisted) {
+          respondError(respond, ErrorCodes.UNAVAILABLE, "Node catalog owner changed");
+          return;
+        }
       }
       respond(true, { nodeId, tools: updated.nodePluginTools }, undefined);
     },

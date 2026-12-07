@@ -48,3 +48,32 @@ export async function updatePairedNodeSessionHost(params: {
     },
   );
 }
+
+export async function updatePairedNodeWakeHint(params: {
+  nodeId: string;
+  hint: import("./device-pairing.types.js").PairedNodeWakeHint | undefined;
+  expectedPairingGeneration: NodePairingGeneration;
+  isConnectionCurrent: () => boolean;
+  baseDir?: string;
+}): Promise<boolean> {
+  const { baseDir, isConnectionCurrent, ...input } = params;
+  if (
+    input.hint &&
+    (input.hint.generation !== input.expectedPairingGeneration.key ||
+      !/^[0-9a-f]{64}$/.test(input.hint.routeDigest) ||
+      input.hint.tools.length > 128 ||
+      Buffer.byteLength(JSON.stringify(input.hint)) > 16384)
+  )
+    throw new Error("Invalid Node wake discovery hint");
+  return executeDevicePairingMutation(
+    { type: "node.updateWakeHint", input },
+    {
+      baseDir,
+      onAuthorityRefused: () => false,
+      assertCurrent: () => {
+        if (!isConnectionCurrent())
+          throw new DevicePairingAuthorityRefusedError("Node wake connection changed");
+      },
+    },
+  );
+}

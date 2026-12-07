@@ -209,6 +209,7 @@ export function clearNodePairingGenerationState(
   }
   delete device.nodeSurface.bins;
   delete device.nodeSurface.sessionHost;
+  delete device.nodeSurface.wakeHint;
 }
 
 /** Resolve connection identity and optional approved surface generation from one row. */
