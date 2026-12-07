@@ -28,7 +28,7 @@ export function withMatrixNodeCarrierRuntime(params: {
   };
   const capability = "matrix.node-carrier";
   const context = {
-    restoreWake(
+    async restoreWake(
       nodeId: string,
       prepare: () => Promise<
         | Pick<
