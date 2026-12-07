@@ -303,11 +303,14 @@ function* createMessageToolSteps(
           : typeof params.final === "boolean"
             ? params.final
             : undefined;
+      const currentInboundAudio =
+        options?.hasCurrentInboundAudio?.() ?? options?.currentInboundAudio;
       const { requestedSourceReplyFinal, suppressedVisiblePayloadReason } =
         prepareMessageToolSourceReply(
           {
             action,
             args: params,
+            currentInboundAudio,
             sourceReplyOnly: options?.sourceReplyOnly,
             agentSessionKey: options?.agentSessionKey,
             currentChannelProvider: effectiveCurrentChannel.currentChannelProvider,
@@ -637,7 +640,7 @@ function* createMessageToolSteps(
                       receiptDiscriminator,
                     ),
                   inboundEventKind: options?.inboundEventKind,
-                  inboundAudio: options?.hasCurrentInboundAudio?.() ?? options?.currentInboundAudio,
+                  inboundAudio: currentInboundAudio,
                   abortSignal: signal,
                 }),
               ),

@@ -7,8 +7,9 @@ import {
   getToolResult,
   type runMessageAction,
 } from "../../infra/outbound/message-action-runner.js";
+import { parseSpeechPresentation } from "../../tts/speech-presentation.js";
 import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js";
-import { jsonResult } from "./common.js";
+import { jsonResult, ToolInputError } from "./common.js";
 import type { createMessageToolDecisionRecorder } from "./message-tool-decision.js";
 import {
   enforceSourceReplyOnlyMessageAction,
@@ -18,11 +19,32 @@ import { sanitizeMessageToolVisiblePayload } from "./message-tool-visible-conten
 
 export function prepareMessageToolSourceReply(
   params: Parameters<typeof enforceSourceReplyOnlyMessageAction>[0] & {
+    currentInboundAudio?: boolean;
     sourceReplyOnly?: boolean;
     agentSessionKey?: string;
   },
   decisions: Pick<ReturnType<typeof createMessageToolDecisionRecorder>, "runBoundary">,
 ) {
+  const args = params.args;
+  // A native speech block can arrive as the sole body of an implicit message-tool reply.
+  // Decode before visible-text sanitation normalizes escaped newlines inside JSON strings.
+  const presentation =
+    params.action === "send" &&
+    params.messageSpeechAdmission &&
+    params.currentInboundAudio &&
+    typeof args.message === "string" &&
+    Object.keys(args).every((key) => key === "action" || key === "final" || key === "message")
+      ? parseSpeechPresentation(args.message, { allowTextFallback: true })
+      : undefined;
+  if (presentation?.fallback === "invalid_expression") {
+    throw new ToolInputError(
+      "Invalid speech expression. Send plain text in message and voiceText, or supply matching voiceExpression parts.",
+    );
+  }
+  const speech = presentation?.speech;
+  if (speech?.text) {
+    args.message = speech.text;
+  }
   if (params.sourceReplyOnly) {
     decisions.runBoundary(() => enforceSourceReplyOnlyMessageAction(params));
   }
@@ -34,6 +56,18 @@ export function prepareMessageToolSourceReply(
     params.args,
     params.agentSessionKey,
   );
+  if (
+    speech &&
+    !suppressedVisiblePayloadReason &&
+    typeof args.message === "string" &&
+    args.message.trim()
+  ) {
+    // Speak only the surviving visible text. Expression offsets belong to the exact original.
+    args.voiceText = args.message;
+    if (args.message === speech.text && speech.expression) {
+      args.voiceExpression = speech.expression;
+    }
+  }
   if (params.sourceReplyOnly) {
     decisions.runBoundary(() => enforceSourceReplyOnlyTextDirectives(params.args));
   }

@@ -723,6 +723,60 @@ describe("message tool secret scoping", () => {
     expect(delegated?.gateway).toMatchObject({ timeoutMs: expect.any(Number) });
   });
 
+  it("recovers native speech only in the sole body of an admitted inbound audio reply", async () => {
+    mockSendResult();
+    const text = "Good\nmorning.";
+    const expression = { parts: [{ text, emotion: "joyful" }] };
+    const envelope = JSON.stringify({ type: "speech", text, expression });
+    const admission = {
+      runId: "run",
+      sessionId: "session",
+      agentId: "main",
+      route: { channel: "matrix", to: "room:example" },
+      assertCurrent: vi.fn(),
+      prefsPath: "fixture",
+      preparedTtsPreferences: {},
+      expectedSpeechSelection: { provider: "fixture" },
+    };
+    const send = (
+      message: string,
+      extra: Record<string, unknown> = {},
+      audio = true,
+      admitted = true,
+    ) =>
+      executeSend({
+        action: { message, final: true, ...extra },
+        toolOptions: {
+          currentChannelProvider: "matrix",
+          currentMessagingTarget: "room:example",
+          currentInboundAudio: audio,
+          messageSpeechAdmission: admitted ? admission : undefined,
+        },
+      });
+    const recovered = await send(envelope);
+    expect(recovered?.params).toMatchObject({
+      message: text,
+      voiceText: text,
+      voiceExpression: expression,
+    });
+    for (const result of [
+      await send(envelope, {}, false),
+      await send(envelope, {}, true, false),
+      await send(envelope, { to: "room:elsewhere" }),
+      await send("```json\n" + envelope + "\n```"),
+      await send('{"type":"speech","text":"Hello","unexpected":true}'),
+    ]) {
+      expect(result?.params).not.toHaveProperty("voiceText");
+      expect(result?.params.message).toContain('"type":"speech"');
+    }
+    const previousSends = mocks.dispatch.mock.calls.length;
+    const inconsistent = JSON.stringify({ type: "speech", text: "Other words", expression });
+    await expect(send(inconsistent)).rejects.toThrow("Invalid speech expression");
+    expect(mocks.dispatch).toHaveBeenCalledTimes(previousSends);
+    const explicit = await send("Visible", { voiceText: "Spoken" });
+    expect(explicit?.params).toMatchObject({ message: "Visible", voiceText: "Spoken" });
+  });
+
   it("reads steered inbound audio when the message action runs", async () => {
     mockSendResult();
     let hasCurrentInboundAudio = false;
