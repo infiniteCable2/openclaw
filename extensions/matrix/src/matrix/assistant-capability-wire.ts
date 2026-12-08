@@ -10,6 +10,7 @@ export type MatrixAssistantCapabilityRequest = {
 export type MatrixAssistantCapabilityResponse = Omit<MatrixAssistantCapabilityRequest, "kind"> & {
   kind: "response";
   assistant: true;
+  agent_id?: string;
 };
 
 export function readMatrixAssistantCapabilityRequest(

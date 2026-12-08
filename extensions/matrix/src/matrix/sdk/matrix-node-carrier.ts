@@ -195,7 +195,7 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
     },
     subscribeAssistantCapability(
       listener: (peer: MatrixNodePeer, message: MatrixAssistantCapabilityRequest) => void,
-    ) {
+    ): () => void {
       return subscribe(
         (payload) =>
           readVerifiedMatrixDeviceEvent(
