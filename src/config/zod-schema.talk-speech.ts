@@ -113,6 +113,13 @@ const TalkSpeechAgentProfileSchema = z
     inputEndMode: z.enum(["server", "client"]).optional(),
     sourceOverrides: TalkSpeechSourceOverridesSchema.optional(),
     video: SpeechVideoSchema.optional(),
+    videoOutput: z
+      .strictObject({
+        mode: z.literal("follow-camera"),
+        port: z.number().int().min(1).max(65535),
+        model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
+      })
+      .optional(),
     agentOverrides: TalkSpeechAgentOverridesSchema.optional(),
     expression: z
       .strictObject({

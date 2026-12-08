@@ -543,7 +543,8 @@ export function registerMatrixRtcController(params: {
         // immediately before joining; a once-valid caller may have left meanwhile.
         assertCurrentMembership();
         session.join(ownMembership, [ownTransport], {
-          callIntent: "audio",
+          callIntent:
+            speechProfile.videoOutput && currentRemote.callIntent === "video" ? "video" : "audio",
           manageMediaKeys: true,
           unstableSendStickyEvents: rtcMode === "matrix_2_0",
           ...(assistantReadiness ? { applicationData: assistantReadiness.applicationData } : {}),
@@ -566,6 +567,7 @@ export function registerMatrixRtcController(params: {
           allowedRemoteIdentity: remote.rtcBackendIdentity,
           initialKeys,
           requireRemoteAudioReady: initialGreeting !== undefined,
+          videoOutput: speechProfile.videoOutput,
           video: speechProfile.video,
         });
         mediaTransportRef.current = mediaTransport;

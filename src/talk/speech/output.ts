@@ -169,11 +169,12 @@ export function createSpeechOutput(params: {
   ) => {
     const harness = params.getHarness();
     const normalized = speech?.expression ? text : normalizeSpeechPromptText(text);
+    let segmentEmotion: string | undefined;
     if (speech?.expression) {
       if (text !== speech.text) {
         throw new Error("Speech utterance changed after expression admission");
       }
-      parseSpeechExpression(speech.expression, text ?? "");
+      segmentEmotion = parseSpeechExpression(speech.expression, text ?? "").emotion;
       localServiceAdmission?.signal.throwIfAborted();
     }
     if (!normalized || !isCurrentSpeechUtterance(utterance)) {
@@ -307,6 +308,7 @@ export function createSpeechOutput(params: {
                 if (
                   !(await writeOutputAudio(output, firstUtteranceChunk, isCurrentPlayback, () => {
                     if (firstSegmentChunk) {
+                      params.transport.setOutputExpression?.(segmentEmotion);
                       params.onOutput?.(utterance.generation, "streaming", "speech");
                       params.onSpeechCaption?.({ role: "assistant", text: normalized });
                     }

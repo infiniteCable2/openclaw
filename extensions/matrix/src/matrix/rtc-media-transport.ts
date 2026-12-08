@@ -29,7 +29,13 @@ export type MatrixRtcMediaKey = {
 };
 
 type ControlEvent =
-  | { type: "ready"; output_gate: boolean; remote_audio_ready?: boolean; video_frames?: boolean }
+  | {
+      type: "ready";
+      output_gate: boolean;
+      remote_audio_ready?: boolean;
+      video_frames?: boolean;
+      video_output?: boolean;
+    }
   | { type: "connected" }
   | { type: "remote_audio_ready" }
   | { type: "output_cleared"; generation: number }
@@ -149,6 +155,17 @@ export class NativeMatrixRtcAudioTransport implements MeetingRealtimeAudioTransp
   #stopped = false;
   #inputStarted = false;
   #outputGeneration = 0;
+  #videoOutputEnabled = false;
+
+  enableVideoOutput(): void {
+    this.#videoOutputEnabled = true;
+  }
+
+  setOutputExpression(emotion: string | undefined): void {
+    if (this.#videoOutputEnabled && !this.#stopping && !this.#stopped && !this.#fatal) {
+      this.sendControl({ type: "set_output_expression", emotion: emotion ?? "neutral" });
+    }
+  }
   #audioOutput = new AbortController();
   #clearTail = Promise.resolve();
   #gateTail = Promise.resolve();
@@ -491,6 +508,7 @@ export async function createMatrixRtcMediaTransport(params: {
   allowedRemoteIdentity: string;
   initialKeys: MatrixRtcMediaKey[];
   requireRemoteAudioReady?: boolean;
+  videoOutput?: { mode: "follow-camera"; port: number; model: string };
   video?: MatrixRtcVideoOptions;
 }): Promise<NativeMatrixRtcAudioTransport> {
   await validateMediaBridgeCommand(params.command);
@@ -552,6 +570,9 @@ export async function createMatrixRtcMediaTransport(params: {
       token: params.token,
       encrypted: true,
       allowed_remote_identities: [params.allowedRemoteIdentity],
+      ...(ready.video_output === true && params.videoOutput
+        ? { video_output: { port: params.videoOutput.port, model: params.videoOutput.model } }
+        : {}),
       initial_keys: params.initialKeys.map(wireKey),
       ...(video
         ? {
@@ -564,6 +585,9 @@ export async function createMatrixRtcMediaTransport(params: {
         : {}),
     });
     await transport.waitForControlEvent("connected");
+    if (ready.video_output === true && params.videoOutput) {
+      transport.enableVideoOutput();
+    }
     return transport;
   } catch (error) {
     try {

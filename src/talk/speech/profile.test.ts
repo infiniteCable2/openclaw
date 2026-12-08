@@ -30,6 +30,14 @@ describe("admitted-agent Talk speech policy", () => {
     });
   });
 
+  it("only requests outbound video for the selected agent and leaves camera input independent", () => {
+    const videoOutput = { mode: "follow-camera" as const, model: "nova-face", port: 8016 };
+    const cfg = { talk: { speech: { agentProfiles: { reader: { videoOutput } } } } };
+    expect(resolveTalkSpeechAgentProfile(cfg, "reader").videoOutput).toEqual(videoOutput);
+    expect(resolveTalkSpeechAgentProfile(cfg, "reader").video).toBeUndefined();
+    expect(resolveTalkSpeechAgentProfile(cfg, "writer").videoOutput).toBeUndefined();
+  });
+
   const config: OpenClawConfig = {
     talk: {
       agentId: "writer",

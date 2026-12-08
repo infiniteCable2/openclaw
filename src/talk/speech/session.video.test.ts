@@ -128,7 +128,12 @@ describe("speech session native video admission", () => {
       expect(consult.images).toBeUndefined();
       const run = createQueueTestRun({ prompt: "Only audio, no camera." });
       run.run.toolBindings = consult.toolBindings;
-      expect(() => prepareReplyToolAuthority(run).fingerprint()).not.toThrow();
+      const authority = prepareReplyToolAuthority(run);
+      try {
+        expect(await authority.fingerprintAsync()).toBeDefined();
+      } finally {
+        authority.close();
+      }
       const source = consult.toolBindings?.video_inspect;
       if (!isVideoFrameSource(source)) {
         throw new Error("Expected admitted live video source");
@@ -154,7 +159,12 @@ describe("speech session native video admission", () => {
       const consult = await f.consultEntered;
       const run = createQueueTestRun({ prompt: "What is visible?" });
       run.run.toolBindings = consult.toolBindings;
-      expect(() => prepareReplyToolAuthority(run).fingerprint()).not.toThrow();
+      const authority = prepareReplyToolAuthority(run);
+      try {
+        expect(await authority.fingerprintAsync()).toBeDefined();
+      } finally {
+        authority.close();
+      }
       expect(f.consultAgent).toHaveBeenCalledOnce();
       expect(f.consultAgent.mock.calls[0]?.[0]).toMatchObject({
         args: { question: "What is visible?", context: expect.stringContaining("Video frames") },

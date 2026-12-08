@@ -36,6 +36,28 @@ describe("registerMatrixRtcController", () => {
     },
   );
 
+  it("passes the opted-in output to the bridge on a video call with camera input disabled", async () => {
+    const harness = createHarness("matrix_2_0", { videoOutput: true });
+    harness.remoteMembership.callIntent = "video";
+    harness.setRoomKnown(true);
+    harness.session.memberships = [harness.remoteMembership];
+    harness.managerEmitter.emit("session_started", roomId, harness.session);
+    await flushPromises();
+    expect(harness.session.join).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ callIntent: "video" }),
+    );
+    const transport = mocks.createMatrixRtcMediaTransport.mock.calls[0]?.[0];
+    expect(transport?.videoOutput).toEqual({
+      mode: "follow-camera",
+      model: "nova-face",
+      port: 8016,
+    });
+    expect(transport?.video).toBeUndefined();
+    await harness.controller.stop();
+  });
+
   it("prepares an agent-authored greeting before joining and plays it in the same call session", async () => {
     const harness = createHarness("matrix_2_0", { greeting: true });
     harness.setRoomKnown(true);

@@ -111,6 +111,7 @@ export function createHarness(
     greeting?: boolean;
     greetingOnFailure?: "continue" | "reject";
     video?: boolean;
+    videoOutput?: boolean;
     cfg?: CoreConfig;
     runtime?: PluginRuntime;
     runInBackgroundContext?: Parameters<
@@ -132,6 +133,7 @@ export function createHarness(
     userId: ownerId,
     deviceId: "OWNERDEVICE",
     memberId: "owner-member",
+    callIntent: "audio",
     rtcBackendIdentity: "owner-backend",
     applicationData: {} as Record<string, unknown>,
     createdTs: vi.fn(() => 1),
@@ -244,11 +246,20 @@ export function createHarness(
         },
       },
     },
-    ...(options.video === undefined
+    ...(options.video === undefined && !options.videoOutput
       ? {}
       : {
           talk: {
-            speech: { agentProfiles: { example_owner: { video: { enabled: options.video } } } },
+            speech: {
+              agentProfiles: {
+                example_owner: {
+                  ...(options.video !== undefined ? { video: { enabled: options.video } } : {}),
+                  ...(options.videoOutput
+                    ? { videoOutput: { mode: "follow-camera", port: 8016, model: "nova-face" } }
+                    : {}),
+                },
+              },
+            },
           },
         }),
   };

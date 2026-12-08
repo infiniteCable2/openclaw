@@ -57,6 +57,8 @@ export interface SpeechAudioTransport {
   /** Actual remote playback readiness, not merely local publication or received microphone data. */
   waitForRemoteAudioReady?(): Promise<void>;
   beginOutput?(): void;
+  /** Optional visual expression for the admitted speech segment. */
+  setOutputExpression?(emotion: string | undefined): void;
   stop(): Promise<void>;
   writeOutput(audio: Buffer): Promise<void>;
   clearOutput(): Promise<void>;
