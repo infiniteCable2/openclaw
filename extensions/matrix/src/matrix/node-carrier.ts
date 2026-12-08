@@ -7,6 +7,11 @@ import {
   type MatrixNodeCarrierOpen,
 } from "./node-carrier-wire.js";
 import type { MatrixNodeCarrierFacade, MatrixNodePeer } from "./sdk/matrix-node-carrier.js";
+
+type MatrixCarrierClient = {
+  subscribe(listener: Parameters<MatrixNodeCarrierFacade["subscribe"]>[0]): () => void;
+  send: MatrixNodeCarrierFacade["send"];
+};
 import type { EncryptedFile } from "./sdk/types.js";
 
 const MAX_LINKS = 8;
@@ -118,7 +123,7 @@ function matrixPeerKey(roomId: string, peer: MatrixNodePeer): string {
 
 /** The Matrix account owns the carrier lifetime; the native Gateway owns Node authority. */
 export function registerMatrixNodeCarrier(params: {
-  client: Pick<MatrixNodeCarrierFacade, "subscribe" | "send">;
+  client: MatrixCarrierClient;
   sendWake?(peer: MatrixNodePeer, roomId: string, assertCurrent: () => void): Promise<string>;
   signal: AbortSignal;
   admit(peer: MatrixNodePeer, roomId: string): Promise<MatrixNodeAdmission | undefined>;
@@ -126,6 +131,67 @@ export function registerMatrixNodeCarrier(params: {
   readPrivateImage?: ReadPrivateMatrixImage;
 }) {
   const readPrivateImage = params.readPrivateImage;
+  return registerMatrixDeviceCarrier({
+    client: params.client,
+    signal: params.signal,
+    admit: params.admit,
+    attach(admission, peer, request, transport) {
+      const { assertCurrent, signal } = transport;
+      const allowProfileActions =
+        request.profile_actions === true &&
+        admission.allowCrossChannelAccess &&
+        admission.expectedNodeId;
+      return params.attachGateway({
+        ...transport,
+        agentId: admission.agentId,
+        expectedNodeId: admission.expectedNodeId,
+        roomId: request.room_id,
+        privateRequesterSenderId: admission.privateRequesterSenderId,
+        allowCrossChannelAccess: admission.allowCrossChannelAccess,
+        ...(allowProfileActions ? { profileActions: true } : {}),
+        ...(allowProfileActions &&
+          params.sendWake && {
+            wake: matrixWakeOwner(peer, request.room_id, admission, params.signal, params.sendWake)
+              .wake,
+          }),
+        assertInvokeSession(sessionKey) {
+          assertCurrent();
+          admission.assertInvokeSession(sessionKey);
+        },
+        ...(readPrivateImage && {
+          async readPrivateImage(file, options) {
+            assertCurrent();
+            const lifetime = AbortSignal.any([signal, options.signal]);
+            lifetime.throwIfAborted();
+            const image = await readPrivateImage(file, { ...options, signal: lifetime });
+            assertCurrent();
+            lifetime.throwIfAborted();
+            return image;
+          },
+        }),
+      });
+    },
+  });
+}
+
+export type MatrixDeviceCarrierTransport = Pick<
+  Parameters<MatrixNodeCarrierAttach>[0],
+  "peerKey" | "signal" | "assertCurrent" | "sendFrame" | "onClose"
+>;
+
+export function registerMatrixDeviceCarrier<
+  Admission extends { signal?: AbortSignal; assertCurrent(): void },
+>(params: {
+  client: MatrixCarrierClient;
+  signal: AbortSignal;
+  admit(peer: MatrixNodePeer, roomId: string): Promise<Admission | undefined>;
+  attach(
+    admission: Admission,
+    peer: MatrixNodePeer,
+    request: MatrixNodeCarrierOpen,
+    transport: MatrixDeviceCarrierTransport,
+  ): GatewayLink | Promise<GatewayLink>;
+}) {
   const links = new Map<string, Link>();
   const isCurrent = (link: Link) =>
     !params.signal.aborted && links.get(link.address.link_id) === link;
@@ -221,39 +287,10 @@ export function registerMatrixNodeCarrier(params: {
         admission.assertCurrent();
       };
       assertCurrent();
-      const allowProfileActions =
-        request.profile_actions === true &&
-        admission.allowCrossChannelAccess &&
-        admission.expectedNodeId;
-      const gateway = await params.attachGateway({
+      const gateway = await params.attach(admission, peer, request, {
         peerKey: matrixPeerKey(address.room_id, peer),
-        agentId: admission.agentId,
-        expectedNodeId: admission.expectedNodeId,
-        roomId: address.room_id,
-        privateRequesterSenderId: admission.privateRequesterSenderId,
-        allowCrossChannelAccess: admission.allowCrossChannelAccess,
-        ...(allowProfileActions ? { profileActions: true } : {}),
-        ...(allowProfileActions &&
-          params.sendWake && {
-            wake: matrixWakeOwner(peer, room_id, admission, params.signal, params.sendWake).wake,
-          }),
         signal: link.controller.signal,
         assertCurrent,
-        assertInvokeSession(sessionKey) {
-          assertCurrent();
-          admission.assertInvokeSession(sessionKey);
-        },
-        ...(readPrivateImage && {
-          async readPrivateImage(file, options) {
-            assertCurrent();
-            const signal = AbortSignal.any([link.controller.signal, options.signal]);
-            signal.throwIfAborted();
-            const image = await readPrivateImage(file, { ...options, signal });
-            assertCurrent();
-            signal.throwIfAborted();
-            return image;
-          },
-        }),
         sendFrame(nativeJson, invoke) {
           const deadlineAtMs = invoke?.deadlineAtMs;
           const frame = asOptionalObjectRecord(JSON.parse(nativeJson));

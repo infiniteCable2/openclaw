@@ -148,7 +148,10 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     buildRequestContext,
   } = params;
   const carrier =
-    ingressAttribution?.kind === "matrix-node-carrier" ? ingressAttribution : undefined;
+    ingressAttribution?.kind === "matrix-node-carrier" ||
+    ingressAttribution?.kind === "matrix-operator-carrier"
+      ? ingressAttribution
+      : undefined;
   const isCurrent = () => {
     if (!hasCurrentRemoteControlUiIngress(remoteIngress) || carrier?.signal.aborted) {
       return false;
@@ -567,7 +570,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     }
     releasePreauthBudget();
     next.connectionSignal = connectionController.signal;
-    if (carrier) {
+    if (carrier?.kind === "matrix-node-carrier") {
       next.isMatrixNodeCarrierCurrent = isCurrent;
       next.matrixNodeCarrier = carrier.binding;
     }

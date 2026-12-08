@@ -1,15 +1,21 @@
 import type { ChannelRuntimeSurface } from "openclaw/plugin-sdk/channel-contract";
 import { getChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
 import type { CoreConfig } from "../types.js";
+import { registerApprovalTimelineRecipient } from "./approval-timeline.js";
 import {
   publishMatrixAssistantCapabilityHints,
   registerMatrixAssistantCapability,
 } from "./assistant-capability.js";
 import { resolveMatrixInboundRouteAsync } from "./monitor/route.js";
-import { createMatrixNodeCarrierAdmission } from "./node-carrier-admission.js";
+import {
+  createMatrixNodeCarrierAdmission,
+  resolveEnabledMatrixRtcAccount,
+} from "./node-carrier-admission.js";
 import {
   registerMatrixNodeCarrier,
+  registerMatrixDeviceCarrier,
   matrixWakeOwner,
+  type MatrixDeviceCarrierTransport,
   type MatrixNodeCarrierAttach,
 } from "./node-carrier.js";
 import { registerMatrixRtcController } from "./rtc-controller.js";
@@ -23,25 +29,38 @@ export async function registerMatrixRtcMonitor(
   },
 ) {
   const enabled = params.config.admissions.some((admission) => admission.nodeDevices?.length);
-  const host = enabled
-    ? (getChannelRuntimeContext({
-        channelRuntime: params.channelRuntime,
-        channelId: "matrix",
-        accountId: params.accountId,
-        capability: "matrix.node-carrier",
-      }) as
-        | {
-            attachGateway?: MatrixNodeCarrierAttach;
-            restoreWake?(
-              nodeId: string,
-              prepare: () => Promise<ReturnType<typeof matrixWakeOwner> | undefined>,
-            ): Promise<boolean | undefined>;
-          }
-        | undefined)
-    : undefined;
+  const operatorsEnabled = params.config.admissions.some(
+    (admission) => admission.operatorDevices?.length,
+  );
+  const host =
+    enabled || operatorsEnabled
+      ? (getChannelRuntimeContext({
+          channelRuntime: params.channelRuntime,
+          channelId: "matrix",
+          accountId: params.accountId,
+          capability: "matrix.node-carrier",
+        }) as
+          | {
+              attachGateway?: MatrixNodeCarrierAttach;
+              attachOperator?(
+                owner: MatrixDeviceCarrierTransport & {
+                  senderId: string;
+                  operatorId: string;
+                  rememberTimelineFormat?: (assertCurrent: () => void) => void;
+                },
+              ): ReturnType<MatrixNodeCarrierAttach>;
+              restoreWake?(
+                nodeId: string,
+                prepare: () => Promise<ReturnType<typeof matrixWakeOwner> | undefined>,
+              ): Promise<boolean | undefined>;
+            }
+          | undefined)
+      : undefined;
   if (enabled && typeof host?.attachGateway !== "function") {
     throw new Error("Matrix Node devices require a host-owned Gateway carrier");
   }
+  if (operatorsEnabled && !host?.attachOperator)
+    throw new Error("Personal Matrix operator requires a host-owned carrier");
   const client = params.client.createNodeCarrier();
   const accountServer = /^@[^:]+:(.+)$/u.exec(params.selfUserId)?.[1];
   const currentConfig = () => params.runtime.config.current() as CoreConfig;
@@ -163,27 +182,90 @@ export async function registerMatrixRtcMonitor(
         restoring = false;
       }
     };
-    const node = host?.attachGateway
-      ? registerMatrixNodeCarrier({
-          client,
-          signal: params.abortSignal,
-          attachGateway: host.attachGateway,
-          sendWake,
-          async readPrivateImage(file, options) {
-            const crypto = params.client.crypto;
-            if (!crypto || !accountServer || parseMxc(file.url)?.server !== accountServer) {
-              throw new Error("Matrix private image must belong to this account's homeserver");
-            }
-            return await crypto.decryptMedia(file, {
-              ...options,
-              allowRemote: false,
-              readIdleTimeoutMs: 3000,
-              hideUrlInTimeoutLog: true,
-            });
-          },
-          admit,
-        })
-      : undefined;
+    const node =
+      enabled && host?.attachGateway
+        ? registerMatrixNodeCarrier({
+            client,
+            signal: params.abortSignal,
+            attachGateway: host.attachGateway,
+            sendWake,
+            async readPrivateImage(file, options) {
+              const crypto = params.client.crypto;
+              if (!crypto || !accountServer || parseMxc(file.url)?.server !== accountServer) {
+                throw new Error("Matrix private image must belong to this account's homeserver");
+              }
+              return await crypto.decryptMedia(file, {
+                ...options,
+                allowRemote: false,
+                readIdleTimeoutMs: 3000,
+                hideUrlInTimeoutLog: true,
+              });
+            },
+            admit,
+          })
+        : undefined;
+    const attachOperator = host?.attachOperator;
+    const operator =
+      operatorsEnabled && attachOperator
+        ? registerMatrixDeviceCarrier({
+            client: { subscribe: client.subscribeOperator, send: client.sendOperator },
+            signal: params.abortSignal,
+            async admit(peer, roomId) {
+              const choose = () => {
+                if (!client.isEncryptedDirectRoom(roomId, peer.userId)) return undefined;
+                const account = resolveEnabledMatrixRtcAccount(currentConfig(), params.accountId);
+                const row = account?.rtc?.admissions?.find(
+                  (row) => row.roomId === roomId && row.userId === peer.userId,
+                );
+                const device = row?.operatorDevices?.find(
+                  (item) => item.deviceId === peer.deviceId && item.curve25519 === peer.deviceKey,
+                );
+                if (!device || row?.nodeDevices?.some((node) => node.nodeId === device.operatorId))
+                  return undefined;
+                return device.operatorId;
+              };
+              const operatorId = choose();
+              if (!operatorId) return undefined;
+              const audience = await params.preparePrivateAudience({
+                roomId,
+                senderId: peer.userId,
+              });
+              if (!audience || choose() !== operatorId) return undefined;
+              return {
+                operatorId,
+                assertCurrent() {
+                  params.abortSignal.throwIfAborted();
+                  audience.assertCurrent();
+                  if (choose() !== operatorId)
+                    throw new Error("Personal Matrix operator binding changed");
+                },
+              };
+            },
+            attach(admission, peer, request, transport) {
+              return attachOperator({
+                ...transport,
+                senderId: peer.userId,
+                operatorId: admission.operatorId,
+                rememberTimelineFormat(assertPairingCurrent) {
+                  registerApprovalTimelineRecipient(
+                    params.client,
+                    {
+                      roomId: request.room_id,
+                      senderId: peer.userId,
+                      assertCurrent() {
+                        admission.assertCurrent();
+                        assertPairingCurrent();
+                      },
+                      hasExclusiveAudience: () =>
+                        client.hasSinglePersonalRecipient(request.room_id, peer),
+                    },
+                    params.abortSignal,
+                  );
+                },
+              });
+            },
+          })
+        : undefined;
     return {
       startExisting() {
         void restoreDiscovery();
@@ -192,12 +274,14 @@ export async function registerMatrixRtcMonitor(
       },
       invalidateNodeRoom(roomId?: string) {
         node?.invalidateRoom(roomId);
+        operator?.invalidateRoom(roomId);
         publishHints(roomId);
       },
       stop(options?: Parameters<typeof rtc.stop>[0]) {
         disposeAssistantRoomAvailable?.();
         disposeAssistantCapability?.();
         node?.stop();
+        operator?.stop();
         return rtc.stop(options);
       },
     };

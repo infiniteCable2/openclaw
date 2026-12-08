@@ -258,6 +258,11 @@ export class NodeRegistry {
     }
   }
 
+  hasCurrentWakeRoute(nodeId: string): boolean {
+    const generation = this.wakeTargets.get(nodeId)?.target.generation;
+    return generation !== undefined && this.getWakeTarget(nodeId, generation) !== undefined;
+  }
+
   private refreshWakeTarget(node: NodeSession) {
     const id = node.nodeId;
     const existing = node.pairingGeneration

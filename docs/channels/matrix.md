@@ -425,6 +425,85 @@ playout or completion. They are not Matrix room messages. The SDK queues encrypt
 delivery; clients must discard other request IDs and duplicate sequence numbers.
 Caption failures are logged without content and do not stop audio.
 
+## Personal operator over encrypted to-device messages
+
+A compatible Android client can review approvals and answer agent questions through its
+verified Matrix device. The operator uses a separate Ed25519 key and a personal Gateway
+pairing. Removing the operator credential leaves the phone's node pairing independent.
+
+1. Verify the Matrix device and compare the operator public key and fingerprint on the
+   phone. Add its `deviceId`, pinned `curve25519` key, and `operatorId` fingerprint to
+   `channels.matrix.rtc.admissions[].operatorDevices` for the encrypted direct room and sender.
+2. On the trusted Gateway, link both identities to the same personal profile with
+   `users.linkChannelIdentity`. Use the Matrix account and sender for the first identity
+   and channel `gateway`, account `paired-device`, and the operator fingerprint for the second.
+3. Run `openclaw devices matrix-operator-code <publicKey> <fingerprint>` on the Gateway
+   host. Enter the returned bootstrap token privately on the phone before its
+   `expiresAtMs`. Approve the pending personal pairing from an existing authorized client.
+4. Reconnect with the signed bootstrap credential. The native hello returns the device
+   token, effective scopes, and an empty method list. Reconnect with that device token.
+   The signed-in hello advertises the methods available to the mobile client.
+
+The encrypted to-device event type is `io.openclaw.operator`. Version 1 uses the node
+carrier's ordered envelopes, separate link UUID and heartbeat. On `connect.challenge`,
+require `matrixOperatorV1: true`, sign the native v3 device-auth payload with the nonce,
+and connect using protocol 4, client `openclaw-android`, mode `ui`, platform `android`,
+role `operator`, and capability `matrix.operator.v1`. The initial scopes are
+`operator.approvals`, `operator.questions`, and `operator.read`. A valid first
+connect awaiting approval returns `error.code = NOT_PAIRED`.
+
+Use the three native approval lists for exec, plugin, and system-agent requests.
+Read or decide an item with `approval.get` and `approval.resolve`. For questions, use
+`question.list`, `question.get`, and `question.resolve`. The Gateway supplies reviewer
+attribution. On a lost response, read the item again before offering another decision.
+An encrypted prompt may carry `com.openclaw.question` with
+`{"version":1,"type":"question.request","id":"example-question"}`.
+Submit answers on the authenticated operator link. A native approval result references
+its original event with `m.relates_to.rel_type = m.reference`. A signed-in compatible
+operator establishes a format preference for its private room. The phone can close
+the link and sleep. Each new native request requires the original pairing generation,
+personal identity bindings, pinned verified device and exclusive encrypted audience.
+An uncertain or expanded audience gets one compatible card. Restarting the Matrix
+account clears this in-memory preference until the next personal connection.
+
+The read surface includes `health`, `channels.status`, `cron.status`, `node.list`,
+and `node.describe` when advertised. The optional node field `wakeable` reports a
+current verified wake route. Inventory reads leave the node asleep. To request pairing
+management, call `device.scopes.requestUpgrade` with all current scopes plus
+`operator.pairing`, then `device.scopes.waitUpgrade` with its `requestId`. A separate
+authorized operator approves the request. Reconnect with the returned credential.
+Rotation can retire the old link before the response reaches the phone. If the result
+is missing, verify the approved grant on the trusted host and run
+`openclaw devices matrix-operator-code <publicKey> <fingerprint> --recover-pairing`.
+Sign a new bootstrap connect with the scopes returned by the command, store the
+device token from its hello, and reconnect. Recovery requires the same public key and
+an active operator-only pairing with exactly the previously approved four scopes.
+Pairing lists, decisions and token revocation retain their native visibility and scope
+checks. Additional administration can use the optional HTTPS `controlUiUrl` from the
+authenticated hello and requires a separate browser login.
+
+The personal history uses `approval.history` with the native `limit` (1–100)
+and `cursor`. Use `agents.list` for the allowed roster and `models.list` with
+`view: "configured"`, `preparedOnly: true`, and optionally `agentId` or
+`sessionKey`. Query `skills.status` with an accessible `sessionKey`.
+Use `cron.list` with `compact: true` and optionally `lastRunStatus: "error"`
+to inspect automation failures. Native role and session filters apply.
+With pairing rights, `device.pair.rename` and `device.pair.remove` support
+the current personal operator device, subject to native ownership checks.
+Use the separately authenticated Control UI for instance-wide provider usage,
+administration of other device identities, and removal of the distinct node pairing.
+
+Each carrier envelope fits in 12 KiB and request IDs fit in 128 UTF-8 bytes.
+Native responses up to 10 KiB fit in one frame. When the challenge offers
+`matrixOperatorResponsePartsV1`, the client may request `matrix.operator.responseParts.v1`.
+Check the signed-in hello's `features.capabilities` for confirmation. Larger responses
+up to 256 KiB then arrive as `matrix.operator.responsePart` events with
+`{id,index,count,data}`. Indices start at zero. Each of at most 43 parts contains up to
+6144 raw bytes encoded as base64url. Reassemble the ordered bytes before decoding UTF-8,
+check the original response ID and discard incomplete responses on disconnect. The
+carrier preserves native list parameters. A result above the negotiated limit returns
+`UNAVAILABLE` without replaying the operation.
+
 ## Related
 
 - [Channels Overview](/channels) - all supported channels

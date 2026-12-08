@@ -55,6 +55,7 @@ function validateAdmission(value: MatrixRtcAdmission, index: number): MatrixRtcA
     agentId,
     ...(value.inputDevices ? { inputDevices: value.inputDevices } : {}),
     ...(value.nodeDevices ? { nodeDevices: value.nodeDevices } : {}),
+    ...(value.operatorDevices ? { operatorDevices: value.operatorDevices } : {}),
   };
 }
 

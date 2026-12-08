@@ -5,6 +5,7 @@ export type DeviceBootstrapPurpose =
   | "control-ui"
   | "control-ui-owner"
   | "mobile-full"
+  | "matrix-operator-recovery"
   | "voice-node"
   | "cloud-worker";
 
@@ -88,6 +89,18 @@ export const NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE: DeviceBootstrapProfile = {
   scopes: [],
 };
 
+/** Separate operator key. Higher pairing rights go through native scope upgrade. */
+export const MATRIX_OPERATOR_BOOTSTRAP_PROFILE: DeviceBootstrapProfile = {
+  roles: ["operator"],
+  scopes: ["operator.approvals", "operator.questions", "operator.read"],
+};
+
+export const MATRIX_OPERATOR_RECOVERY_PROFILE: DeviceBootstrapProfile = {
+  roles: ["operator"],
+  scopes: [...MATRIX_OPERATOR_BOOTSTRAP_PROFILE.scopes, "operator.pairing"],
+  purpose: "matrix-operator-recovery",
+};
+
 /** Environment-owned node profile removed when its cloud lease is released. */
 export const CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE: DeviceBootstrapProfile = {
   roles: ["node"],
@@ -163,6 +176,11 @@ export function resolveBootstrapProfileScopesForRole(
   const normalizedRole = normalizeDeviceAuthRole(role);
   const normalizedScopes = normalizeDeviceAuthScopes(Array.from(scopes));
   if (normalizedRole === "operator") {
+    if (purpose === "matrix-operator-recovery") {
+      return normalizedScopes.filter((scope) =>
+        MATRIX_OPERATOR_RECOVERY_PROFILE.scopes.includes(scope),
+      );
+    }
     const allowedScopes =
       purpose === "control-ui-owner"
         ? CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPE_SET
@@ -244,6 +262,7 @@ export function normalizeDeviceBootstrapProfile(
     input?.purpose === "control-ui" ||
     input?.purpose === "control-ui-owner" ||
     input?.purpose === "mobile-full" ||
+    input?.purpose === "matrix-operator-recovery" ||
     input?.purpose === "voice-node" ||
     input?.purpose === "cloud-worker"
       ? input.purpose

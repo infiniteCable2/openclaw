@@ -9,7 +9,9 @@ import {
 } from "./node-carrier-admission.js";
 import {
   MATRIX_NODE_CARRIER_EVENT,
+  MATRIX_OPERATOR_CARRIER_EVENT,
   readMatrixNodeCarrierMessage,
+  readMatrixOperatorCarrierMessage,
   type MatrixNodeCarrierMessage,
 } from "./node-carrier-wire.js";
 import { registerMatrixNodeCarrier } from "./node-carrier.js";
@@ -140,6 +142,41 @@ describe("Matrix Node carrier", () => {
     ).toBeUndefined();
   });
 
+  it("isolates operator envelopes from node events and unverified devices", () => {
+    const listeners = new Set<(value: ReturnType<typeof envelope>) => void>();
+    const facade = createMatrixNodeCarrierFacade(
+      {
+        on: (_: unknown, listener: (value: ReturnType<typeof envelope>) => void) =>
+          listeners.add(listener),
+        off: (_: unknown, listener: (value: ReturnType<typeof envelope>) => void) =>
+          listeners.delete(listener),
+      } as unknown as MatrixClient,
+      {},
+    );
+    const receive = vi.fn();
+    const unsubscribe = facade.subscribeOperator(receive);
+    for (const listener of listeners) {
+      listener(envelope(open));
+      for (const verified of [false, true]) {
+        const event = envelope(open, verified);
+        listener({ ...event, message: { ...event.message, type: MATRIX_OPERATOR_CARRIER_EVENT } });
+      }
+    }
+    expect(receive.mock.calls).toEqual([[peer, open]]);
+    expect(readMatrixOperatorCarrierMessage({ ...open, profile_actions: true })).toBeUndefined();
+    expect(
+      readMatrixOperatorCarrierMessage({
+        ...address,
+        kind: "frame",
+        seq: 0,
+        expires_at_ms: 100,
+        frame: { type: "event", event: "node.invoke.request" },
+      }),
+    ).toBeUndefined();
+    unsubscribe();
+    expect(listeners.size).toBe(0);
+  });
+
   it.each([false, true])(
     "binds the profile actions request only to a shared authorized link (%s)",
     async (allowCrossChannelAccess) => {
@@ -187,6 +224,50 @@ describe("Matrix Node carrier", () => {
     key = peer.deviceKey;
     await facade.send(peer, open, () => {});
     expect(sendToDevice).toHaveBeenCalledOnce();
+  });
+
+  it("rechecks the sole verified timeline recipient, including inactive devices", async () => {
+    const self = "@gateway:example.org";
+    let verified = true;
+    let key = peer.deviceKey;
+    const personal = new Map([
+      [peer.deviceId, { deviceId: peer.deviceId, getIdentityKey: () => key, dehydrated: false }],
+    ]);
+    const client = {
+      getUserId: () => self,
+      getDeviceId: () => "GATEWAY",
+      getRoom: () => ({
+        hasEncryptionStateEvent: () => true,
+        getJoinedMembers: () => [{ userId: self }, { userId: peer.userId }],
+      }),
+      getCrypto: () => ({
+        getUserDeviceInfo: async () =>
+          new Map([
+            [
+              self,
+              new Map([
+                [
+                  "GATEWAY",
+                  { deviceId: "GATEWAY", getIdentityKey: () => "self", dehydrated: false },
+                ],
+              ]),
+            ],
+            [peer.userId, personal],
+          ]),
+        getDeviceVerificationStatus: async () => ({ isVerified: () => verified }),
+      }),
+    } as unknown as MatrixClient;
+    const facade = createMatrixNodeCarrierFacade(client, {});
+    const eligible = () => facade.hasSinglePersonalRecipient(address.room_id, peer);
+    expect(await eligible()).toBe(true);
+    verified = false;
+    expect(await eligible()).toBe(false);
+    verified = true;
+    key = "replacement";
+    expect(await eligible()).toBe(false);
+    key = peer.deviceKey;
+    personal.set("OTHER", { deviceId: "OTHER", getIdentityKey: () => "other", dehydrated: true });
+    expect(await eligible()).toBe(false);
   });
 
   it("binds the private Matrix device to its current Agent and native Node", async () => {

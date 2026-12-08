@@ -141,10 +141,12 @@ export async function finishGatewayStartup(params: {
           log,
         });
   const getReadiness = runtime.createHttpTransportOptions().getReadiness;
-  const [{ attachGatewayWsConnectionHandler }, { attachMatrixNodeCarrier }] =
-    await startupTrace.measure("gateway.ws-imports", () =>
-      Promise.all([import("./server/ws-connection.js"), import("./server/matrix-node-carrier.js")]),
-    );
+  const [
+    { attachGatewayWsConnectionHandler },
+    { attachMatrixNodeCarrier, attachMatrixOperatorCarrier },
+  ] = await startupTrace.measure("gateway.ws-imports", () =>
+    Promise.all([import("./server/ws-connection.js"), import("./server/matrix-node-carrier.js")]),
+  );
   const connectionOptions = {
     wss: runtime.wss,
     clients,
@@ -183,6 +185,10 @@ export async function finishGatewayStartup(params: {
       (owner: Parameters<typeof attachMatrixNodeCarrier>[1]) =>
         attachMatrixNodeCarrier(connectionOptions, owner),
       {
+        operator: (
+          owner: Parameters<typeof attachMatrixOperatorCarrier>[1],
+          binding: Parameters<typeof attachMatrixOperatorCarrier>[2],
+        ) => attachMatrixOperatorCarrier(connectionOptions, owner, binding),
         restoreWake: gatewayRequestContext.nodeRegistry.restoreWakeTarget.bind(
           gatewayRequestContext.nodeRegistry,
         ),

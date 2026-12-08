@@ -1,4 +1,5 @@
 export const MATRIX_NODE_CARRIER_EVENT = "io.openclaw.node";
+export const MATRIX_OPERATOR_CARRIER_EVENT = "io.openclaw.operator";
 const MAX_CARRIER_BYTES = 12 * 1024;
 const LINK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -36,6 +37,19 @@ function isNodeInvoke(frame: Record<string, unknown>): boolean {
 }
 
 export function readMatrixNodeCarrierMessage(value: unknown): MatrixNodeCarrierMessage | undefined {
+  return readCarrierMessage(value, "node");
+}
+
+export function readMatrixOperatorCarrierMessage(
+  value: unknown,
+): MatrixNodeCarrierMessage | undefined {
+  return readCarrierMessage(value, "operator");
+}
+
+function readCarrierMessage(
+  value: unknown,
+  role: "node" | "operator",
+): MatrixNodeCarrierMessage | undefined {
   if (
     !object(value) ||
     value.version !== 1 ||
@@ -52,7 +66,12 @@ export function readMatrixNodeCarrierMessage(value: unknown): MatrixNodeCarrierM
     link_id: value.link_id,
   };
   const fieldCount = Object.keys(value).length;
-  if (fieldCount === 5 && value.kind === "open" && value.profile_actions === true) {
+  if (
+    role === "node" &&
+    fieldCount === 5 &&
+    value.kind === "open" &&
+    value.profile_actions === true
+  ) {
     return { ...address, kind: "open", profile_actions: true };
   }
   if (fieldCount === 4 && (value.kind === "open" || value.kind === "close")) {
@@ -77,6 +96,7 @@ export function readMatrixNodeCarrierMessage(value: unknown): MatrixNodeCarrierM
     const invoke = isNodeInvoke(value.frame);
     const expiresAt = value.expires_at_ms;
     if (
+      (invoke && role !== "node") ||
       fieldCount !== (invoke ? 7 : 6) ||
       (invoke
         ? typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || expiresAt < 1

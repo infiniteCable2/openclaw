@@ -92,5 +92,23 @@ export function registerDevicesCli(program: Command) {
 
   setCommandJsonMode(devices, "output", ({ argv }) => isDevicesMachineOutput(argv));
 
+  devices
+    .command("matrix-operator-code")
+    .description(
+      "On the Gateway host, issue a personal Matrix operator code for a verified public key",
+    )
+    .argument("<publicKey>", "Operator Ed25519 public key (base64url)")
+    .argument("<fingerprint>", "SHA-256 operator fingerprint shown by the personal device")
+    .option("--recover-pairing", "Recover a previously approved personal pairing grant")
+    .action(
+      async (publicKey: string, fingerprint: string, options: { recoverPairing?: boolean }) => {
+        const { issueMatrixOperatorCode } = await import("./devices-matrix-operator.js");
+        const { defaultRuntime } = await import("../runtime.js");
+        defaultRuntime.writeJson(
+          await issueMatrixOperatorCode(publicKey, fingerprint, options.recoverPairing),
+        );
+      },
+    );
+
   applyParentDefaultHelpAction(devices);
 }

@@ -105,12 +105,21 @@ function resolveMatrixPayloadText(payload: ReplyPayload): string {
   return MATRIX_EMPTY_PRESENTATION_FALLBACK_TEXT;
 }
 
-/** Matrix event fields a reply carries beyond its body, currently its presentation. */
+/** Keep the native question reference on the existing prompt. */
 export function resolveMatrixExtraContent(
   payload: ReplyPayload,
 ): MatrixExtraContentFields | undefined {
   const presentation = resolveMatrixPresentationContent(payload);
-  return presentation ? { [MATRIX_OPENCLAW_PRESENTATION_KEY]: presentation } : undefined;
+  const questionId = asOptionalRecord(payload.channelData?.askUser)?.questionId;
+  const question =
+    typeof questionId === "string" && questionId.length > 0 && questionId.length <= 128;
+  if (!presentation && !question) return undefined;
+  return {
+    ...(presentation && { [MATRIX_OPENCLAW_PRESENTATION_KEY]: presentation }),
+    ...(question && {
+      "com.openclaw.question": { version: 1, type: "question.request", id: questionId },
+    }),
+  };
 }
 
 function resolveMatrixDeliveryProgress(

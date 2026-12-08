@@ -8,7 +8,9 @@ import {
 } from "../assistant-capability-wire.js";
 import {
   MATRIX_NODE_CARRIER_EVENT,
+  MATRIX_OPERATOR_CARRIER_EVENT,
   readMatrixNodeCarrierMessage,
+  readMatrixOperatorCarrierMessage,
   type MatrixNodeCarrierMessage,
 } from "../node-carrier-wire.js";
 import { withMatrixSendCurrentness } from "./send-currentness.js";
@@ -122,6 +124,26 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
   }
 
   return {
+    async hasSinglePersonalRecipient(roomId: string, peer: MatrixNodePeer) {
+      if (!this.isEncryptedDirectRoom(roomId, peer.userId)) return false;
+      const crypto = client.getCrypto();
+      const self = client.getUserId();
+      if (!crypto || !self) return false;
+      const inventory = await crypto.getUserDeviceInfo([self, peer.userId], true);
+      const personal = [...(inventory.get(peer.userId)?.values() ?? [])];
+      const own = [...(inventory.get(self)?.values() ?? [])];
+      return (
+        own.length === 1 &&
+        !own[0]?.dehydrated &&
+        own[0]?.deviceId === client.getDeviceId() &&
+        personal.length === 1 &&
+        !personal[0]?.dehydrated &&
+        personal[0]?.deviceId === peer.deviceId &&
+        personal[0].getIdentityKey() === peer.deviceKey &&
+        (await crypto.getDeviceVerificationStatus(peer.userId, peer.deviceId))?.isVerified() ===
+          true
+      );
+    },
     async verifiedPeer(userId: string, deviceId: string): Promise<MatrixNodePeer | undefined> {
       const crypto = client.getCrypto();
       if (!crypto) return undefined;
@@ -150,6 +172,26 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
     },
     send(peer: MatrixNodePeer, message: MatrixNodeCarrierMessage, assertCurrent: () => void) {
       return send(MATRIX_NODE_CARRIER_EVENT, peer, message, assertCurrent);
+    },
+    subscribeOperator(listener: (peer: MatrixNodePeer, message: MatrixNodeCarrierMessage) => void) {
+      return subscribe(
+        (payload) =>
+          readVerifiedMatrixDeviceEvent(
+            payload,
+            MATRIX_OPERATOR_CARRIER_EVENT,
+            readMatrixOperatorCarrierMessage,
+          ),
+        listener,
+      );
+    },
+    sendOperator(
+      peer: MatrixNodePeer,
+      message: MatrixNodeCarrierMessage,
+      assertCurrent: () => void,
+    ) {
+      if (!readMatrixOperatorCarrierMessage(message))
+        throw new Error("Invalid Matrix operator envelope");
+      return send(MATRIX_OPERATOR_CARRIER_EVENT, peer, message, assertCurrent);
     },
     subscribeAssistantCapability(
       listener: (peer: MatrixNodePeer, message: MatrixAssistantCapabilityRequest) => void,

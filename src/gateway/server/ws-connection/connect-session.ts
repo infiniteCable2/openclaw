@@ -268,17 +268,18 @@ export async function attachAuthenticatedGatewayConnect(
       rolesConfigured,
       openclawIdOwner: openclawIdPrincipal?.kind === "owner" && !linkedOwnerProfile,
     });
-  const effectiveScopes = remoteIngressPrincipal
-    ? deviceScopes
-    : authResult.delegation
-      ? [...authResult.delegation.scopes]
-      : resolveEffectiveConnectionScopes({
-          role,
-          deviceScopes,
-          verifiedIdentity: state.authPolicy.verifiedIdentity,
-          identityScopes: context.configSnapshot.gateway?.auth?.identityScopes,
-          upgradeReq: context.handler.upgradeReq,
-        });
+  const effectiveScopes =
+    remoteIngressPrincipal || context.handler.ingressAttribution.kind === "matrix-operator-carrier"
+      ? deviceScopes
+      : authResult.delegation
+        ? [...authResult.delegation.scopes]
+        : resolveEffectiveConnectionScopes({
+            role,
+            deviceScopes,
+            verifiedIdentity: state.authPolicy.verifiedIdentity,
+            identityScopes: context.configSnapshot.gateway?.auth?.identityScopes,
+            upgradeReq: context.handler.upgradeReq,
+          });
   const identityStartedAt = performance.now();
   const profileAdmission = remoteIngressPrincipal
     ? { ok: true as const, prepared: undefined }
@@ -286,6 +287,10 @@ export async function attachAuthenticatedGatewayConnect(
         context,
         state,
         ownerProfileExpected,
+        matrixBootstrapProfileId:
+          context.handler.ingressAttribution.kind === "matrix-operator-carrier"
+            ? context.handler.ingressAttribution.binding.profileId
+            : undefined,
         deviceSource: operatorDeviceSource,
         deviceScopes,
         connectionScopes: effectiveScopes,
@@ -301,7 +306,35 @@ export async function attachAuthenticatedGatewayConnect(
   }
   context.setConnectPhase?.("registration");
   const preparedProfile = profileAdmission.prepared;
+  const ingress = context.handler.ingressAttribution;
+  if (
+    ingress.kind === "matrix-operator-carrier" &&
+    authMethod !== "bootstrap-token" &&
+    (authMethod !== "device-token" ||
+      preparedProfile?.deviceBinding?.profileId !== ingress.binding.profileId)
+  ) {
+    await rejectUnavailableProfileConnect(
+      context,
+      new Error("Personal Matrix and paired operator identities must agree"),
+    );
+    return;
+  }
   await completeGatewayConnectDeviceTokens(state, preparedProfile?.authority);
+  if (
+    ingress.kind === "matrix-operator-carrier" &&
+    state.authMethod === "bootstrap-token" &&
+    state.deviceToken?.scopes.some((scope) => !deviceScopes.includes(scope))
+  ) {
+    // A native pairing can already hold a broader reusable token for this key.
+    // A limited setup code must only hand over the scopes explicitly confirmed.
+    markHandshakeFailure("matrix-operator-bootstrap-scope-mismatch", {});
+    sendHandshakeErrorResponse(
+      ErrorCodes.FORBIDDEN,
+      "The existing device credential has a wider scope than this setup code",
+    );
+    close(1008, "Matrix operator bootstrap scope mismatch");
+    return;
+  }
   const authenticatedUserProfile =
     remoteIngressPrincipal?.authenticatedUserProfile ?? preparedProfile?.profile;
   // Identity-derived scopes must be capped only after their durable profile is known.

@@ -5,6 +5,8 @@ import {
   resolveMatrixApprovalReactionTargetWithPersistence,
   unregisterMatrixApprovalReactionTargetsForApproval,
 } from "./approval-reactions.js";
+import { registerApprovalTimelineRecipient } from "./matrix/approval-timeline.js";
+import type { MatrixClient } from "./matrix/sdk.js";
 
 const { sendSingleTextMessage, sendMessage, reactMessage, repairDirectRooms } = vi.hoisted(() => ({
   sendSingleTextMessage: vi.fn(),
@@ -91,9 +93,13 @@ const pluginView: MatrixPendingPluginApprovalView = {
   actions: [allowAction("plugin:req-1")],
 };
 
-async function deliverPending(view: MatrixPendingApprovalView) {
+async function deliverPending(
+  view: MatrixPendingApprovalView,
+  client = handlerContext.context.client,
+) {
   const params = {
     ...handlerContext,
+    context: { client },
     approvalKind: view.approvalKind,
     view,
   };
@@ -204,59 +210,84 @@ describe("matrixApprovalNativeRuntime", () => {
     });
   });
 
-  it("falls back to chunked Matrix delivery when approval content exceeds one event", async () => {
-    sendSingleTextMessage.mockRejectedValue(
-      new Error("Matrix single-message text exceeds limit (5000 > 4000)"),
+  it("sends one detail card without approving a truncated command", async () => {
+    sendSingleTextMessage.mockRejectedValueOnce(
+      new Error("Matrix single-message text exceeds limit"),
     );
-    sendMessage.mockResolvedValue({
-      messageId: "$last",
-      primaryMessageId: "$legacy-primary",
-      receipt: buildMatrixReceipt(["$primary", "$last"]),
+    sendSingleTextMessage.mockResolvedValueOnce({
+      messageId: "$detail",
       roomId: "!room:example.org",
     });
-    const targetsAtReaction: unknown[] = [];
-    reactMessage.mockImplementation(async () => {
-      targetsAtReaction.push(await lookupReaction("$primary"));
-    });
-    const { entry, pendingPayload } = await deliverPending(execView);
+    const { entry } = await deliverPending(execView);
+    expect(entry).toMatchObject({ platformMessageIds: ["$detail"], detailRequired: true });
+    expect(sendSingleTextMessage).toHaveBeenCalledTimes(2);
+    expect(sendSingleTextMessage.mock.calls[1]?.[2].transactionId).toBe(
+      sendSingleTextMessage.mock.calls[0]?.[2].transactionId,
+    );
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(reactMessage).not.toHaveBeenCalled();
+    expect(await lookupReaction("$detail")).toBeNull();
+  });
 
-    expect(targetsAtReaction).toEqual([
-      { approvalId: "req-1", approvalKind: "exec", decision: "allow-once" },
-    ]);
-    expect(sendMessage.mock.calls[0]).toEqual([
-      "room:!room:example.org",
-      pendingPayload.text,
-      expect.objectContaining({ accountId: "default", extraContent: pendingPayload.extraContent }),
-    ]);
-    expect(reactMessage.mock.calls[0]).toEqual([
-      "!room:example.org",
-      "$primary",
-      expect.any(String),
-      expect.objectContaining({ accountId: "default" }),
-    ]);
-    expect(entry).toMatchObject({
-      roomId: "!room:example.org",
-      platformMessageIds: ["$primary", "$last"],
-      reactionEventId: "$primary",
-    });
-    const bindPending = matrixApprovalNativeRuntime.interactions?.bindPending;
-    if (!bindPending) {
-      throw new Error("Matrix approval runtime must expose bindPending");
-    }
-    const binding = await bindPending({
+  it("publishes one native request and links the encrypted result to its original event", async () => {
+    const sendEvent = vi.fn(
+      async (_room: string, _kind: string, _content: unknown, guard: () => Promise<void>) => {
+        await guard();
+        return "$original";
+      },
+    );
+    const client = {
+      sendEvent,
+      getMessageWireEventType: async () => "m.room.encrypted",
+      createNodeCarrier: () => ({ isEncryptedDirectRoom: () => true }),
+    };
+    const account = new AbortController();
+    let exclusive = true;
+    registerApprovalTimelineRecipient(
+      client as unknown as MatrixClient,
+      {
+        roomId: "!room:example.org",
+        senderId: "@reviewer:example.org",
+        assertCurrent() {},
+        hasExclusiveAudience: async () => exclusive,
+      },
+      account.signal,
+    );
+    const { entry } = await deliverPending(execView, client);
+    expect(entry?.native?.id).toBe(execView.approvalId);
+    expect(sendSingleTextMessage).not.toHaveBeenCalled();
+    expect(reactMessage).not.toHaveBeenCalled();
+    if (!entry || !matrixApprovalNativeRuntime.transport.updateEntry)
+      throw new Error("Missing native entry");
+    await matrixApprovalNativeRuntime.transport.updateEntry({
       ...handlerContext,
       approvalKind: "exec",
-      view: execView,
-      pendingPayload,
-      entry: entry!,
+      context: { client },
+      entry,
+      phase: "resolved",
+      payload: { state: "denied" },
     });
-
-    expect(binding).toEqual({
-      accountId: "default",
+    expect(sendEvent.mock.calls.map((call) => call[2])).toEqual([
+      expect.objectContaining({ type: "approval.request", id: execView.approvalId }),
+      {
+        version: 1,
+        type: "approval.result",
+        id: execView.approvalId,
+        kind: "exec",
+        state: "denied",
+        "m.relates_to": { rel_type: "m.reference", event_id: "$original" },
+      },
+    ]);
+    exclusive = false;
+    sendSingleTextMessage.mockResolvedValue({
+      messageId: "$fallback",
+      receipt: buildMatrixReceipt(["$fallback"]),
       roomId: "!room:example.org",
-      eventId: "$primary",
     });
-    expect(await lookupReaction("$last")).toBeNull();
+    await deliverPending(pluginView, client);
+    expect(sendSingleTextMessage).toHaveBeenCalledTimes(1);
+    expect(sendEvent).toHaveBeenCalledTimes(2);
+    account.abort();
   });
 
   it.each([

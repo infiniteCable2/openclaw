@@ -42,6 +42,7 @@ import {
 } from "../../openclaw-id/tunnel-principal.js";
 import { hasCurrentGatewayOperatorAccess } from "../../operator-access-policy.js";
 import { onOperatorRolePolicyChanged } from "../../operator-role-policy.js";
+import { readGatewayPairedDeviceProfileBinding } from "../../paired-device-profile.js";
 import { isPublicationTransportCurrent } from "../../publication-reader.js";
 import type { GatewayRequestEntry } from "../../server-request-entry.js";
 import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
@@ -53,6 +54,7 @@ import {
   summarizeSessionListForWsLog,
 } from "../../ws-log.js";
 import { isMatrixNodeCarrierRequest } from "../matrix-node-carrier-policy.js";
+import { bindMatrixOperatorRequest } from "../matrix-operator-carrier-policy.js";
 import {
   hasCurrentGatewayPolicyClientSource,
   invalidateGatewayPolicyClient,
@@ -150,7 +152,30 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       });
       return;
     }
-    const req = parsed;
+    let req = parsed;
+    if (carrier.kind === "matrix-operator-carrier") {
+      const personal =
+        client.isDeviceTokenAuth &&
+        readGatewayPairedDeviceProfileBinding(client)?.profileId === carrier.binding.profileId;
+      if (!personal) {
+        close(1008, "Matrix operator request unavailable");
+        return;
+      }
+      const attributed = bindMatrixOperatorRequest(parsed, carrier.binding);
+      if (!attributed) {
+        sendResponse({
+          type: "res",
+          id: parsed.id,
+          ok: false,
+          error: errorShape(
+            ErrorCodes.FORBIDDEN,
+            "Method or parameters unavailable on this Matrix operator connection",
+          ),
+        });
+        return;
+      }
+      req = attributed;
+    }
     const context = buildRequestContext();
     const sourceContext = context.resolveGatewayContext?.() ?? context;
     let committedAuthPolicy = client.authPolicy;

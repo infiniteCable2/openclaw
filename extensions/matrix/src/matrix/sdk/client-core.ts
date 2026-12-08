@@ -219,9 +219,14 @@ export abstract class MatrixClientCore extends MatrixClientBase {
               );
             }
           }
-          const sent = await this.withPreparedRoom(roomId, content, () =>
-            this.client.sendMessage(roomId, content as never, wireTransactionId),
-          );
+          const sent = await this.withPreparedRoom(roomId, content, (encrypted) => {
+            let outgoing = content;
+            if (!encrypted && Object.hasOwn(content, "com.openclaw.question")) {
+              outgoing = { ...content };
+              delete outgoing["com.openclaw.question"];
+            }
+            return this.client.sendMessage(roomId, outgoing as never, wireTransactionId);
+          });
           return sent.event_id;
         },
       }),
@@ -231,12 +236,12 @@ export abstract class MatrixClientCore extends MatrixClientBase {
   private async withPreparedRoom<T>(
     roomId: string,
     content: MessageEventContent,
-    send: () => Promise<T>,
+    send: (encrypted: boolean) => Promise<T>,
   ): Promise<T> {
     const context = captureMatrixSendContext(this);
     return (await this.prepareRoomForMessageSend(roomId, content)) === "m.room.encrypted"
-      ? await this.withLiveEncryptedRoom(roomId, send, context)
-      : await send();
+      ? await this.withLiveEncryptedRoom(roomId, () => send(true), context)
+      : await send(false);
   }
 
   async getMessageWireEventType(roomId: string): Promise<"m.room.message" | "m.room.encrypted"> {
@@ -307,6 +312,7 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     eventType: string,
     content: Record<string, unknown>,
     assertCurrent?: () => void | Promise<void>,
+    transactionId?: string,
   ): Promise<string> {
     return await this.sendQueue.enqueue(roomId, async () => {
       // SDK encryption trusts these wire event types without inspecting their
@@ -323,7 +329,7 @@ export abstract class MatrixClientCore extends MatrixClientBase {
       }
       const send = async () => {
         if (assertCurrent) await assertCurrent();
-        return this.client.sendEvent(roomId, eventType as never, content as never);
+        return this.client.sendEvent(roomId, eventType as never, content as never, transactionId);
       };
       const sent =
         eventType === MATRIX_REACTION_EVENT_TYPE

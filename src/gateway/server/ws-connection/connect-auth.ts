@@ -13,8 +13,11 @@ import {
   normalizeDevicePublicKeyBase64Url,
 } from "../../../infra/device-identity.js";
 import { verifyDeviceToken } from "../../../infra/device-pairing-tokens.js";
+import { hasApprovedMatrixOperatorUpgrade } from "../../../infra/matrix-operator-recovery.js";
 import {
   CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE,
+  MATRIX_OPERATOR_BOOTSTRAP_PROFILE,
+  MATRIX_OPERATOR_RECOVERY_PROFILE,
   deviceBootstrapProfilesEqual,
 } from "../../../shared/device-bootstrap-profile.js";
 import { intersectOperatorScopes } from "../../../shared/operator-scope-compat.js";
@@ -149,7 +152,9 @@ async function authenticateGatewayConnectCore(
   const connectAuthState = await resolveConnectAuthState({
     resolvedAuth,
     connectAuth: connectParams.auth,
-    nodeCarrier: context.handler.ingressAttribution.kind === "matrix-node-carrier",
+    nodeCarrier:
+      context.handler.ingressAttribution.kind === "matrix-node-carrier" ||
+      context.handler.ingressAttribution.kind === "matrix-operator-carrier",
     hasDeviceIdentity: Boolean(device),
     req: upgradeReq,
     trustedProxies,
@@ -524,6 +529,32 @@ async function authenticateGatewayConnectCore(
   }
   advanceHandshakePhase("auth_validated");
   const issuedBootstrapProfile = boundBootstrapContext?.profile ?? null;
+  const matrixRecovery = issuedBootstrapProfile?.purpose === "matrix-operator-recovery";
+  if (
+    matrixRecovery &&
+    (context.handler.ingressAttribution.kind !== "matrix-operator-carrier" ||
+      !device ||
+      !(await hasApprovedMatrixOperatorUpgrade(device.id, device.publicKey)))
+  ) {
+    rejectUnauthorized({ ok: false, reason: "bootstrap_token_invalid" });
+    return undefined;
+  }
+  const matrixProfile = matrixRecovery
+    ? MATRIX_OPERATOR_RECOVERY_PROFILE
+    : MATRIX_OPERATOR_BOOTSTRAP_PROFILE;
+  if (
+    context.handler.ingressAttribution.kind === "matrix-operator-carrier" &&
+    authMethod === "bootstrap-token" &&
+    (!issuedBootstrapProfile ||
+      !deviceBootstrapProfilesEqual(issuedBootstrapProfile, matrixProfile) ||
+      !deviceBootstrapProfilesEqual(
+        { roles: [role], scopes, purpose: matrixProfile.purpose },
+        matrixProfile,
+      ))
+  ) {
+    rejectUnauthorized({ ok: false, reason: "bootstrap_token_invalid" });
+    return undefined;
+  }
   const usesSharedGatewayAuth =
     authMethod === "token" ||
     authMethod === "password" ||

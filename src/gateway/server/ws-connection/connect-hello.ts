@@ -17,6 +17,7 @@ import {
   finalizeNodePairingCleanupClaim,
   recordPairedNodeConnection,
 } from "../../../infra/device-pairing-node.js";
+import { isPublishedPairedDeviceTokenExact } from "../../../infra/device-pairing-publication.js";
 import { recordPairedDeviceAccess } from "../../../infra/device-pairing.js";
 import { formatErrorMessage as formatError } from "../../../infra/errors.js";
 import { NODE_MCP_ELICITATION_CAPABILITY } from "../../../infra/node-commands.js";
@@ -74,6 +75,7 @@ import {
   MATRIX_NODE_CARRIER_MAX_BYTES,
   MATRIX_NODE_CARRIER_METHODS,
 } from "../matrix-node-carrier-policy.js";
+import { matrixOperatorMethods } from "../matrix-operator-carrier-policy.js";
 import { emitGatewayAuthSecurityEvent } from "./connect-auth-security.js";
 import type {
   DeviceAuthorizedGatewayConnect,
@@ -425,19 +427,36 @@ export async function sendGatewayHello(
       throw new Error("Credential delivery requires current profile membership");
     }
     helloWriteStarted = true;
+    const ingress = context.handler.ingressAttribution;
     const payload =
-      context.handler.ingressAttribution.kind === "matrix-node-carrier"
+      ingress.kind === "matrix-node-carrier" || ingress.kind === "matrix-operator-carrier"
         ? {
             type: helloOk.type,
             protocol: helloOk.protocol,
             server: { version: helloOk.server.version, connId },
+            ...(ingress.kind === "matrix-operator-carrier" &&
+              authMethod === "device-token" &&
+              controlUiLocation?.origin.startsWith("https://") && {
+                controlUiUrl: helloOk.controlUiUrl,
+              }),
             features: {
-              methods: context.handler.ingressAttribution.binding.expectedNodeId
-                ? [...MATRIX_NODE_CARRIER_METHODS]
-                : [],
-              events: context.handler.ingressAttribution.binding.expectedNodeId
-                ? ["node.invoke.request"]
-                : [],
+              ...(ingress.kind === "matrix-operator-carrier" &&
+                authMethod === "device-token" &&
+                connectParams.caps?.includes("matrix.operator.responseParts.v1") && {
+                  capabilities: ["matrix.operator.responseParts.v1"],
+                }),
+              methods:
+                ingress.kind === "matrix-operator-carrier"
+                  ? authMethod === "device-token"
+                    ? matrixOperatorMethods(scopes, helloOk.features.methods)
+                    : []
+                  : ingress.binding.expectedNodeId
+                    ? [...MATRIX_NODE_CARRIER_METHODS]
+                    : [],
+              events:
+                ingress.kind === "matrix-node-carrier" && ingress.binding.expectedNodeId
+                  ? ["node.invoke.request"]
+                  : [],
             },
             snapshot: {
               presence: [],
@@ -464,6 +483,20 @@ export async function sendGatewayHello(
           }
         : helloOk;
     await sendFrame({ type: "res", id: frame.id, ok: true, payload });
+    if (
+      ingress.kind === "matrix-operator-carrier" &&
+      authMethod === "device-token" &&
+      payload.features.methods.includes("approval.get")
+    ) {
+      const source = activityClient?.internal?.operatorDeviceTokenIdentity;
+      const ceiling = activityClient?.internal?.operatorDeviceScopeCeiling;
+      if (source && ceiling && source.deviceId === ingress.binding.deviceId) {
+        ingress.binding.rememberTimelineFormat?.(() => {
+          if (!isPublishedPairedDeviceTokenExact(source, "operator", ceiling))
+            throw new Error("Personal operator pairing changed");
+        });
+      }
+    }
   } catch (err) {
     if (bootstrapHandoff) {
       if (bootstrapHandoff.completion) {

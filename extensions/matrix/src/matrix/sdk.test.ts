@@ -588,6 +588,30 @@ describe("MatrixClient request hardening", () => {
     expect(matrixJsClient.sendEvent).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "sends a native question hint only inside room encryption (%s)",
+    async (encrypted) => {
+      if (encrypted) mockEncryptedRoom();
+      else {
+        matrixJsClient.getRoom.mockReturnValue(null);
+        matrixJsClient.getStateEvent.mockRejectedValue(
+          new MatrixError({ errcode: "M_NOT_FOUND", error: "No encryption state" }, 404),
+        );
+      }
+      const client = createSdkClient({ encryption: encrypted, autoBootstrapCrypto: false });
+      if (encrypted) await client.start();
+      const text = { msgtype: "m.text", body: "Choose" };
+      const hint = {
+        ...text,
+        "com.openclaw.question": { version: 1, type: "question.request", id: "q-1" },
+      };
+      await client.sendMessage(ROOM, hint);
+      expect(matrixJsClient.sendMessage.mock.lastCall).toEqual(
+        expect.arrayContaining([encrypted ? hint : text]),
+      );
+    },
+  );
+
   it("allows fully encrypted attachments and preserves text URLs in encrypted rooms", async () => {
     mockEncryptedRoom();
     const client = createSdkClient({ encryption: true, autoBootstrapCrypto: false });

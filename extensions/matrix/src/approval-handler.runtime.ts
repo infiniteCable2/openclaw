@@ -38,23 +38,27 @@ import {
 } from "./exec-approvals.js";
 import { resolveMatrixAccountConfig } from "./matrix/account-config.js";
 import { deleteMatrixMessage, editMatrixMessage } from "./matrix/actions/messages.js";
+import {
+  approvalTransactionId,
+  findApprovalTimelineRecipient,
+  MATRIX_APPROVAL_EVENT,
+  sendApprovalTimelineEvent,
+} from "./matrix/approval-timeline.js";
 import { repairMatrixDirectRooms } from "./matrix/direct-management.js";
 import type { MatrixClient } from "./matrix/sdk.js";
-import {
-  reactMatrixMessage,
-  sendMessageMatrix,
-  sendSingleTextMessageMatrix,
-} from "./matrix/send.js";
+import { reactMatrixMessage, sendSingleTextMessageMatrix } from "./matrix/send.js";
 import { resolveMatrixTargetIdentity } from "./matrix/target-ids.js";
 import type { CoreConfig } from "./types.js";
 
 // OpenClaw Matrix custom event content for capable clients; body and reactions remain fallback.
-const MATRIX_APPROVAL_METADATA_KEY = "com.openclaw.approval" as const;
+const MATRIX_APPROVAL_METADATA_KEY = MATRIX_APPROVAL_EVENT;
 
 type PendingMessage = {
   roomId: string;
   platformMessageIds: readonly string[];
   reactionEventId: string;
+  native?: { id: string; kind: PendingApprovalView["approvalKind"]; senderId: string };
+  detailRequired?: true;
 };
 type PreparedMatrixTarget = {
   to: string;
@@ -94,7 +98,7 @@ function resolveEntryReactionTarget(params: {
   entry: PendingMessage;
 }): ReactionTargetRef | null {
   const accountId = params.accountId?.trim();
-  return accountId
+  return accountId && !params.entry.native && !params.entry.detailRequired
     ? {
         accountId,
         roomId: params.entry.roomId,
@@ -286,7 +290,7 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
   PreparedMatrixTarget,
   PendingMessage,
   ReactionTargetRef,
-  string
+  string | { state: "allowed" | "denied" | "expired" }
 >({
   eventKinds: ["exec", "plugin", "system-agent"],
   availability: {
@@ -315,11 +319,14 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
   },
   presentation: {
     buildPendingPayload: buildPendingApprovalContent,
-    buildResolvedResult: ({ view }) => ({
+    buildResolvedResult: ({ view, entry }) => ({
       kind: "update",
-      payload: buildResolvedApprovalText(view),
+      payload: entry?.native
+        ? { state: view.decision === "deny" ? "denied" : "allowed" }
+        : buildResolvedApprovalText(view),
     }),
-    buildExpiredResult: () => ({ kind: "delete" }),
+    buildExpiredResult: ({ entry }) =>
+      entry?.native ? { kind: "update", payload: { state: "expired" } } : { kind: "delete" },
   },
   transport: {
     prepareTarget: async ({ cfg, accountId, context, plannedTarget }) => {
@@ -361,7 +368,31 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
         ...resolved.clientOptions,
         threadId: preparedTarget.threadId,
         extraContent: pendingPayload.extraContent,
+        transactionId: approvalTransactionId(
+          preparedTarget.to,
+          view.approvalKind,
+          view.approvalId,
+          preparedTarget.threadId,
+        ),
       };
+      const target = resolveMatrixTargetIdentity(preparedTarget.to);
+      if (!preparedTarget.threadId && target?.kind === "room") {
+        const recipient = await findApprovalTimelineRecipient(resolved.context.client, target.id);
+        if (recipient) {
+          const eventId = await sendApprovalTimelineEvent(
+            resolved.context.client,
+            target.id,
+            pendingPayload.extraContent[MATRIX_APPROVAL_EVENT],
+            recipient.assertCurrent,
+          );
+          return {
+            roomId: target.id,
+            platformMessageIds: [eventId],
+            reactionEventId: eventId,
+            native: { id: view.approvalId, kind: view.approvalKind, senderId: recipient.senderId },
+          };
+        }
+      }
       let result;
       try {
         result = await retryMatrixApprovalDelivery(
@@ -372,9 +403,34 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
         if (!isSingleMatrixMessageLimitError(error)) {
           throw error;
         }
-        result = await retryMatrixApprovalDelivery(() =>
-          sendMessageMatrix(preparedTarget.to, pendingPayload.text, sendOptions),
+        const detail = await retryMatrixApprovalDelivery(() =>
+          sendSingleTextMessageMatrix(
+            preparedTarget.to,
+            `Approval ${view.approvalId} requires detailed review. Open the full request in the approvals view before deciding.`,
+            {
+              ...sendOptions,
+              extraContent: {
+                [MATRIX_APPROVAL_EVENT]: {
+                  version: 1,
+                  type: "approval.request",
+                  state: "pending",
+                  kind: view.approvalKind,
+                  id: view.approvalId,
+                  title: "Detailed review required",
+                  expiresAtMs: view.expiresAtMs,
+                  allowedDecisions: [],
+                  actions: [],
+                },
+              },
+            },
+          ),
         );
+        return {
+          roomId: detail.roomId,
+          platformMessageIds: [detail.messageId],
+          reactionEventId: detail.messageId,
+          detailRequired: true,
+        };
       }
       const receiptMessageIds = listMessageReceiptPlatformIds(result.receipt);
       const platformMessageIds = receiptMessageIds.length
@@ -416,6 +472,28 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
         entry.platformMessageIds,
       );
       if (!primaryMessageId) {
+        return;
+      }
+      if (typeof payload !== "string") {
+        const native = entry.native;
+        if (!native) throw new Error("Missing original Matrix approval event");
+        const client = resolved.context.client;
+        await sendApprovalTimelineEvent(
+          client,
+          entry.roomId,
+          {
+            version: 1,
+            type: "approval.result",
+            id: native.id,
+            kind: native.kind,
+            state: payload.state,
+            "m.relates_to": { rel_type: "m.reference", event_id: primaryMessageId },
+          },
+          () => {
+            if (!client.createNodeCarrier().isEncryptedDirectRoom(entry.roomId, native.senderId))
+              throw new Error("Private approval audience changed");
+          },
+        );
         return;
       }
       await Promise.allSettled([

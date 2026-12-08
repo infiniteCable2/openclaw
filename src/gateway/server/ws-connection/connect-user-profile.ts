@@ -216,11 +216,32 @@ export async function resolveGatewayConnectProfileAdmission(params: {
   authenticatedUserId: string | undefined;
   deviceSource?: PairedDeviceTokenIdentity | null;
   deviceScopes?: readonly string[];
+  matrixBootstrapProfileId?: string;
   requestHeaders?: IncomingHttpHeaders;
   resolveAuthenticatedGitHubIdentity: ReturnType<typeof createAuthenticatedGitHubIdentitySync>;
   assertCurrent?: () => void;
 }): Promise<{ ok: true; prepared?: PreparedConnectProfile } | { ok: false }> {
   const { context, state, ownerProfileExpected, authenticatedUserId } = params;
+  // The host checked the personal Matrix identity and the separately linked operator key.
+  // The bootstrap handshake only delivers the device token after native manual pairing.
+  if (
+    params.matrixBootstrapProfileId &&
+    state.authMethod === "bootstrap-token" &&
+    state.role === "operator"
+  ) {
+    try {
+      const prepared = await resolveAuthenticatedProfile(
+        params.matrixBootstrapProfileId,
+        Date.now(),
+        params.assertCurrent,
+        context.recordAttachTiming,
+      );
+      return { ok: true, prepared };
+    } catch (error) {
+      await rejectUnavailableProfileConnect(context, error);
+      return { ok: false };
+    }
+  }
   if (params.linkedOwnerProfile) {
     // Attribution only: a profile that vanished since the lookup returns the owner device
     // to the shared owner rather than refusing its certificate.

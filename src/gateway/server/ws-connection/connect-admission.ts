@@ -49,6 +49,7 @@ import { authenticatedProfileUnavailableError } from "../../server-methods/gatew
 import { formatForLog, formatPeerTextForLog } from "../../ws-log.js";
 import { truncateCloseReason } from "../close-reason.js";
 import { isMatrixNodeCarrierConnect } from "../matrix-node-carrier-policy.js";
+import { isMatrixOperatorConnect } from "../matrix-operator-carrier-policy.js";
 import type {
   AuthenticatedGatewayConnect,
   DeviceAuthorizedGatewayConnect,
@@ -236,6 +237,18 @@ export function resolveGatewayConnectPolicyFailure(
 
 export async function admitGatewayConnect(context: GatewayConnectPhaseContext) {
   const carrier = context.handler.ingressAttribution;
+  if (
+    carrier.kind === "matrix-operator-carrier" &&
+    !isMatrixOperatorConnect(context.connectParams, carrier.binding.deviceId)
+  ) {
+    context.markHandshakeFailure("matrix-operator-connect-invalid");
+    context.sendHandshakeErrorResponse(
+      ErrorCodes.FORBIDDEN,
+      "Matrix operator device authentication required",
+    );
+    context.handler.close(1008, "invalid Matrix operator connect");
+    return undefined;
+  }
   if (
     carrier.kind === "matrix-node-carrier" &&
     !isMatrixNodeCarrierConnect(context.connectParams, carrier.binding.expectedNodeId)

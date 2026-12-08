@@ -78,9 +78,13 @@ async function listNodesForClient(params: {
   const catalogNodes = params.nodeId
     ? preparedNodes.filter((node) => node.nodeId === params.nodeId)
     : preparedNodes;
-  const nodes = catalogNodes.map((node) =>
-    node.nodeId === localNodeId ? Object.assign({}, node, { gatewayLocal: true }) : node,
-  );
+  const includeWakeable = params.client?.connect?.caps?.includes("matrix.operator.v1");
+  const nodes = catalogNodes.map((node) => {
+    const row = node.nodeId === localNodeId ? { ...node, gatewayLocal: true } : node;
+    return includeWakeable
+      ? { ...row, wakeable: params.context.nodeRegistry.hasCurrentWakeRoute(node.nodeId) }
+      : row;
+  });
   if (nodeInvokePolicy.canReadPendingNodePairing(params.client)) {
     return { nodes, connectedNodes };
   }

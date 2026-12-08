@@ -48,6 +48,8 @@ export type NodeListNode = NodeIdentityMetadata & {
   pendingDeclaredPermissions?: Record<string, boolean>;
   paired?: boolean;
   connected?: boolean;
+  /** A verified wake route is available for this pairing generation. */
+  wakeable?: boolean;
   connectedAtMs?: number;
   lastConnectedAtMs?: number;
   lastDisconnectedAtMs?: number;

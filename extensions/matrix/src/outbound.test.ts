@@ -74,6 +74,18 @@ describe("matrixOutbound cfg threading", () => {
     blocks: [{ type: "divider" }],
   };
   const channelData = (extraContent: Record<string, unknown>) => ({ matrix: { extraContent } });
+  it("adds only the native question reference to the existing prompt", async () => {
+    await sendPayload({
+      text: "Choose",
+      channelData: { askUser: { questionId: "q-1", optionValues: ["A", "B"] } },
+    });
+    expect(mocks.sendMessageMatrix).toHaveBeenCalledTimes(1);
+    expectSend(mocks.sendMessageMatrix, "Choose", {
+      extraContent: {
+        "com.openclaw.question": { version: 1, type: "question.request", id: "q-1" },
+      },
+    });
+  });
   beforeEach(() => {
     mocks.sendMessageMatrix.mockReset();
     mocks.sendPollMatrix.mockReset();

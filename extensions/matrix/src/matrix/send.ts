@@ -484,6 +484,7 @@ export async function sendSingleTextMessageMatrix(
   text: string,
   opts: {
     client?: MatrixClient;
+    transactionId?: string;
     cfg: CoreConfig;
     replyToId?: string;
     threadId?: string;
@@ -544,7 +545,9 @@ export async function sendSingleTextMessageMatrix(
       if (opts.live) {
         (content as Record<string, unknown>)[MSC4357_LIVE_KEY] = {};
       }
-      const eventId = await client.sendMessage(resolvedRoom, content);
+      const eventId = opts.transactionId
+        ? await client.sendMessage(resolvedRoom, content, opts.transactionId)
+        : await client.sendMessage(resolvedRoom, content);
       const replyToId = resolveMatrixReplyToEventId(content);
       return {
         messageId: eventId ?? "unknown",

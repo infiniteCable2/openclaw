@@ -244,6 +244,25 @@ const matrixRtcSchema = z
             roomId: z.string().min(1),
             userId: z.string().min(1),
             agentId: z.string().min(1),
+            operatorDevices: z
+              .array(
+                z
+                  .object({
+                    deviceId: z.string().regex(/^[^\s*\p{Cc}]{1,255}$/u),
+                    curve25519: z.string().regex(/^[A-Za-z0-9+/]{43}$/u),
+                    operatorId: z.string().regex(/^[0-9a-f]{64}$/u),
+                  })
+                  .strict(),
+              )
+              .min(1)
+              .max(16)
+              .refine(
+                (devices) =>
+                  new Set(devices.map((device) => device.deviceId)).size === devices.length &&
+                  new Set(devices.map((device) => device.operatorId)).size === devices.length,
+                "Matrix operator devices must be unique",
+              )
+              .optional(),
             inputDevices: z
               .array(
                 z
