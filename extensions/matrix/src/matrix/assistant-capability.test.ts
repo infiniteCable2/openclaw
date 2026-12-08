@@ -42,6 +42,8 @@ describe("Matrix Assistant capability", () => {
         },
       },
     } satisfies CoreConfig;
+    let mayDisclose = true;
+    const resolveRoute = vi.fn(async () => ({ discloseAgentId: mayDisclose }));
     registerMatrixAssistantCapability({
       client: {
         isEncryptedDirectRoom,
@@ -54,12 +56,13 @@ describe("Matrix Assistant capability", () => {
       accountId: "default",
       currentConfig: () => (allowed ? cfg : {}),
       signal: controller.signal,
-      matchesRoute: async () => true,
+      resolveRoute,
       preparePrivateAudience: async () => ({ assertCurrent() {} }),
     });
     receive({ ...peer, userId: "@other:example.test" }, request);
     receive(peer, { ...request, room_id: "!other:example.test" });
     expect(send).not.toHaveBeenCalled();
+    expect(resolveRoute).not.toHaveBeenCalled();
     receive(peer, request);
     await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
     expect(send).toHaveBeenCalledWith(
@@ -68,11 +71,17 @@ describe("Matrix Assistant capability", () => {
         ...request,
         kind: "response",
         assistant: true,
+        agent_id: "example",
       },
       expect.any(Function),
     );
     const assertCurrent = send.mock.lastCall?.[2];
     allowed = false;
     expect(assertCurrent).toThrow("admission changed");
+    allowed = true;
+    mayDisclose = false;
+    receive(peer, request);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send.mock.lastCall?.[1]).toEqual({ ...request, kind: "response", assistant: true });
   });
 });

@@ -1,12 +1,13 @@
 import type { ChannelRuntimeSurface } from "openclaw/plugin-sdk/channel-contract";
 import { getChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
+import { cloneRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { CoreConfig } from "../types.js";
 import { registerApprovalTimelineRecipient } from "./approval-timeline.js";
 import {
   publishMatrixAssistantCapabilityHints,
   registerMatrixAssistantCapability,
+  resolveMatrixAssistantCapabilityRoute,
 } from "./assistant-capability.js";
-import { resolveMatrixInboundRouteAsync } from "./monitor/route.js";
 import {
   createMatrixNodeCarrierAdmission,
   resolveEnabledMatrixRtcAccount,
@@ -88,25 +89,20 @@ export async function registerMatrixRtcMonitor(
     disposeAssistantCapability = registerMatrixAssistantCapability({
       ...capability,
       preparePrivateAudience: params.preparePrivateAudience,
-      async matchesRoute(roomId, senderId, agentId) {
+      async resolveRoute(roomId, senderId, agentId, audience) {
         if (!params.client.dms.isDm(roomId)) {
-          return false;
+          return undefined;
         }
-        const route = await resolveMatrixInboundRouteAsync({
-          cfg: currentConfig(),
+        return resolveMatrixAssistantCapabilityRoute({
+          runtime: params.runtime,
+          runtimeEnv: params.runtimeEnv,
+          cfg: cloneRuntimeConfigSnapshot(params.runtime.config.current()),
           accountId: params.accountId,
           roomId,
           senderId,
-          isDirectMessage: true,
-          dmSessionScope: params.accountConfig.dm?.sessionScope,
-          resolveAgentRoute: params.runtime.channel.routing.resolveAgentRoute,
+          agentId,
+          audience,
         });
-        return (
-          route.route.agentId === agentId &&
-          route.bindingOwnerAvailable &&
-          !route.configuredBinding &&
-          !route.pluginId
-        );
       },
     });
     disposeAssistantRoomAvailable = params.client.matrixRtc.onRoomAvailable(publishHints);

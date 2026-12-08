@@ -241,7 +241,10 @@ The Matrix Assistant room picker can confirm a configured encrypted direct
 chat before launching a call or pairing a Node. The room state
 `io.openclaw.assistant.capability.v1` supplies the Gateway's Matrix device ID
 for routing. The picker confirms the matched room only after a fresh encrypted,
-verified to-device reply. The running call has its own admission checks.
+verified to-device reply. Its optional `agent_id` identifies the routed agent
+when the sender also has DM access to that agent in the confirmed room.
+Clients can scope this ID to the account, verified Gateway device and room.
+The running call has its own admission checks.
 
 Assistant Voice clients that offer `talk_events: true` in the version 1 `io.openclaw.conversation` membership receive the native Talk session ID with the ready response. OpenClaw sends activity and input outcomes as encrypted `io.openclaw.conversation.talk` events to the admitted caller device, scoped to the current room and call request. The SDK queues this optional display information independently of audio. Clients without the offer continue using the existing readiness behavior.
 
