@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
@@ -16,8 +17,17 @@ import {
 } from "./session-accessor.sqlite-model-context.js";
 import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
+import {
+  createSessionColdStorageFixture,
+  maintenanceConfig,
+} from "./session-cold-storage.test-support.js";
 import { MAX_SESSION_MODEL_CONTEXT_BATCH_RANGES } from "./session-model-context-batch-limits.js";
-import { readSessionTranscriptModelContextsAsync } from "./session-transcript-context-read.js";
+import {
+  readSessionTranscriptModelContextAsync,
+  readSessionTranscriptModelContextsAsync,
+} from "./session-transcript-context-read.js";
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence.js";
 import * as transcriptReadSource from "./session-transcript-read-source.js";
 import { waitForSessionTranscriptProjection } from "./session-transcript-reconcile.js";
@@ -279,3 +289,52 @@ it("isolates invalid and over-capacity ranges without acknowledging or suppressi
     expect(readSessionTranscriptModelContext(scope, small, valid.limits).events).not.toEqual([]);
   });
 });
+
+it.each(["single", "batch"] as const)(
+  "reads the authorized contribution from a cold transcript (%s)",
+  async (mode) => {
+    await withOpenClawTestState(
+      { scenario: "minimal", label: "archived-context-range" },
+      async (state) => {
+        const storePath = openOpenClawAgentDatabase({ agentId: "main", env: state.env }).path;
+        const fixture = await createSessionColdStorageFixture(storePath);
+        const target = fixture.scope;
+        const through = readActiveTranscriptEntryAnchor({
+          ...target,
+          entryId: "history-assistant",
+        });
+        if (!through) {
+          throw new Error("Missing synthetic assistant anchor");
+        }
+        const limits = { from: through, maxBytes: 16_384, maxEvents: 10 };
+        const expected = readSessionTranscriptModelContext(target, through, limits);
+        expect(JSON.stringify(expected.events)).toContain("Preserved response");
+        expect(JSON.stringify(expected.events)).not.toContain("你好");
+        await runSessionColdStorageMaintenance({ config: maintenanceConfig(storePath) });
+        expect(readSessionColdTranscript(fixture.database(), target.sessionId)).toBeDefined();
+        if (mode === "single") {
+          const consume = vi.fn((context: typeof expected) => context);
+          expect(
+            await readSessionTranscriptModelContextAsync(
+              target,
+              consume,
+              undefined,
+              undefined,
+              through,
+              limits,
+            ),
+          ).toEqual(expected);
+          expect(consume).toHaveBeenCalledTimes(1);
+        } else {
+          expect(
+            await readSessionTranscriptModelContextsAsync(
+              target,
+              [{ through, limits }],
+              (results) => results,
+            ),
+          ).toEqual([{ ok: true, context: expected }]);
+        }
+      },
+    );
+  },
+);

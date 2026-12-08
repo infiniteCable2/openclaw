@@ -8,6 +8,7 @@ import {
   resolveSqliteTranscriptReadScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
 import type {
   SessionModelContextLimits,
@@ -70,6 +71,7 @@ export function readSessionTranscriptModelContextRanges(
       runSqliteDeferredTransactionSync(
         database.db,
         () => {
+          assertSessionTranscriptHot(database.db, resolved.sessionId);
           const ordered = ranges
             .map((range, index) => ({ range, index }))
             .toSorted((a, b) => a.range.through.rawSeq - b.range.through.rawSeq);

@@ -40,6 +40,7 @@ import { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read
 import { getSessionKysely, toDatabaseOptions } from "./session-accessor.sqlite-scope-helpers.js";
 import { assertSessionTranscriptContextAnchorInDatabase } from "./session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
+import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { readSessionContextSeed } from "./session-context-seed.js";
 import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
 import type {
@@ -259,6 +260,7 @@ function withTranscriptContextSnapshot<T>(
       runSqliteReadSnapshotSync(
         database.db,
         () => {
+          assertSessionTranscriptHot(database.db, resolved.sessionId);
           if (from) {
             return readTranscriptContextSnapshot(database, resolved, read, through, from);
           }

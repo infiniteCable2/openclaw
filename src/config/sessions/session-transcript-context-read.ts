@@ -8,6 +8,7 @@ import type {
 } from "./session-accessor.sqlite-model-context.js";
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import { captureSessionActorTranscriptRead } from "./session-actor-transcript-read.js";
+import { readRestoredSessionTranscriptInWorker } from "./session-cold-storage-read.js";
 import type {
   SessionModelContextLimits,
   SessionTranscriptModelContext,
@@ -96,14 +97,18 @@ export async function readSessionTranscriptModelContextsAsync<T>(
     captured,
     async (source) => {
       const selected = { ...source.scope, sessionKey: captured.sessionKey };
-      const contexts = await readSessionTranscriptModelContextsInWorker(
-        {
-          target: selected,
-          ranges: requests,
-          admission,
-          expectedIdentity: source.expectedIdentity,
-        },
-        signal,
+      const contexts = await readRestoredSessionTranscriptInWorker(
+        { ...source, owner: source.preparedReads ?? source.owner },
+        () =>
+          readSessionTranscriptModelContextsInWorker(
+            {
+              target: selected,
+              ranges: requests,
+              admission,
+              expectedIdentity: source.expectedIdentity,
+            },
+            signal,
+          ),
       );
       source.assertCurrent();
       if (contexts.length !== requests.length) {
@@ -337,10 +342,9 @@ export function readSessionTranscriptModelContextAsync<T>(
         consumeSynchronously &&
         capturedLimits &&
         getOwnedSessionTranscriptReader(captured);
-      if (selected) {
-        return readSessionTranscriptCohort(
-          { ...selected.database, expectedIdentity: selected.identity },
-          captured,
+      const readContext = () =>
+        readRestoredSessionTranscriptInWorker(
+          { ...readSource, owner: readSource.preparedReads ?? readSource.owner },
           () =>
             readSessionTranscriptModelContextInWorker(
               captured,
@@ -350,6 +354,12 @@ export function readSessionTranscriptModelContextAsync<T>(
               capturedLimits,
               expectedIdentity,
             ),
+        );
+      if (selected) {
+        return readSessionTranscriptCohort(
+          { ...selected.database, expectedIdentity: selected.identity },
+          captured,
+          readContext,
           (context) => {
             const value = consume(context);
             if (isPromiseLike(value)) {
@@ -364,14 +374,7 @@ export function readSessionTranscriptModelContextAsync<T>(
           "history.model-context",
         );
       }
-      const context = await readSessionTranscriptModelContextInWorker(
-        captured,
-        capturedAdmission,
-        signal,
-        capturedThrough,
-        capturedLimits,
-        expectedIdentity,
-      );
+      const context = await readContext();
       assertCurrent();
       return accept(
         captured,
