@@ -233,6 +233,7 @@ export const TalkSessionCreateParamsSchema = closedObject({
         Type.Literal("activity-v1"),
         Type.Literal("input-end"),
         Type.Literal("media-availability-v1"),
+        Type.Literal("viewport-v1"),
       ]),
       { uniqueItems: true },
     ),
@@ -280,7 +281,21 @@ const talkSessionMediaAvailabilityProperties = {
   type: Type.Literal("availability"),
   available: Type.Boolean(),
 };
+const talkViewportProperties = {
+  ...talkSessionMediaProperties,
+  type: Type.Literal("viewport-v1"),
+  direction: Type.Literal("output"),
+  medium: Type.Literal("avatar"),
+};
 export const TalkSessionMediaParamsSchema = Type.Union([
+  closedObject({ ...talkViewportProperties, available: Type.Literal(false) }),
+  closedObject({
+    ...talkViewportProperties,
+    available: Type.Literal(true),
+    presentation: stringLiteralUnion(["dot", "full"]),
+    width: Type.Integer({ minimum: 1, maximum: 16384 }),
+    height: Type.Integer({ minimum: 1, maximum: 16384 }),
+  }),
   closedObject({
     ...talkSessionMediaAvailabilityProperties,
     direction: Type.Literal("input"),

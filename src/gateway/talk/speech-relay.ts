@@ -40,6 +40,7 @@ import {
 import { rememberTalkSpeechRelaySession } from "./session-registry.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 import { buildTalkTtsConfig } from "./speech-config.js";
+import { createRelayAvatar } from "./speech-relay-avatar.js";
 import { createTalkRelayMedia } from "./speech-relay-media.js";
 
 const SESSION_TTL_MS = 30 * 60 * 1000;
@@ -80,6 +81,7 @@ export async function createTalkSpeechRelaySession(params: {
     | "activity-v1"
     | "input-end"
     | "media-availability-v1"
+    | "viewport-v1"
   )[];
   assertCurrent: () => void;
   runAuthority: TalkClientRunAuthority;
@@ -153,6 +155,16 @@ export async function createTalkSpeechRelaySession(params: {
       new Set([params.connId]),
     );
   };
+  const avatar =
+    media &&
+    profile.videoOutput?.allowAvatarRequests &&
+    params.capabilities?.includes("viewport-v1")
+      ? createRelayAvatar(profile.videoOutput, (payload) => {
+          if (!lifetime.signal.aborted && getUnifiedTalkSession(id) === record) {
+            broadcast(payload);
+          }
+        })
+      : undefined;
   const voice: RelayVoiceSessionOwner = {
     id,
     sessionTarget: params.sessionTarget,
@@ -333,6 +345,7 @@ export async function createTalkSpeechRelaySession(params: {
       );
       assertActive();
     },
+    ...(avatar ? { setOutputExpression: avatar.setExpression } : {}),
     beginOutput() {
       assertActive();
     },
@@ -349,6 +362,7 @@ export async function createTalkSpeechRelaySession(params: {
       }
       // Keep the released relay's 20 ms PCM output envelope bounded.
       for (let offset = 0; offset < audio.byteLength; offset += 960) {
+        avatar?.write(audio.subarray(offset, offset + 960));
         broadcast({
           type: "audio",
           audioBase64: audio.subarray(offset, offset + 960).toString("base64"),
@@ -357,6 +371,7 @@ export async function createTalkSpeechRelaySession(params: {
       }
     },
     async clearOutput() {
+      avatar?.clear();
       if (!lifetime.signal.aborted) {
         broadcast({ type: "clear" });
       }
@@ -385,7 +400,30 @@ export async function createTalkSpeechRelaySession(params: {
       if (!media) {
         throw new Error("Talk media changes were not negotiated for this session");
       }
-      return media.receive(update, () => broadcast({ type: "clear" }));
+      if (update.type === "viewport-v1") {
+        if (!avatar) {
+          throw new Error("Avatar output was not negotiated for this session");
+        }
+        const { type, generation } = update;
+        return media.report(
+          avatar.receive(
+            update.available
+              ? {
+                  type,
+                  generation,
+                  available: true,
+                  presentation: update.presentation,
+                  width: update.width,
+                  height: update.height,
+                }
+              : { type, generation, available: false },
+          ),
+        );
+      }
+      return media.receive(update, () => {
+        avatar?.clear();
+        broadcast({ type: "clear" });
+      });
     },
     async appendAudio(audioBase64, endOfInput, captureId) {
       assertActive();
@@ -470,6 +508,7 @@ export async function createTalkSpeechRelaySession(params: {
         return closing;
       }
       lifetime.abort(new Error("Talk speech session closed"));
+      avatar?.close();
       media?.close();
       inputOutcomes.length = 0;
       latestActivity = undefined;
@@ -719,7 +758,7 @@ export async function createTalkSpeechRelaySession(params: {
       outputSampleRateHz: 24000,
     },
     readyMark,
-    ...(media ? { media: media.contract } : {}),
+    ...(media ? { media: { ...media.contract, ...(avatar ? { viewportV1: true } : {}) } } : {}),
     expiresAt: Math.floor(expiresAtMs / 1000),
   };
 }

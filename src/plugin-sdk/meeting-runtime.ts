@@ -1,6 +1,7 @@
 import { formatErrorMessage } from "../infra/errors.js";
 import type { PluginRuntime, RuntimeLogger } from "../plugins/runtime/types.js";
 import { sleep } from "../utils/sleep.js";
+export { readTalkOutputViewport, type TalkOutputViewport } from "../talk/speech/output-viewport.js";
 
 export type MeetingVoiceCallGatewayClient = {
   request(

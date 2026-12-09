@@ -28,6 +28,52 @@ import {
   publishNativeSpeechModelRun,
 } from "./native-speech.test-support.js";
 
+it.for([false, true])(
+  "negotiates independent avatar output only for the enabled profile (%s)",
+  async (enabled) => {
+    installSyntheticSpeechHardware();
+    testState.config.talk = {
+      ...testState.config.talk,
+      speech: {
+        agentProfiles: {
+          voice: {
+            videoOutput: {
+              mode: "follow-camera",
+              port: 8016,
+              model: "nova-face",
+              allowAvatarRequests: enabled,
+            },
+          },
+        },
+      },
+    };
+    const { sessionId } = await createSpeechRelayCall({
+      capabilities: ["media-availability-v1", "viewport-v1"],
+    });
+    const result = await dispatch("talk.session.media", {
+      sessionId,
+      medium: "avatar",
+      direction: "output",
+      type: "viewport-v1",
+      generation: 1,
+      available: false,
+    });
+    if (enabled) {
+      expect(result).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({
+          status: "applied",
+          available: expect.objectContaining({ videoInput: false }),
+        }),
+        undefined,
+      );
+    } else {
+      expect(result).toHaveBeenCalledWith(false, undefined, expect.any(Object));
+    }
+    await dispatch("talk.session.close", { sessionId });
+  },
+);
+
 it("retained STT/TTS custody survives its create RPC and writer metadata but rejects committed member removal", async () => {
   testState.config = { ...testState.config, ...rolePolicyConfig() };
   const hardware = installSyntheticSpeechHardware();

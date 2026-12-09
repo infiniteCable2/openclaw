@@ -46,6 +46,7 @@ import { createMatrixRtcConversationBindings } from "./rtc-conversation-bindings
 import { createMatrixRtcMediaTransport, type MatrixRtcMediaKey } from "./rtc-media-transport.js";
 import { resolveMatrixRtcMode } from "./rtc-mode.js";
 import { MATRIX_RTC_OPENING_AUDIO } from "./rtc-opening-input.js";
+import { bindMatrixRtcViewport } from "./rtc-output-viewport.js";
 import type { MatrixClient } from "./sdk.js";
 import type { MatrixRtcIncomingMediaKey } from "./sdk/matrix-rtc.js";
 
@@ -572,6 +573,26 @@ export function registerMatrixRtcController(params: {
         });
         mediaTransportRef.current = mediaTransport;
         call.transport = mediaTransport;
+        if (
+          speechProfile.videoOutput &&
+          mediaTransport.viewportSupported &&
+          remote.applicationData["io.openclaw.avatar.viewport.v1"] === true
+        ) {
+          disposeCallbacks.push(
+            bindMatrixRtcViewport({
+              client: params.client.matrixRtc,
+              target: { userId: remote.userId, deviceId: remote.deviceId },
+              roomId,
+              sessionId: meetingSessionId,
+              eligible: () =>
+                assertCurrentMembership().applicationData["io.openclaw.avatar.viewport.v1"] ===
+                true,
+              apply: (viewport) =>
+                mediaTransport.sendControl({ type: "set_output_viewport", viewport }),
+              onApplied: (listener) => mediaTransport.onViewportApplied(listener),
+            }),
+          );
+        }
         params.logger.info("matrix rtc: media transport connected");
         const currentCaller = assertCurrentMembership();
         // Key events continue during bridge startup. Reconcile the latest map

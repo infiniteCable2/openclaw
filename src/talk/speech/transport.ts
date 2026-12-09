@@ -38,6 +38,7 @@ export type SpeechVideoFrame = {
   /** Gateway wall-clock capture receipt, shared with speech-onset timestamps. */
   timestampMs: number;
   sourceId?: string;
+  dimensions?: { width: number; height: number };
 };
 
 /** Media boundary only; admission and agent task ownership belong to the native runtime. */

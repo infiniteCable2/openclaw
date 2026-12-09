@@ -116,6 +116,7 @@ const TalkSpeechAgentProfileSchema = z
     videoOutput: z
       .strictObject({
         mode: z.literal("follow-camera"),
+        allowAvatarRequests: z.boolean().optional(),
         port: z.number().int().min(1).max(65535),
         model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
       })

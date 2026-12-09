@@ -10,6 +10,7 @@ export type MatrixRtcVideoFrame = {
   mimeType: "image/png";
   timestampMs: number;
   sourceId: string;
+  dimensions?: { width: number; height: number };
 };
 
 const HEADER_BYTES = 32;
@@ -111,6 +112,7 @@ export async function consumeMatrixRtcVideo(params: {
           mimeType: "image/png",
           timestampMs: header.timestampMs,
           sourceId: header.sourceId,
+          dimensions: { width: header.width, height: header.height },
         });
       }
       header = undefined;

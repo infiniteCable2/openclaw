@@ -56,7 +56,11 @@ export function createTalkRelayMedia(video: SpeechVideoConfig | undefined) {
     },
     audioOutputSignal: () => audioOutput.signal,
     textOutputAvailable: () => availability.text.available,
-    receive(input: TalkSessionMediaParams, clearAudio: () => void) {
+    report,
+    receive(
+      input: Exclude<TalkSessionMediaParams, { type: "viewport-v1" }>,
+      clearAudio: () => void,
+    ) {
       const now = performance.now();
       if (availability.video.available && now >= expiresAt) {
         stopVideo();
@@ -129,6 +133,7 @@ export function createTalkRelayMedia(video: SpeechVideoConfig | undefined) {
         mimeType: input.mimeType,
         timestampMs: Date.now(),
         sourceId: "relay-camera",
+        dimensions: { width: probe.width, height: probe.height },
       });
       return report("applied");
     },

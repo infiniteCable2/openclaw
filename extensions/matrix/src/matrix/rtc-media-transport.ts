@@ -35,6 +35,14 @@ type ControlEvent =
       remote_audio_ready?: boolean;
       video_frames?: boolean;
       video_output?: boolean;
+      viewport_v1?: boolean;
+    }
+  | {
+      type: "viewport_applied";
+      generation: number;
+      width: number;
+      height: number;
+      available: boolean;
     }
   | { type: "connected" }
   | { type: "remote_audio_ready" }
@@ -157,6 +165,14 @@ export class NativeMatrixRtcAudioTransport implements MeetingRealtimeAudioTransp
   #outputGeneration = 0;
   #videoOutputEnabled = false;
 
+  viewportSupported = false;
+  #viewportApplied?: (receipt: Record<string, unknown>) => void;
+  onViewportApplied(listener: (receipt: Record<string, unknown>) => void) {
+    this.#viewportApplied = listener;
+    return () => {
+      this.#viewportApplied = undefined;
+    };
+  }
   enableVideoOutput(): void {
     this.#videoOutputEnabled = true;
   }
@@ -256,6 +272,11 @@ export class NativeMatrixRtcAudioTransport implements MeetingRealtimeAudioTransp
       ) {
         this.#markFatal();
         return;
+      }
+      if (event.type === "viewport_applied") {
+        const { generation, width, height, available } = event;
+        this.#viewportApplied?.({ generation, width, height, available });
+        continue;
       }
       const waiterIndex = this.#eventWaiters.findIndex((waiter) => waiter.type === event.type);
       if (waiterIndex >= 0) {
@@ -508,7 +529,12 @@ export async function createMatrixRtcMediaTransport(params: {
   allowedRemoteIdentity: string;
   initialKeys: MatrixRtcMediaKey[];
   requireRemoteAudioReady?: boolean;
-  videoOutput?: { mode: "follow-camera"; port: number; model: string };
+  videoOutput?: {
+    mode: "follow-camera";
+    port: number;
+    model: string;
+    allowAvatarRequests?: boolean;
+  };
   video?: MatrixRtcVideoOptions;
 }): Promise<NativeMatrixRtcAudioTransport> {
   await validateMediaBridgeCommand(params.command);
@@ -571,7 +597,15 @@ export async function createMatrixRtcMediaTransport(params: {
       encrypted: true,
       allowed_remote_identities: [params.allowedRemoteIdentity],
       ...(ready.video_output === true && params.videoOutput
-        ? { video_output: { port: params.videoOutput.port, model: params.videoOutput.model } }
+        ? {
+            video_output: {
+              port: params.videoOutput.port,
+              model: params.videoOutput.model,
+              ...(ready.viewport_v1
+                ? { allow_avatar_requests: params.videoOutput.allowAvatarRequests === true }
+                : {}),
+            },
+          }
         : {}),
       initial_keys: params.initialKeys.map(wireKey),
       ...(video
@@ -587,6 +621,7 @@ export async function createMatrixRtcMediaTransport(params: {
     await transport.waitForControlEvent("connected");
     if (ready.video_output === true && params.videoOutput) {
       transport.enableVideoOutput();
+      transport.viewportSupported = ready.viewport_v1 === true;
     }
     return transport;
   } catch (error) {

@@ -6,6 +6,7 @@ export type BufferedVideoFrame = {
   mimeType: "image/jpeg" | "image/png";
   timestampMs: number;
   sourceId?: string;
+  dimensions?: { width: number; height: number };
   retention?: {
     checkedAtMs: number;
     pinned: boolean;
@@ -57,6 +58,7 @@ export function createVideoFrameBuffer(params: {
       mimeType: frame.mimeType,
       timestampMs: frame.timestampMs,
       sourceId: frame.sourceId,
+      ...(frame.dimensions ? { dimensions: { ...frame.dimensions } } : {}),
       retention: {
         checkedAtMs: at,
         pinned: frame.pins > 0,

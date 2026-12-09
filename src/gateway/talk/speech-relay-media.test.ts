@@ -57,6 +57,7 @@ it("stops accepting a disabled or expired source while keeping already admitted 
   expect(preview(1).status).toBe("throttled");
   const visible = video.capture(capturedAt, capturedAt);
   expect(visible?.frames[0]?.data).toEqual(jpeg);
+  expect(visible?.frames[0]?.dimensions).toEqual({ width: 1, height: 1 });
   expect(camera(2, false).available.videoInput).toBe(false);
   expect(preview(1).status).toBe("stale");
   expect(video.source?.read(visible!.frames[0].id)?.data).toEqual(jpeg);

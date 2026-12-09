@@ -59,6 +59,7 @@ describe("MatrixRTC isolated video input", () => {
       mimeType: "image/png",
       timestampMs: 1234,
       sourceId: "video-1",
+      dimensions: { width: 1, height: 1 },
     });
   });
 
