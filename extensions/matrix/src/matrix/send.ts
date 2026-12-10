@@ -51,6 +51,7 @@ import {
   type MatrixSendResult,
   type MatrixTextMsgType,
 } from "./send/types.js";
+import { MATRIX_VIDEO_NOTE } from "./video-note.js";
 
 export { chunkMatrixText, prepareMatrixSingleText } from "./send/chunking.js";
 export { resolveMatrixMentionsForBody } from "./send/formatting.js";
@@ -281,6 +282,7 @@ export async function sendMessageMatrix(
           }
           const baseMsgType = resolveMatrixMsgType(media.contentType);
           const useVoice = opts.audioAsVoice === true && isVoiceMessageCompatibleAudio(media);
+          const useVideoNote = opts.videoAsNote === true && baseMsgType === MsgType.Video;
           const waveform = await resolveMatrixVoiceWaveform(media, useVoice);
           const msgtype = useVoice ? MsgType.Audio : baseMsgType;
           const receiptKind: MessageReceiptPartKind = useVoice ? "voice" : "media";
@@ -293,11 +295,12 @@ export async function sendMessageMatrix(
                 })
               : undefined;
           const [firstChunk, ...rest] = chunks;
-          const captionMarkdown = useVoice ? "" : (firstChunk ?? "");
+          const captionMarkdown = useVoice || useVideoNote ? "" : (firstChunk ?? "");
           const content: MatrixMediaContent = {
             msgtype,
             body: useVoice ? "Voice message" : captionMarkdown || media.fileName || "(file)",
             filename: media.fileName,
+            ...(useVideoNote ? { [MATRIX_VIDEO_NOTE]: {} } : {}),
             info: {
               size: media.buffer.byteLength,
               ...(media.contentType ? { mimetype: media.contentType } : {}),
@@ -325,8 +328,8 @@ export async function sendMessageMatrix(
             content["m.relates_to"] = relation;
           }
           await prepareContent(content, receiptKind, captionMarkdown);
-          textChunks = useVoice ? chunks : rest;
-          textRelation = useVoice || threadId ? relation : undefined;
+          textChunks = useVoice || useVideoNote ? chunks : rest;
+          textRelation = useVoice || useVideoNote || threadId ? relation : undefined;
         }
         for (const chunk of textChunks) {
           if (!chunk.trim()) {

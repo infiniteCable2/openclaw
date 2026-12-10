@@ -113,7 +113,9 @@ export function resolveMatrixExtraContent(
   const questionId = asOptionalRecord(payload.channelData?.askUser)?.questionId;
   const question =
     typeof questionId === "string" && questionId.length > 0 && questionId.length <= 128;
-  if (!presentation && !question) return undefined;
+  if (!presentation && !question) {
+    return undefined;
+  }
   return {
     ...(presentation && { [MATRIX_OPENCLAW_PRESENTATION_KEY]: presentation }),
     ...(question && {
@@ -211,6 +213,7 @@ export const matrixOutbound: ChannelOutboundAdapter = {
       assertDirectAdapterHandoff,
       onPlatformSendDispatch,
       audioAsVoice: payload.audioAsVoice ?? audioAsVoice,
+      videoAsNote: payload.videoAsNote,
       onDeliveryResult: resolveMatrixDeliveryProgress(onDeliveryResult),
     };
     const sendPart = (text: string, index: number, mediaUrl?: string) =>

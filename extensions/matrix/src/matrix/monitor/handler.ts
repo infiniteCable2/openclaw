@@ -42,6 +42,7 @@ import { createRoomHistoryTracker } from "./room-history.js";
 import type { MatrixRawEvent } from "./types.js";
 import { EventType } from "./types.js";
 import { isMatrixVerificationRoomMessage } from "./verification-utils.js";
+import { createMatrixVideoNoteReply } from "./video-note-reply.js";
 
 export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParams) {
   const {
@@ -305,10 +306,28 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       // Matrix drafts are provider-visible before outbound modifiers run. Keep them off when a
       // hook can rewrite or cancel so the original payload cannot escape the delivery gate.
       const hookRunner = getGlobalHookRunner();
-      const allowProviderPreview = !(
-        (hookRunner?.hasHooks("reply_payload_sending") ?? false) ||
-        (hookRunner?.hasHooks("message_sending") ?? false)
+      // A video-note response publishes its media before the complete reply text.
+      const hasVideoNote = ctxPayload.media?.some(
+        (part) => part.kind === "video" && part.purpose === "communication",
       );
+      const videoNoteReply = createMatrixVideoNoteReply({
+        core,
+        cfg,
+        agentId: _route.agentId,
+        accountId: _route.accountId,
+        senderId,
+        hasVideoNote: Boolean(hasVideoNote),
+        mediaMaxBytes: params.mediaMaxBytes,
+        privateDirect: inboundContext.privateDirect,
+        onUnavailable: () =>
+          logger.warn("matrix video-note reply unavailable; using standard reply"),
+      });
+      const allowProviderPreview =
+        !videoNoteReply &&
+        !(
+          (hookRunner?.hasHooks("reply_payload_sending") ?? false) ||
+          (hookRunner?.hasHooks("message_sending") ?? false)
+        );
       const draftController = await createMatrixDraftController({
         streaming: allowProviderPreview ? streaming : "off",
         previewToolProgressEnabled: allowProviderPreview && previewToolProgressEnabled,
@@ -443,7 +462,10 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
             },
             delivery: {
               observeMessageSent: true,
-              preparePayload: prepareMatrixReplyPayload,
+              preparePayload: videoNoteReply
+                ? async (payload, info) =>
+                    videoNoteReply(await prepareMatrixReplyPayload(payload), info.kind)
+                : prepareMatrixReplyPayload,
               durable: replyDispatcher.durable,
               deliver: deliverReply,
               onError: (err, info) => onReplyError(err, info as Parameters<typeof onReplyError>[1]),
@@ -456,7 +478,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
               skillFilter: roomConfig?.skills,
               // Preserve explicit block streaming with draft previews: drafts update the live
               // block, while block deliveries finalize completed blocks as separate events.
-              disableBlockStreaming: !blockStreamingEnabled,
+              disableBlockStreaming: Boolean(videoNoteReply) || !blockStreamingEnabled,
               onPartialReply: draftStream
                 ? (payload) => draftController.onPartialReply(payload.text ?? "")
                 : undefined,

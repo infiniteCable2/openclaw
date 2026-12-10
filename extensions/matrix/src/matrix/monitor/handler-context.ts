@@ -11,6 +11,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { resolveMatrixAccountConfig } from "../account-config.js";
 import { resolveMatrixInputDevice } from "../input-device.js";
 import { resolveMatrixReplyToEventId } from "../relations.js";
+import { isMatrixVideoNote, MATRIX_VIDEO_NOTE } from "../video-note.js";
 import { resolveMatrixAckReactionConfig } from "./ack-config.js";
 import { resolveMatrixAllowListMatch } from "./allowlist.js";
 import type { createMatrixEventContextResolver } from "./event-context.js";
@@ -243,6 +244,9 @@ export async function resolveMatrixInboundContext(config: {
                 url: media.path,
                 contentType: media.contentType,
                 transcribed: preflightAudioTranscript !== undefined,
+                ...(isMatrixVideoNote(content.msgtype, content[MATRIX_VIDEO_NOTE])
+                  ? { purpose: "communication" as const, kind: "video" as const }
+                  : {}),
                 voiceMessage: isMatrixVoiceMessageContent(content),
                 speechInput: isMatrixVoiceMessageContent(content),
               },
@@ -364,6 +368,7 @@ export async function resolveMatrixInboundContext(config: {
     threadTarget,
     storePath,
     ctxPayload,
+    privateDirect: Boolean(isDirectMessage && privateAudience),
     replyTarget,
     sharedDmContextNotice,
   };

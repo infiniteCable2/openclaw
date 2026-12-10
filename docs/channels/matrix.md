@@ -233,6 +233,20 @@ Room allowlist keys (`groups`, legacy `rooms`) should be room IDs or aliases. Pl
 - `execApprovals.target`: `"dm"` (default), `"channel"`, or `"both"`.
 - `execApprovals.agentFilter` / `execApprovals.sessionFilter`: optional agent/session allowlists for delivery.
 
+## Personal video-note replies
+
+A Matrix client can mark an `m.video` message, or a video item in an ordered gallery,
+with the experimental object-valued field `io.github.infinitecable2.video_note`.
+Ordinary video attachments keep the configured attachment behavior.
+
+To answer video notes with a spoken avatar in a private direct conversation, set
+`videoNoteReply: "avatar"` on the exact Matrix account and sender entry in
+`talk.speech.agentProfiles.<agent>.sourceOverrides`. Configure the local video
+service under the same profile's `videoOutput`. The gateway sends the completed
+video note first and the full reply text afterwards. The current avatar renderer
+accepts up to 60 seconds of mono PCM at 24 kHz. If synthesis or rendering fails,
+the gateway delivers the standard reply.
+
 ## MatrixRTC audio calls
 
 MatrixRTC call handling is an explicit opt-in. It uses the shared OpenClaw meeting audio engine for streaming transcription, agent turns, and queued speech output, while a separately installed native media bridge handles LiveKit audio and per-participant MatrixRTC encryption keys.

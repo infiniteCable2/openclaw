@@ -9,6 +9,7 @@ export type ResolvedTalkSpeechAgentProfile = {
   echoSuppressionTailSeconds: number;
   inputEndMode: "server" | "client";
   video?: import("../../config/zod-schema.media-frames.js").SpeechVideoConfig;
+  videoNoteReply?: "avatar";
   videoOutput?: TalkSpeechAgentProfileConfig["videoOutput"];
   waitingAudio?: SpeechWaitingAudioConfig;
   greeting?: {
@@ -45,6 +46,7 @@ export function resolveTalkSpeechAgentProfile(
       sourceOverride?.echoSuppressionTailSeconds ?? profile?.echoSuppressionTailSeconds ?? 3,
     inputEndMode: sourceOverride?.inputEndMode ?? profile?.inputEndMode ?? "server",
     ...(profile?.video?.enabled === true ? { video: profile.video } : {}),
+    ...(sourceOverride?.videoNoteReply ? { videoNoteReply: sourceOverride.videoNoteReply } : {}),
     ...(profile?.videoOutput ? { videoOutput: profile.videoOutput } : {}),
     ...(profile?.waitingAudio ? { waitingAudio: profile.waitingAudio } : {}),
     ...(greeting?.enabled === true

@@ -80,11 +80,14 @@ const TalkSpeechSourceOverridesSchema = z
       .strictObject({
         source: TalkSpeechSourceIdentitySchema,
         echoSuppressionTailSeconds: TalkSpeechEchoSuppressionTailSchema.optional(),
+        videoNoteReply: z.literal("avatar").optional(),
         inputEndMode: z.enum(["server", "client"]).optional(),
       })
       .refine(
         (override) =>
-          override.echoSuppressionTailSeconds !== undefined || override.inputEndMode !== undefined,
+          override.echoSuppressionTailSeconds !== undefined ||
+          override.inputEndMode !== undefined ||
+          override.videoNoteReply !== undefined,
         {
           message: "Speech source overrides must specify at least one setting",
         },

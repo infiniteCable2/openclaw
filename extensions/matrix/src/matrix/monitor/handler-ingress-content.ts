@@ -403,7 +403,11 @@ export async function resolveMatrixIngressContent(config: {
   }
 
   const audience = multipart
-    ? await handler.directTracker.preparePrivateAudience?.({ roomId, senderId })
+    ? await handler.directTracker.preparePrivateAudience?.({
+        roomId,
+        senderId,
+        throwOnReadError: true,
+      })
     : undefined;
   if (multipart && !audience) {
     discardReservedHistorySlot();

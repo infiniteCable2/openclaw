@@ -378,6 +378,8 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Exact native source sender ID, matched together with channelId and accountId.",
   "talk.speech.agentProfiles.*.sourceOverrides.*.echoSuppressionTailSeconds":
     "Additional nonisolated output echo-suppression tail in seconds for this exact verified source. Overrides the agent base setting; zero is supported. Does not change playback protection or grant full-duplex input.",
+  "talk.speech.agentProfiles.*.sourceOverrides.*.videoNoteReply":
+    "Render a marked video message in this verified personal conversation as an avatar video with spoken audio, followed by the full text. Requires videoOutput on the routed agent profile.",
   "talk.speech.agentProfiles.*.sourceOverrides.*.inputEndMode":
     'Input completion for this exact verified source, overriding the agent base setting. "client" requires device input-end capability, provider supportsClientInputEnd and captureId on every PCM/end request; "server" retains acoustic endpoints. This does not grant access or change continuous Matrix input.',
   "talk.speech.agentProfiles.*.waitingAudio":

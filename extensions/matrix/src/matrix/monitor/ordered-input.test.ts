@@ -55,6 +55,32 @@ describe("ordered Matrix media", () => {
     expect(result.media.map((entry) => entry.path)).toEqual(["/tmp/data0", "/tmp/data1"]);
     expect(input.transcribe).toHaveBeenCalledOnce();
   });
+  it("classifies only marked video items in the same encrypted gallery", async () => {
+    const { input, save } = await setup();
+    const items = input.content.itemtypes;
+    for (const item of items) {
+      item.itemtype = "m.video";
+    }
+    const content = {
+      ...input.content,
+      itemtypes: [items[0], { ...items[1], "io.github.infinitecable2.video_note": {} }],
+    };
+    const result = await prepareOrderedInput({ ...input, content });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(result.media.map((item) => item.purpose)).toEqual([undefined, "communication"]);
+    expect(input.transcribe).not.toHaveBeenCalled();
+    const wrongType = {
+      ...content,
+      itemtypes: [
+        items[0],
+        { ...items[1], itemtype: "m.image", "io.github.infinitecable2.video_note": {} },
+      ],
+    };
+    expect(
+      (await prepareOrderedInput({ ...input, content: wrongType })).media[1].purpose,
+    ).toBeUndefined();
+  });
+
   it("rejects malformed or repeated references before accessing media", async () => {
     const { input, download } = await setup();
     input.content[ORDERED_INPUT_FIELD].parts[2] = { media: 0 };

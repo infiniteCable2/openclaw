@@ -225,6 +225,7 @@ export function createMatrixReplyDispatcher(config: {
                 mediaLocalRoots,
                 mediaAccess: resolveOutboundMediaAccessForConfig(cfg),
                 audioAsVoice: reply.audioAsVoice,
+                videoAsNote: reply.videoAsNote,
               }
             : {}),
           replyToId: replyToIdForReply,

@@ -3,6 +3,7 @@ import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-underst
 import { isMatrixMediaSizeLimitError } from "../media-errors.js";
 import { resolveMatrixMessageAttachment } from "../media-text.js";
 import type { EncryptedFile, MatrixClient } from "../sdk.js";
+import { isMatrixVideoNote, MATRIX_VIDEO_NOTE } from "../video-note.js";
 import { isMatrixVoiceMessageContent } from "./handler-helpers.js";
 import { downloadMatrixMedia } from "./media.js";
 
@@ -49,6 +50,7 @@ type MediaPart = {
   mime?: string;
   size?: number;
   voice: boolean;
+  videoNote: boolean;
 };
 
 function parseParts(content: Record<string, unknown>, budget: number): Array<string | MediaPart> {
@@ -109,6 +111,7 @@ function parseParts(content: Record<string, unknown>, budget: number): Array<str
       size,
       filename: typeof item.filename === "string" ? item.filename : undefined,
       mime: typeof info.mimetype === "string" ? info.mimetype : undefined,
+      videoNote: isMatrixVideoNote(item.itemtype, item[MATRIX_VIDEO_NOTE]),
       voice:
         item.itemtype === "m.audio" &&
         isMatrixVoiceMessageContent({
@@ -164,6 +167,8 @@ export async function prepareOrderedInput(params: {
     url: string;
     contentType?: string;
     transcribed: boolean;
+    kind?: "video";
+    purpose?: "communication";
     voiceMessage: boolean;
     speechInput: boolean;
   }> = [];
@@ -186,6 +191,7 @@ export async function prepareOrderedInput(params: {
       url: file.path,
       contentType: file.contentType,
       transcribed: Boolean(transcript),
+      ...(part.videoNote ? { kind: "video" as const, purpose: "communication" as const } : {}),
       voiceMessage: part.voice,
       speechInput: part.voice,
     });

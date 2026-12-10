@@ -248,6 +248,22 @@ describe("matrixOutbound cfg threading", () => {
     },
   );
 
+  it("forwards the selected final video-note policy and preserves both accepted events", async () => {
+    mocks.sendMessageMatrix.mockResolvedValueOnce(
+      senderResult("The full reply.", ["$note", "media"], ["$text", "text"]),
+    );
+    const result = await sendPayload(
+      { text: "The full reply.", mediaUrl: "file:///tmp/answer.mp4", videoAsNote: true },
+      { deliveryQueueId: "queue-note" },
+    );
+    expectSend(mocks.sendMessageMatrix, "The full reply.", {
+      videoAsNote: true,
+      mediaUrl: "file:///tmp/answer.mp4",
+      deliveryQueueId: "queue-note",
+    });
+    expect(result.receipt?.platformMessageIds).toEqual(["$note", "$text"]);
+  });
+
   it("preserves durable dispatch ownership across sendPayload media fanout", async () => {
     const onPlatformSendDispatch = vi.fn();
 

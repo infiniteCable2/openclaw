@@ -195,6 +195,13 @@ describe("Talk speech profile admission", () => {
       }).speech?.agentProfiles.reader?.speakCommentary,
     ).toBe(true);
   });
+  it("accepts an avatar reply preference on an exact source", () => {
+    const sourceOverrides = [{ source, videoNoteReply: "avatar" }];
+    expect(
+      TalkSpeechSchema.parse({ agentProfiles: { reader: { sourceOverrides } } }).agentProfiles
+        .reader.sourceOverrides,
+    ).toEqual(sourceOverrides);
+  });
   it("accepts explicit streaming, commentary, waiting audio and greeting policy", () => {
     expect(
       TalkSpeechSchema.parse({

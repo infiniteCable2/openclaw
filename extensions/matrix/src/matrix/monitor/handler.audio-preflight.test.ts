@@ -210,6 +210,96 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     },
   );
 
+  it.each([undefined, null, false, [], {}, { version: 2 }])(
+    "passes only an object-valued video-note marker to the turn (%j)",
+    async (marker) => {
+      const f = setup();
+      download.mockResolvedValue({
+        path: "/tmp/example.mp4",
+        contentType: "video/mp4",
+        sizeBytes: 4,
+        placeholder: "[video]",
+      });
+      await f.receive("$video", {
+        msgtype: "m.video",
+        body: "example.mp4",
+        url: "mxc://example.test/video",
+        info: { mimetype: "video/mp4" },
+        "io.github.infinitecable2.video_note": marker,
+      });
+      expect(f.runPrepared).toHaveBeenCalledOnce();
+      const [fact] = f.context().media!;
+      const marked = marker !== null && typeof marker === "object" && !Array.isArray(marker);
+      expect(fact.purpose).toBe(marked ? "communication" : undefined);
+      expect(fact.voiceMessage).toBe(false);
+      expect(transcribe).not.toHaveBeenCalled();
+    },
+  );
+
+  it("preserves text/image/text on a decrypted single-item gallery and retries a room-state read error", async () => {
+    let unavailable = true;
+    const f = setup(false, {
+      preparePrivateAudience: async (params) => {
+        if (!unavailable) {
+          return { assertCurrent() {} };
+        }
+        if (params.throwOnReadError) {
+          throw new Error("temporary room-state read failure");
+        }
+        return undefined;
+      },
+    });
+    const event = new MatrixEvent({
+      type: "m.room.message",
+      event_id: "$single",
+      sender: "@frank:matrix.example.org",
+      content: {
+        msgtype: "dm.filament.gallery",
+        body: "Gallery",
+        itemtypes: [
+          {
+            itemtype: "m.image",
+            body: "sample.png",
+            info: { mimetype: "image/png" },
+            file: {
+              v: "v2",
+              url: "mxc://example.test/image",
+              iv: "AA",
+              hashes: { sha256: "AA" },
+              key: { alg: "A256CTR", kty: "oct", k: "AA" },
+            },
+          },
+        ],
+        "io.openclaw.ordered_input.v1": {
+          parts: [{ text: "Beginning" }, { media: 0 }, { text: "Closing word" }],
+        },
+      },
+    });
+    event.makeEncrypted(
+      "m.room.encrypted",
+      { algorithm: "m.megolm.v1.aes-sha2" },
+      "curve-key",
+      "ed-key",
+    );
+    const raw = matrixEventToRaw(event);
+    await expect(f.handler("!room:example.org", raw)).rejects.toThrow(
+      "temporary room-state read failure",
+    );
+    expect(f.runPrepared).not.toHaveBeenCalled();
+    expect(download).not.toHaveBeenCalled();
+    unavailable = false;
+    download.mockResolvedValue({
+      path: "/tmp/example.png",
+      contentType: "image/png",
+      sizeBytes: 4,
+      placeholder: "[image]",
+    });
+    await f.handler("!room:example.org", raw);
+    expect(f.runPrepared).toHaveBeenCalledOnce();
+    expect(f.context().BodyForAgent).toBe("Beginning\n[Attachment 1: image]\nClosing word");
+    expect(f.context().media).toMatchObject([{ contentType: "image/png" }]);
+  });
+
   it("lets transcript-mentioned voice notes pass the room mention gate", async () => {
     transcribe.mockResolvedValue("bot can you check this");
     const f = setup(true);

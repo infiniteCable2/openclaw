@@ -133,6 +133,44 @@ export function registerMatrixMediaTests(context: {
   readonly sendMessage: ReturnType<typeof makeClient>["sendMessage"];
 }) {
   describe("sendMessageMatrix media", () => {
+    it.each([false, true])(
+      "sends a selected video note before its full reply text (selected=%s)",
+      async (selected) => {
+        const text = "First sentence. Second sentence.";
+        context.mediaKindFromMimeMock.mockReturnValue("video");
+        context.loadOutboundMediaFromUrlMock.mockResolvedValueOnce({
+          buffer: Buffer.from("prepared audiovisual file"),
+          fileName: "note.mp4",
+          contentType: "video/mp4",
+          kind: "video",
+        });
+        context.sendMessage
+          .mockReset()
+          .mockResolvedValueOnce("$video")
+          .mockResolvedValueOnce("$text");
+        await context.send(text, {
+          mediaUrl: "file:///tmp/note.mp4",
+          videoAsNote: selected,
+          replyToId: "$request",
+        });
+        expect(context.sentContent(0)).toMatchObject({
+          msgtype: "m.video",
+          body: selected ? "note.mp4" : text,
+        });
+        expect(context.sentContent(0)["io.github.infinitecable2.video_note"]).toEqual(
+          selected ? {} : undefined,
+        );
+        expect(context.sendMessage).toHaveBeenCalledTimes(selected ? 2 : 1);
+        if (selected) {
+          expect(context.sentContent(1)).toMatchObject({
+            msgtype: "m.text",
+            body: text,
+            "m.relates_to": { "m.in_reply_to": { event_id: "$request" } },
+          });
+        }
+      },
+    );
+
     it("propagates initial room preparation failure before loading or reporting dispatch", async () => {
       const { client, uploadContent, sendMessage, prepareRoomForMessageSend } = makeClient();
       const failure = new Error("room preparation failed");

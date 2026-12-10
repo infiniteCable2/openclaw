@@ -217,7 +217,7 @@ export async function streamTextToSpeechTelephony(
 }
 
 export async function textToSpeechTelephony(
-  params: TtsTelephonyContext & { text: string },
+  params: TtsTelephonyContext & { text: string; disableFallback?: boolean },
 ): Promise<TtsTelephonyResult> {
   assertSpeechRuntimeAvailable();
   return await withOwnedTtsRequest(
