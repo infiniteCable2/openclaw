@@ -26,6 +26,17 @@ export class MatrixPrivateAudienceReadError extends Error {
   }
 }
 
+export type MatrixAudienceFailure =
+  | "owner-retired"
+  | "sync-not-ready"
+  | "identity-unconfirmed"
+  | "audience-invalidated"
+  | "room-state-unverified"
+  | "room-policy-denied"
+  | "dm-map-unavailable"
+  | "dm-map-negative"
+  | "audience-read-error";
+
 type DirectRoomTrackerOptions = {
   log?: (message: string) => void;
   /** The owning account generation, not a user's room-routing preference. */
@@ -332,16 +343,23 @@ export function createDirectRoomTracker(client: MatrixClient, opts: DirectRoomTr
         selfUserId?: string;
         throwOnReadError?: true;
         purpose?: "assistant-capability";
+        onFailure?: (reason: MatrixAudienceFailure) => void;
       },
     ): Promise<{ assertCurrent(): void } | undefined> => {
       const { roomId, senderId } = params;
+      const stop = (reason: MatrixAudienceFailure) => {
+        params.onFailure?.(reason);
+        return undefined;
+      };
+      if (!isAudienceCurrent()) {
+        return stop(active ? "sync-not-ready" : "owner-retired");
+      }
       if (
-        !isAudienceCurrent() ||
         !roomId ||
         roomId !== roomId.trim() ||
         !resolveMatrixSenderParticipant({ stableId: senderId })
       ) {
-        return undefined;
+        return stop("identity-unconfirmed");
       }
       let token = privateAudienceRooms.get(roomId);
       if (!token || token.senderId !== senderId) {
@@ -351,30 +369,31 @@ export function createDirectRoomTracker(client: MatrixClient, opts: DirectRoomTr
       const selected = token;
       // Sync/membership ownership revokes evidence; a routing cache TTL cannot end a user turn.
       const current = () => isAudienceCurrent() && privateAudienceRooms.get(roomId) === selected;
-      const deny = () => {
+      const deny = (reason: MatrixAudienceFailure) => {
         if (privateAudienceRooms.get(roomId) === selected) {
           privateAudienceRooms.delete(roomId);
         }
-        return undefined;
+        return stop(reason);
       };
       // A Capability reply still needs its own fresh read. Only a confirmed
       // refusal or a shared lifecycle invalidation revokes an existing proof.
-      const unavailable = () => (params.purpose === "assistant-capability" ? undefined : deny());
+      const unavailable = (reason: MatrixAudienceFailure) =>
+        params.purpose === "assistant-capability" ? stop(reason) : deny(reason);
       try {
         // Caller hints and routing caches cannot establish a private audience.
         const selfUserId = await client.getUserId();
         if (!current()) {
-          return undefined;
+          return stop("audience-invalidated");
         }
         if (!resolveMatrixSenderParticipant({ stableId: selfUserId })) {
-          return unavailable();
+          return unavailable("identity-unconfirmed");
         }
         if (
           senderId === selfUserId ||
           (selected.selfUserId !== undefined && selected.selfUserId !== selfUserId) ||
           (params.selfUserId !== undefined && params.selfUserId !== selfUserId)
         ) {
-          return deny();
+          return deny("identity-unconfirmed");
         }
         selected.selfUserId = selfUserId;
         const state = await client.doRequest(
@@ -383,24 +402,24 @@ export function createDirectRoomTracker(client: MatrixClient, opts: DirectRoomTr
         );
         const memberFlag = privateAudienceMemberFlag(state, selfUserId, senderId);
         if (!current()) {
-          return undefined;
+          return stop("audience-invalidated");
         }
         if (memberFlag === undefined) {
-          return unavailable();
+          return unavailable("room-state-unverified");
         }
         if (memberFlag === false) {
-          return deny();
+          return deny("room-policy-denied");
         }
         if (memberFlag !== true) {
           const updated = await client.dms.update();
           if (!current()) {
-            return undefined;
+            return stop("audience-invalidated");
           }
           if (!updated) {
-            return unavailable();
+            return unavailable("dm-map-unavailable");
           }
           if (!client.dms.isDm(roomId)) {
-            return deny();
+            return deny("dm-map-negative");
           }
         }
         let revoked = false;
@@ -414,7 +433,7 @@ export function createDirectRoomTracker(client: MatrixClient, opts: DirectRoomTr
         };
       } catch (error) {
         const stillCurrent = current();
-        unavailable();
+        unavailable(stillCurrent ? "audience-read-error" : "audience-invalidated");
         if (stillCurrent && params.throwOnReadError) {
           throw new MatrixPrivateAudienceReadError(error);
         }

@@ -139,6 +139,30 @@ describe("createDirectRoomTracker", () => {
     vi.useRealTimers();
   });
 
+  it.each([
+    { ready: false, dmCacheAvailable: true, isDm: true, reason: "sync-not-ready" },
+    { ready: true, dmCacheAvailable: false, isDm: true, reason: "dm-map-unavailable" },
+    { ready: true, dmCacheAvailable: true, isDm: false, reason: "dm-map-negative" },
+  ])(
+    "reports $reason without granting private audience",
+    async ({ ready, dmCacheAvailable, isDm, reason }) => {
+      const { client, tracker } = setup(
+        { dmCacheAvailable, isDm },
+        { isAudienceCurrent: () => ready },
+      );
+      const onFailure = vi.fn();
+      try {
+        await expect(
+          tracker.preparePrivateAudience({ ...DEFAULT_DIRECT_CHECK, onFailure }),
+        ).resolves.toBeUndefined();
+        expect(onFailure.mock.calls).toEqual([[reason]]);
+        expect(client.doRequest).toHaveBeenCalledTimes(ready ? 1 : 0);
+      } finally {
+        tracker.dispose();
+      }
+    },
+  );
+
   it("proves a configured private room without changing its channel routing", async () => {
     const client = createMockClient({ isDm: true });
     const tracker = createDirectRoomTracker(client, { isExplicitlyConfiguredRoom: () => true });

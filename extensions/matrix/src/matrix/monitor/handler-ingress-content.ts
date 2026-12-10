@@ -32,7 +32,11 @@ import { loadAcpBindingRuntime, loadSessionBindingRuntime } from "./handler-runt
 import type { MatrixHandlerRuntimeConfig } from "./handler-types.js";
 import { downloadMatrixMedia } from "./media.js";
 import { resolveMentions, stripMatrixMentionPrefix } from "./mentions.js";
-import { ORDERED_INPUT_FIELD, receiveOrderedInput } from "./ordered-input.js";
+import {
+  ORDERED_INPUT_FIELD,
+  type OrderedInputStop,
+  receiveOrderedInput,
+} from "./ordered-input.js";
 import {
   isMatrixAudioContent,
   matrixPreflightAudio,
@@ -43,6 +47,7 @@ import { resolveMatrixInboundRouteAsync } from "./route.js";
 import type { MatrixRawEvent } from "./types.js";
 
 export async function resolveMatrixIngressContent(config: {
+  onOrderedStop?: OrderedInputStop;
   previous?: { attempts: number; lastError?: string };
   abortSignal?: AbortSignal;
   handler: MatrixHandlerRuntimeConfig;
@@ -123,6 +128,7 @@ export async function resolveMatrixIngressContent(config: {
 
   const multipart = Object.hasOwn(content, ORDERED_INPUT_FIELD);
   if (multipart && (!isDirectMessage || !getMatrixEventProjection(event)?.sdkEvent.isEncrypted())) {
+    config.onOrderedStop?.(isDirectMessage ? "encryption-unconfirmed" : "direct-route-unconfirmed");
     discardReservedHistorySlot();
     return undefined;
   }
@@ -417,9 +423,13 @@ export async function resolveMatrixIngressContent(config: {
           roomId,
           senderId,
           throwOnReadError: true,
+          ...(multipart && config.onOrderedStop ? { onFailure: config.onOrderedStop } : {}),
         })
       : undefined;
   if (multipart && !audience) {
+    if (!handler.directTracker.preparePrivateAudience) {
+      config.onOrderedStop?.("audience-check-unavailable");
+    }
     discardReservedHistorySlot();
     return undefined;
   }
@@ -479,6 +489,7 @@ export async function resolveMatrixIngressContent(config: {
     : undefined;
   audience?.assertCurrent();
   if (multipart && !orderedInput) {
+    config.onOrderedStop?.("notice-delivered");
     discardReservedHistorySlot();
     return undefined;
   }

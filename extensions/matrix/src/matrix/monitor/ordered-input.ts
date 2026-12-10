@@ -4,8 +4,46 @@ import { isMatrixMediaSizeLimitError } from "../media-errors.js";
 import { resolveMatrixMessageAttachment } from "../media-text.js";
 import type { EncryptedFile, MatrixClient } from "../sdk.js";
 import { isMatrixVideoNote, MATRIX_VIDEO_NOTE } from "../video-note.js";
+import type { MatrixAudienceFailure } from "./direct.js";
 import { isMatrixVoiceMessageContent } from "./handler-helpers.js";
+import type { MatrixHandlerRuntimeConfig } from "./handler-types.js";
 import { downloadMatrixMedia } from "./media.js";
+
+export type OrderedInputStop = (
+  reason:
+    | MatrixAudienceFailure
+    | "redacted"
+    | "missing-sender"
+    | "self-event"
+    | "verification-event"
+    | "replacement"
+    | "superseded"
+    | "direct-route-unconfirmed"
+    | "group-disabled"
+    | "bot-sender-denied"
+    | "room-disabled"
+    | "room-allowlist-missing"
+    | "room-not-allowlisted"
+    | "room-sender-denied"
+    | "dm-disabled"
+    | "pairing-request-unavailable"
+    | "pairing-required"
+    | "dm-sender-denied"
+    | "encryption-unconfirmed"
+    | "audience-check-unavailable"
+    | "notice-delivered"
+    | "reply-target-unavailable",
+) => void;
+
+export function createOrderedInputDiagnostic(
+  logger: MatrixHandlerRuntimeConfig["logger"],
+  eventId: string,
+): OrderedInputStop {
+  return (reason) => {
+    const eventHash = createHash("sha256").update(eventId, "utf8").digest("hex").slice(0, 16);
+    logger.info("matrix ordered input stopped", { eventHash, reason });
+  };
+}
 
 export const ORDERED_INPUT_FIELD = "io.openclaw.ordered_input.v1";
 

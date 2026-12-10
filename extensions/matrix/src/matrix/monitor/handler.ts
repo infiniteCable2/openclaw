@@ -38,6 +38,7 @@ import { createMatrixHandlerState } from "./handler-state.js";
 import type { MatrixHandlerRuntimeConfig, MatrixMonitorHandlerParams } from "./handler-types.js";
 import type { MatrixIngressDeliveryLifecycle } from "./ingress.js";
 import { resolveMatrixLocation, type MatrixLocationPayload } from "./location.js";
+import { createOrderedInputDiagnostic, ORDERED_INPUT_FIELD } from "./ordered-input.js";
 import { createRoomHistoryTracker } from "./room-history.js";
 import type { MatrixRawEvent } from "./types.js";
 import { EventType } from "./types.js";
@@ -123,17 +124,26 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       logVerboseMessage(
         `matrix: inbound event room=${roomId} type=${eventType} id=${event.event_id ?? "unknown"}`,
       );
+      const onOrderedStop =
+        eventType === EventType.RoomMessage &&
+        event.event_id &&
+        Object.hasOwn(event.content, ORDERED_INPUT_FIELD)
+          ? createOrderedInputDiagnostic(logger, event.event_id)
+          : undefined;
       if (event.unsigned?.redacted_because) {
+        onOrderedStop?.("redacted");
         return;
       }
       const senderId = event.sender;
       if (!senderId) {
+        onOrderedStop?.("missing-sender");
         return;
       }
       const eventTs = event.origin_server_ts;
       const readIngressPrefix = async () => {
         const selfUserId = await client.getUserId();
         if (senderId === selfUserId) {
+          onOrderedStop?.("self-event");
           return undefined;
         }
         const content = resolveMatrixCurrentContent(locationContent);
@@ -146,6 +156,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
           })
         ) {
           logVerboseMessage(`matrix: skip verification/system room message room=${roomId}`);
+          onOrderedStop?.("verification-event");
           return undefined;
         }
 
@@ -156,9 +167,11 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
 
         const relates = content["m.relates_to"];
         if (relates && "rel_type" in relates && relates.rel_type === RelationType.Replace) {
+          onOrderedStop?.("replacement");
           return undefined;
         }
         if (hasBundledMatrixReplacementRelation(event)) {
+          onOrderedStop?.("superseded");
           return undefined;
         }
         const directMessage = await directTracker.isDirectMessage({
@@ -181,6 +194,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
           ...ingressContext,
           params: paramsLocal,
           isReactionEvent,
+          onOrderedStop,
           readStoreAllowFrom: handlerState.readStoreAllowFrom,
           shouldSendPairingReply: handlerState.shouldSendPairingReply,
           resolveLiveAccountAllowlists: handlerState.resolveLiveAccountAllowlists,
@@ -190,6 +204,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         }
         return await resolveMatrixIngressContent({
           ...ingressContext,
+          onOrderedStop,
           previous: lifecycle.previous,
           abortSignal: lifecycle.abortSignal,
           params: paramsLocal,
@@ -267,6 +282,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         sharedDmContextNoticeRooms,
       });
       if (!inboundContext) {
+        onOrderedStop?.("reply-target-unavailable");
         return;
       }
       const {

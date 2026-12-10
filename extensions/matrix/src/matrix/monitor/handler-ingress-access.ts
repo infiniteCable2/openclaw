@@ -7,6 +7,7 @@ import { loadMatrixReactionEvents, loadMatrixSendModule } from "./handler-runtim
 import type { createMatrixHandlerState } from "./handler-state.js";
 import type { MatrixHandlerRuntimeConfig } from "./handler-types.js";
 import type { MatrixLocationPayload } from "./location.js";
+import type { OrderedInputStop } from "./ordered-input.js";
 import type { ReservedHistorySlot } from "./room-history.js";
 import { createRoomHistoryTracker } from "./room-history.js";
 import { resolveMatrixRoomConfig } from "./rooms.js";
@@ -30,6 +31,7 @@ export async function resolveMatrixIngressAccess(config: {
   eventTs?: number;
   senderId: string;
   isReactionEvent: boolean;
+  onOrderedStop?: OrderedInputStop;
   readStoreAllowFrom: () => Promise<string[]>;
   shouldSendPairingReply: (senderId: string, created: boolean) => boolean;
   resolveLiveAccountAllowlists: ReturnType<
@@ -95,6 +97,7 @@ export async function resolveMatrixIngressAccess(config: {
     reservedHistorySlotConsumed = true;
   };
   if (isRoom && groupPolicy === "disabled") {
+    config.onOrderedStop?.("group-disabled");
     discardReservedHistorySlot();
     return undefined;
   }
@@ -123,6 +126,7 @@ export async function resolveMatrixIngressAccess(config: {
     : "matchKey=none matchSource=none";
 
   if (isConfiguredBotSender && allowBotsMode === "off") {
+    config.onOrderedStop?.("bot-sender-denied");
     logVerboseMessage(
       `matrix: drop configured bot sender=${senderId} (allowBots=false${isDirectMessage ? "" : `, ${roomMatchMeta}`})`,
     );
@@ -154,17 +158,20 @@ export async function resolveMatrixIngressAccess(config: {
     room: roomConfigInfo,
   });
   if (endpointPolicy === "room-disabled") {
+    config.onOrderedStop?.(endpointPolicy);
     logVerboseMessage(`matrix: room disabled room=${roomId} (${roomMatchMeta})`);
     discardReservedHistorySlot();
     return undefined;
   }
   if (isRoom && groupPolicy === "allowlist") {
     if (endpointPolicy === "room-allowlist-missing") {
+      config.onOrderedStop?.(endpointPolicy);
       logVerboseMessage(`matrix: drop room message (no allowlist, ${roomMatchMeta})`);
       discardReservedHistorySlot();
       return undefined;
     }
     if (endpointPolicy === "room-not-allowlisted") {
+      config.onOrderedStop?.(endpointPolicy);
       logVerboseMessage(`matrix: drop room message (not in allowlist, ${roomMatchMeta})`);
       discardReservedHistorySlot();
       return undefined;
@@ -200,6 +207,7 @@ export async function resolveMatrixIngressAccess(config: {
 
   if (isDirectMessage) {
     if (endpointPolicy === "dm-disabled") {
+      config.onOrderedStop?.(endpointPolicy);
       discardReservedHistorySlot();
       return undefined;
     }
@@ -214,6 +222,7 @@ export async function resolveMatrixIngressAccess(config: {
           meta: { name: senderName },
         });
         if (!code) {
+          config.onOrderedStop?.("pairing-request-unavailable");
           logVerboseMessage(
             `matrix pairing request ignored sender=${senderId} (pending limit reached)`,
           );
@@ -260,11 +269,15 @@ export async function resolveMatrixIngressAccess(config: {
         );
         discardReservedHistorySlot();
       }
+      config.onOrderedStop?.(
+        ingressDecision.admission === "pairing-required" ? "pairing-required" : "dm-sender-denied",
+      );
       return undefined;
     }
   }
 
   if (isRoom && ingressDecision.decision !== "allow") {
+    config.onOrderedStop?.("room-sender-denied");
     logVerboseMessage(
       `matrix: blocked sender ${senderId} (ingress=${ingressDecision.reasonCode}, ${roomMatchMeta})`,
     );

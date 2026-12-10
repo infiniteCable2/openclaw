@@ -265,6 +265,52 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     },
   );
 
+  it("records only the short event hash and fixed reason for a stopped ordered input", async () => {
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const f = setup(false, {
+      logger,
+      preparePrivateAudience: async ({ onFailure }) => {
+        onFailure?.("dm-map-unavailable");
+        return undefined;
+      },
+    });
+    const event = new MatrixEvent({
+      type: "m.room.message",
+      event_id: "$ordered-test",
+      sender: "@frank:matrix.example.org",
+      content: {
+        msgtype: "dm.filament.gallery",
+        body: "private fixture",
+        "io.openclaw.ordered_input.v1": { parts: [{ text: "private fixture" }] },
+      },
+    });
+    event.makeEncrypted(
+      "m.room.encrypted",
+      { algorithm: "m.megolm.v1.aes-sha2" },
+      "curve-key",
+      "ed-key",
+    );
+    const raw = matrixEventToRaw(event);
+    await f.handler("!room:example.org", { ...raw });
+    await f.handler("!room:example.org", raw);
+    expect(f.runPrepared).not.toHaveBeenCalled();
+    expect(download).not.toHaveBeenCalled();
+    await f.text("$normal", "ordinary message");
+    expect(f.runPrepared).toHaveBeenCalledOnce();
+    expect(
+      logger.info.mock.calls.filter(([message]) => message === "matrix ordered input stopped"),
+    ).toEqual([
+      [
+        "matrix ordered input stopped",
+        { eventHash: "f2bf9bc7ef978d2d", reason: "encryption-unconfirmed" },
+      ],
+      [
+        "matrix ordered input stopped",
+        { eventHash: "f2bf9bc7ef978d2d", reason: "dm-map-unavailable" },
+      ],
+    ]);
+  });
+
   it("preserves text/image/text on a decrypted single-item gallery and retries a room-state read error", async () => {
     let unavailable = true;
     const f = setup(false, {
