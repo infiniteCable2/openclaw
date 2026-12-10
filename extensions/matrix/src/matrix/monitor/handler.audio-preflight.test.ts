@@ -10,6 +10,7 @@ import {
   createMatrixHandlerTestHarness as createHarness,
   createMatrixRoomMessageEvent as roomMessage,
 } from "./handler.test-helpers.js";
+import * as videoReplies from "./video-note-reply.js";
 
 const { download, echo, transcribe, videoSpeech } = vi.hoisted(() => ({
   download: vi.fn(),
@@ -109,6 +110,119 @@ function createMediaFailureHarness() {
       const ctx = harness.context();
       expect(harness.recordInboundSession).toHaveBeenCalledWith(expect.objectContaining({ ctx }));
       return ctx;
+    },
+  };
+}
+
+function personalRoomFixture(mode: string) {
+  const room = "!room:example.org";
+  const sender = "@frank:matrix.example.org";
+  const self = "@bot:example.org";
+  const admission = {
+    roomId: room,
+    userId: mode === "foreign-sender" ? "@other:example.org" : sender,
+    agentId: mode === "foreign-agent" ? "other" : "example_owner",
+  };
+  const rooms = { [room]: { requireMention: mode === "mention-required" } };
+  const allowFrom = mode === "dm-denied" ? ["@other:example.org"] : [sender];
+  const cfg = {
+    talk: {
+      speech: {
+        agentProfiles: {
+          example_owner: {
+            videoOutput: { mode: "follow-camera", port: 8016, model: "nova-face" },
+            sourceOverrides: [
+              {
+                source: { channelId: "matrix", accountId: "default", senderId: sender },
+                videoNoteReply: "avatar",
+              },
+            ],
+          },
+        },
+      },
+    },
+    agents: { list: [{ id: "example_owner" }] },
+    bindings:
+      mode === "default-route"
+        ? []
+        : [
+            {
+              agentId: "example_owner",
+              match: {
+                channel: "matrix",
+                accountId: "default",
+                peer: { kind: "channel", id: room },
+              },
+            },
+          ],
+    channels: {
+      matrix: {
+        accounts: { default: {} },
+        groups: rooms,
+        dm: {
+          policy: "allowlist",
+          allowFrom,
+          sessionScope: mode === "other-personal-session" ? "per-user" : "per-room",
+        },
+        rtc: {
+          enabled: true,
+          admissions:
+            mode === "missing" ? [] : mode === "ambiguous" ? [admission, admission] : [admission],
+        },
+      },
+    },
+  };
+  let current = cfg;
+  const tracker = createDirectRoomTracker(
+    {
+      getUserId: async () => self,
+      doRequest: async () => [
+        {
+          type: "m.room.history_visibility",
+          state_key: "",
+          content: { history_visibility: "joined" },
+        },
+        { type: "m.room.join_rules", state_key: "", content: { join_rule: "invite" } },
+        ...[self, sender].map((id) => ({
+          type: "m.room.member",
+          state_key: id,
+          content: { membership: "join" },
+        })),
+        ...(["extra-invite", "extra-join"].includes(mode)
+          ? [
+              {
+                type: "m.room.member",
+                state_key: "@other:example.org",
+                content: { membership: mode === "extra-join" ? "join" : "invite" },
+              },
+            ]
+          : []),
+      ],
+      dms: { update: async () => true, isDm: () => true },
+    } as never,
+    { isAudienceCurrent: () => mode !== "sync-lost" },
+  );
+  const f = setup(true, {
+    cfg,
+    accountId: "default",
+    currentConfig: () => current,
+    roomsConfig: rooms,
+    preparePrivateAudience: tracker.preparePrivateAudience,
+    client: {
+      getVerifiedMessageDeviceId: async () => (mode === "unverified-device" ? undefined : "TEST"),
+      createNodeCarrier: () =>
+        ({ isEncryptedDirectRoom: () => true }) as ReturnType<
+          NonNullable<NonNullable<HarnessOptions["client"]>["createNodeCarrier"]>
+        >,
+    },
+    resolveAgentRoute,
+  });
+  return {
+    room,
+    sender,
+    f,
+    replaceConfig: () => {
+      current = { ...cfg };
     },
   };
 }
@@ -285,97 +399,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
   ] as const)(
     "checks the personal route of a configured room before an ordered turn (%s)",
     async (mode) => {
-      const room = "!room:example.org";
-      const sender = "@frank:matrix.example.org";
-      const self = "@bot:example.org";
-      const admission = {
-        roomId: room,
-        userId: mode === "foreign-sender" ? "@other:example.org" : sender,
-        agentId: mode === "foreign-agent" ? "other" : "ops",
-      };
-      const rooms = { [room]: { requireMention: mode === "mention-required" } };
-      const allowFrom = mode === "dm-denied" ? ["@other:example.org"] : [sender];
-      const cfg = {
-        agents: { list: [{ id: "ops" }] },
-        bindings:
-          mode === "default-route"
-            ? []
-            : [
-                {
-                  agentId: "ops",
-                  match: {
-                    channel: "matrix",
-                    accountId: "ops",
-                    peer: { kind: "channel", id: room },
-                  },
-                },
-              ],
-        channels: {
-          matrix: {
-            accounts: { ops: {} },
-            groups: rooms,
-            dm: {
-              policy: "allowlist",
-              allowFrom,
-              sessionScope: mode === "other-personal-session" ? "per-user" : "per-room",
-            },
-            rtc: {
-              enabled: true,
-              admissions:
-                mode === "missing"
-                  ? []
-                  : mode === "ambiguous"
-                    ? [admission, admission]
-                    : [admission],
-            },
-          },
-        },
-      };
-      let current = cfg;
-      const tracker = createDirectRoomTracker(
-        {
-          getUserId: async () => self,
-          doRequest: async () => [
-            {
-              type: "m.room.history_visibility",
-              state_key: "",
-              content: { history_visibility: "joined" },
-            },
-            { type: "m.room.join_rules", state_key: "", content: { join_rule: "invite" } },
-            ...[self, sender].map((id) => ({
-              type: "m.room.member",
-              state_key: id,
-              content: { membership: "join" },
-            })),
-            ...(["extra-invite", "extra-join"].includes(mode)
-              ? [
-                  {
-                    type: "m.room.member",
-                    state_key: "@other:example.org",
-                    content: { membership: mode === "extra-join" ? "join" : "invite" },
-                  },
-                ]
-              : []),
-          ],
-          dms: { update: async () => true, isDm: () => true },
-        } as never,
-        { isAudienceCurrent: () => mode !== "sync-lost" },
-      );
-      const f = setup(true, {
-        cfg,
-        currentConfig: () => current,
-        roomsConfig: rooms,
-        preparePrivateAudience: tracker.preparePrivateAudience,
-        client: {
-          getVerifiedMessageDeviceId: async () =>
-            mode === "unverified-device" ? undefined : "TEST",
-          createNodeCarrier: () =>
-            ({ isEncryptedDirectRoom: () => true }) as ReturnType<
-              NonNullable<NonNullable<HarnessOptions["client"]>["createNodeCarrier"]>
-            >,
-        },
-        resolveAgentRoute,
-      });
+      const { room, sender, f, replaceConfig } = personalRoomFixture(mode);
       const event = new MatrixEvent({
         type: "m.room.message",
         room_id: room,
@@ -405,7 +429,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
       });
       event.makeEncrypted("m.room.encrypted", { algorithm: "m.megolm.v1.aes-sha2" }, "curve", "ed");
       download.mockImplementation(async () => {
-        if (mode === "config-replaced") current = { ...cfg };
+        if (mode === "config-replaced") replaceConfig();
         return {
           path: "/tmp/ordered-room.png",
           sizeBytes: 4,
@@ -423,6 +447,83 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
       if (mode === "admitted") {
         expect(f.context().BodyForAgent).toBe("Before\n[Attachment 1: image]\nAfter");
         expect(f.context().media).toMatchObject([{ contentType: "image/png" }]);
+      }
+    },
+  );
+
+  it.each([
+    "single",
+    "gallery",
+    "attachment",
+    "foreign-sender",
+    "default-route",
+    "extra-join",
+    "unverified-device",
+  ] as const)(
+    "applies the personal video policy to the configured Matrix channel (%s)",
+    async (mode) => {
+      const { room, sender, f } = personalRoomFixture(mode);
+      const spy = vi.spyOn(videoReplies, "createMatrixVideoNoteReply");
+      try {
+        const marked = mode !== "attachment";
+        const item = {
+          body: "clip.mp4",
+          info: { mimetype: "video/mp4" },
+          file: {
+            v: "v2",
+            url: "mxc://example/clip",
+            iv: "A".repeat(22),
+            hashes: { sha256: "A".repeat(43) },
+            key: { kty: "oct", alg: "A256CTR", k: "A".repeat(43) },
+          },
+          ...(marked ? { "io.github.infinitecable2.video_note": {} } : {}),
+        };
+        const content =
+          mode === "gallery"
+            ? {
+                msgtype: "dm.filament.gallery",
+                body: "test",
+                itemtypes: [{ itemtype: "m.video", ...item }],
+                "io.openclaw.ordered_input.v1": {
+                  parts: [{ text: "Before" }, { media: 0 }, { text: "After" }],
+                },
+              }
+            : { msgtype: "m.video", ...item };
+        const event = new MatrixEvent({
+          type: "m.room.message",
+          room_id: room,
+          event_id: "$synthetic-personal-video",
+          sender,
+          content,
+        });
+        event.makeEncrypted(
+          "m.room.encrypted",
+          { algorithm: "m.megolm.v1.aes-sha2" },
+          "curve",
+          "ed",
+        );
+        videoSpeech.mockResolvedValue("Spoken question.");
+        download.mockImplementation(async ({ includeBuffer }) => ({
+          path: "/tmp/clip.mp4",
+          sizeBytes: 4,
+          contentType: "video/mp4",
+          placeholder: "[video]",
+          ...(includeBuffer ? { buffer: Buffer.from("clip") } : {}),
+        }));
+        await f.handler(room, matrixEventToRaw(event));
+        const active = mode === "single" || mode === "gallery";
+        expect(f.runPrepared).toHaveBeenCalledTimes(active || !marked ? 1 : 0);
+        expect(videoSpeech).toHaveBeenCalledTimes(active ? 1 : 0);
+        if (active || !marked) {
+          expect(f.context().BodyForAgent?.includes("Spoken question.")).toBe(active);
+          expect(f.context().media?.[0]?.purpose).toBe(active ? "communication" : undefined);
+          expect(typeof spy.mock.results.at(-1)?.value).toBe(active ? "function" : "undefined");
+        } else {
+          expect(download).not.toHaveBeenCalled();
+          expect(spy).not.toHaveBeenCalled();
+        }
+      } finally {
+        spy.mockRestore();
       }
     },
   );

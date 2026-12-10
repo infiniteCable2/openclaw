@@ -180,7 +180,7 @@ export async function resolveMatrixInboundContext(config: {
   );
   // Thread and conversation bindings finalize the Matrix session after the access preflight.
   const privateAudience =
-    ingress.orderedRoom ??
+    ingress.personalRoom ??
     (await handler.directTracker.preparePrivateAudience?.({
       roomId,
       senderId,
@@ -370,7 +370,7 @@ export async function resolveMatrixInboundContext(config: {
     threadTarget,
     storePath,
     ctxPayload,
-    privateDirect: Boolean(isDirectMessage && privateAudience),
+    privateDirect: Boolean(privateAudience && (isDirectMessage || ingress.personalRoom)),
     replyTarget,
     sharedDmContextNotice,
   };

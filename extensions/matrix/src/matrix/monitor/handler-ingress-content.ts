@@ -128,8 +128,11 @@ export async function resolveMatrixIngressContent(config: {
   };
 
   const multipart = Object.hasOwn(content, ORDERED_INPUT_FIELD);
+  const singleVideoNote =
+    !multipart && isMatrixVideoNote(content.msgtype, content[MATRIX_VIDEO_NOTE]);
+  const needsPersonalRoom = !isDirectMessage && (multipart || singleVideoNote);
   if (
-    multipart &&
+    (multipart || needsPersonalRoom) &&
     ((!isDirectMessage && !access.exactRoom) ||
       !getMatrixEventProjection(event)?.sdkEvent.isEncrypted())
   ) {
@@ -178,8 +181,7 @@ export async function resolveMatrixIngressContent(config: {
         sizeBytes: mediaContent.sizeBytes,
         maxBytes: mediaMaxBytes,
         file: mediaContent.file,
-        includeBuffer:
-          isDirectMessage && isMatrixVideoNote(content.msgtype, content[MATRIX_VIDEO_NOTE]),
+        includeBuffer: singleVideoNote && (isDirectMessage || Boolean(personalRoom)),
         originalFilename: mediaContent.originalFilename,
       });
     } catch (err) {
@@ -215,19 +217,18 @@ export async function resolveMatrixIngressContent(config: {
     configuredBinding: _configuredBinding,
     runtimeBindingId: _runtimeBindingId,
   } = inboundRoute;
-  const orderedRoom =
-    multipart && !isDirectMessage
-      ? await prepareOrderedAssistantRoom({
-          handler,
-          roomId,
-          senderId,
-          event,
-          threadId: thread.threadId,
-          route: inboundRoute,
-          stop: config.onOrderedStop,
-        })
-      : undefined;
-  if (multipart && !isDirectMessage && !orderedRoom) {
+  const personalRoom = needsPersonalRoom
+    ? await prepareOrderedAssistantRoom({
+        handler,
+        roomId,
+        senderId,
+        event,
+        threadId: thread.threadId,
+        route: inboundRoute,
+        stop: config.onOrderedStop,
+      })
+    : undefined;
+  if (needsPersonalRoom && !personalRoom) {
     discardReservedHistorySlot();
     return undefined;
   }
@@ -388,7 +389,7 @@ export async function resolveMatrixIngressContent(config: {
     const pendingHistoryBody = preflightAudioTranscript
       ? formatAudioTranscriptForAgent(preflightAudioTranscript)
       : pendingHistoryText || pendingHistoryPollText;
-    if (!orderedRoom && historyLimit > 0 && pendingHistoryBody) {
+    if (!personalRoom && historyLimit > 0 && pendingHistoryBody) {
       const pendingEntry: HistoryEntry = {
         sender: senderId,
         body: pendingHistoryBody,
@@ -439,10 +440,8 @@ export async function resolveMatrixIngressContent(config: {
     media = await downloadMedia(finalMediaUrl);
   }
 
-  const singleVideoNote =
-    isDirectMessage && isMatrixVideoNote(content.msgtype, content[MATRIX_VIDEO_NOTE]);
   const audience =
-    orderedRoom ??
+    personalRoom ??
     (multipart || singleVideoNote
       ? await handler.directTracker.preparePrivateAudience?.({
           roomId,
@@ -460,7 +459,7 @@ export async function resolveMatrixIngressContent(config: {
   }
   audience?.assertCurrent();
   const transcribeVideo =
-    audience && isDirectMessage && isMatrixAudioMediaEnabled(cfg)
+    audience && (isDirectMessage || personalRoom) && isMatrixAudioMediaEnabled(cfg)
       ? (buffer: Buffer) =>
           transcribeVideoSpeechTrack({
             buffer,
@@ -588,7 +587,7 @@ export async function resolveMatrixIngressContent(config: {
     });
   }
   const preparedTrigger =
-    isRoom && !orderedRoom && historyLimit > 0
+    isRoom && !personalRoom && historyLimit > 0
       ? roomHistoryTracker.prepareTrigger(
           _route.agentId,
           roomId,
@@ -632,7 +631,7 @@ export async function resolveMatrixIngressContent(config: {
     commandBodyText,
     media,
     orderedInput,
-    orderedRoom,
+    personalRoom,
     preflightAudioTranscript,
     triggerSnapshot: preparedTrigger,
     threadContext,

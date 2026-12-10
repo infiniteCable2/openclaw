@@ -391,8 +391,8 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         sessionKey: _route.sessionKey,
       });
       if (
-        resolvedIngressResult.orderedRoom &&
-        !(await resolvedIngressResult.orderedRoom.stillAuthorized())
+        resolvedIngressResult.personalRoom &&
+        !(await resolvedIngressResult.personalRoom.stillAuthorized())
       ) {
         onOrderedStop?.("personal-route-unconfirmed");
         return;
@@ -486,8 +486,20 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
             delivery: {
               observeMessageSent: true,
               preparePayload: videoNoteReply
-                ? async (payload, info) =>
-                    videoNoteReply(await prepareMatrixReplyPayload(payload), info.kind)
+                ? async (payload, info) => {
+                    const proof = resolvedIngressResult.personalRoom;
+                    if (proof && !(await proof.stillAuthorized())) {
+                      throw new Error("Matrix personal video reply is no longer authorized");
+                    }
+                    const prepared = await videoNoteReply(
+                      await prepareMatrixReplyPayload(payload),
+                      info.kind,
+                    );
+                    if (proof && !(await proof.stillAuthorized())) {
+                      throw new Error("Matrix personal video reply is no longer authorized");
+                    }
+                    return prepared;
+                  }
                 : prepareMatrixReplyPayload,
               durable: replyDispatcher.durable,
               deliver: deliverReply,
