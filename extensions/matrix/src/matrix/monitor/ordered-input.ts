@@ -19,6 +19,7 @@ export type OrderedInputStop = (
     | "replacement"
     | "superseded"
     | "direct-route-unconfirmed"
+    | "personal-route-unconfirmed"
     | "group-disabled"
     | "bot-sender-denied"
     | "room-disabled"

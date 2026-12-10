@@ -390,6 +390,13 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         route: _route,
         sessionKey: _route.sessionKey,
       });
+      if (
+        resolvedIngressResult.orderedRoom &&
+        !(await resolvedIngressResult.orderedRoom.stillAuthorized())
+      ) {
+        onOrderedStop?.("personal-route-unconfirmed");
+        return;
+      }
       const turnResultPromise = core.channel.inbound.run({
         channel: "matrix",
         accountId: _route.accountId,

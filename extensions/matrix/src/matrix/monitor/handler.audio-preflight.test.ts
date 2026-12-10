@@ -1,9 +1,11 @@
 import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installMatrixMonitorTestRuntime } from "../../test-runtime.js";
 import { MatrixMediaSizeLimitError } from "../media-errors.js";
 import { matrixEventToRaw } from "../sdk/event-helpers.js";
+import { createDirectRoomTracker } from "./direct.js";
 import {
   createMatrixHandlerTestHarness as createHarness,
   createMatrixRoomMessageEvent as roomMessage,
@@ -262,6 +264,166 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
       expect(videoSpeech).toHaveBeenCalledTimes(marked ? 1 : 0);
       expect(f.context().BodyForAgent?.includes("The spoken question.")).toBe(marked);
       expect(f.context().media).toMatchObject([{ contentType: "video/mp4", transcribed: marked }]);
+    },
+  );
+
+  it.each([
+    "admitted",
+    "missing",
+    "foreign-sender",
+    "foreign-agent",
+    "ambiguous",
+    "default-route",
+    "dm-denied",
+    "other-personal-session",
+    "unverified-device",
+    "extra-join",
+    "extra-invite",
+    "sync-lost",
+    "config-replaced",
+    "mention-required",
+  ] as const)(
+    "checks the personal route of a configured room before an ordered turn (%s)",
+    async (mode) => {
+      const room = "!room:example.org";
+      const sender = "@frank:matrix.example.org";
+      const self = "@bot:example.org";
+      const admission = {
+        roomId: room,
+        userId: mode === "foreign-sender" ? "@other:example.org" : sender,
+        agentId: mode === "foreign-agent" ? "other" : "ops",
+      };
+      const rooms = { [room]: { requireMention: mode === "mention-required" } };
+      const allowFrom = mode === "dm-denied" ? ["@other:example.org"] : [sender];
+      const cfg = {
+        agents: { list: [{ id: "ops" }] },
+        bindings:
+          mode === "default-route"
+            ? []
+            : [
+                {
+                  agentId: "ops",
+                  match: {
+                    channel: "matrix",
+                    accountId: "ops",
+                    peer: { kind: "channel", id: room },
+                  },
+                },
+              ],
+        channels: {
+          matrix: {
+            accounts: { ops: {} },
+            groups: rooms,
+            dm: {
+              policy: "allowlist",
+              allowFrom,
+              sessionScope: mode === "other-personal-session" ? "per-user" : "per-room",
+            },
+            rtc: {
+              enabled: true,
+              admissions:
+                mode === "missing"
+                  ? []
+                  : mode === "ambiguous"
+                    ? [admission, admission]
+                    : [admission],
+            },
+          },
+        },
+      };
+      let current = cfg;
+      const tracker = createDirectRoomTracker(
+        {
+          getUserId: async () => self,
+          doRequest: async () => [
+            {
+              type: "m.room.history_visibility",
+              state_key: "",
+              content: { history_visibility: "joined" },
+            },
+            { type: "m.room.join_rules", state_key: "", content: { join_rule: "invite" } },
+            ...[self, sender].map((id) => ({
+              type: "m.room.member",
+              state_key: id,
+              content: { membership: "join" },
+            })),
+            ...(["extra-invite", "extra-join"].includes(mode)
+              ? [
+                  {
+                    type: "m.room.member",
+                    state_key: "@other:example.org",
+                    content: { membership: mode === "extra-join" ? "join" : "invite" },
+                  },
+                ]
+              : []),
+          ],
+          dms: { update: async () => true, isDm: () => true },
+        } as never,
+        { isAudienceCurrent: () => mode !== "sync-lost" },
+      );
+      const f = setup(true, {
+        cfg,
+        currentConfig: () => current,
+        roomsConfig: rooms,
+        preparePrivateAudience: tracker.preparePrivateAudience,
+        client: {
+          getVerifiedMessageDeviceId: async () =>
+            mode === "unverified-device" ? undefined : "TEST",
+          createNodeCarrier: () =>
+            ({ isEncryptedDirectRoom: () => true }) as ReturnType<
+              NonNullable<NonNullable<HarnessOptions["client"]>["createNodeCarrier"]>
+            >,
+        },
+        resolveAgentRoute,
+      });
+      const event = new MatrixEvent({
+        type: "m.room.message",
+        room_id: room,
+        event_id: "$synthetic-ordered-room",
+        sender,
+        content: {
+          msgtype: "dm.filament.gallery",
+          body: "test",
+          itemtypes: [
+            {
+              itemtype: "m.image",
+              body: "test.png",
+              info: { mimetype: "image/png" },
+              file: {
+                v: "v2",
+                url: "mxc://example/image",
+                iv: "A".repeat(22),
+                hashes: { sha256: "A".repeat(43) },
+                key: { kty: "oct", alg: "A256CTR", k: "A".repeat(43) },
+              },
+            },
+          ],
+          "io.openclaw.ordered_input.v1": {
+            parts: [{ text: "Before" }, { media: 0 }, { text: "After" }],
+          },
+        },
+      });
+      event.makeEncrypted("m.room.encrypted", { algorithm: "m.megolm.v1.aes-sha2" }, "curve", "ed");
+      download.mockImplementation(async () => {
+        if (mode === "config-replaced") current = { ...cfg };
+        return {
+          path: "/tmp/ordered-room.png",
+          sizeBytes: 4,
+          contentType: "image/png",
+          placeholder: "image",
+        };
+      });
+      const handled = f.handler(room, matrixEventToRaw(event));
+      if (mode === "config-replaced") await expect(handled).rejects.toThrow("proof expired");
+      else await handled;
+      expect(f.runPrepared).toHaveBeenCalledTimes(mode === "admitted" ? 1 : 0);
+      expect(download).toHaveBeenCalledTimes(
+        mode === "admitted" || mode === "config-replaced" ? 1 : 0,
+      );
+      if (mode === "admitted") {
+        expect(f.context().BodyForAgent).toBe("Before\n[Attachment 1: image]\nAfter");
+        expect(f.context().media).toMatchObject([{ contentType: "image/png" }]);
+      }
     },
   );
 

@@ -329,6 +329,7 @@ export async function resolveMatrixIngressAccess(config: {
     selfUserId,
     botLoopProtection,
     roomMatchMeta,
+    exactRoom: roomConfigInfo?.matchSource === "direct",
     getSenderName,
     accessState,
     effectiveGroupAllowFrom,

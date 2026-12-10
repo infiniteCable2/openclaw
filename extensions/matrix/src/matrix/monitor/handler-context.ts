@@ -179,10 +179,12 @@ export async function resolveMatrixInboundContext(config: {
     }).include,
   );
   // Thread and conversation bindings finalize the Matrix session after the access preflight.
-  const privateAudience = await handler.directTracker.preparePrivateAudience?.({
-    roomId,
-    senderId,
-  });
+  const privateAudience =
+    ingress.orderedRoom ??
+    (await handler.directTracker.preparePrivateAudience?.({
+      roomId,
+      senderId,
+    }));
   const rtc =
     privateAudience && isDirectMessage
       ? resolveMatrixAccountConfig({ cfg, accountId }).rtc

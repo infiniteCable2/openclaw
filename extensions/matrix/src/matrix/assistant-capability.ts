@@ -18,6 +18,7 @@ export async function resolveMatrixAssistantCapabilityRoute(params: {
   roomId: string;
   senderId: string;
   agentId: string;
+  expectedSessionKey?: string;
   audience: { assertCurrent(): void };
 }) {
   const { cfg, accountId, roomId, senderId, agentId, audience } = params;
@@ -36,6 +37,8 @@ export async function resolveMatrixAssistantCapabilityRoute(params: {
   });
   if (
     route.route.agentId !== agentId ||
+    (params.expectedSessionKey !== undefined &&
+      route.route.sessionKey !== params.expectedSessionKey) ||
     !route.bindingOwnerAvailable ||
     route.configuredBinding ||
     route.pluginId

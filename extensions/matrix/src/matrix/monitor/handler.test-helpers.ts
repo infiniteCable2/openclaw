@@ -6,6 +6,7 @@ import { finalizeInboundContext as finalizeCoreInboundContext } from "openclaw/p
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { enqueueSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
 import { vi, type Mock } from "vitest";
+import { getMatrixRuntime } from "../../runtime.js";
 import type {
   MatrixConfig,
   MatrixRoomConfig,
@@ -93,7 +94,9 @@ type MatrixHandlerTestHarnessOptions = {
   shouldHandleTextCommands?: () => boolean;
   hasControlCommand?: MatrixMonitorHandlerParams["core"]["channel"]["text"]["hasControlCommand"];
   resolveMarkdownTableMode?: () => string;
-  resolveAgentRoute?: () => typeof DEFAULT_ROUTE;
+  resolveAgentRoute?:
+    | (() => typeof DEFAULT_ROUTE)
+    | MatrixMonitorHandlerParams["core"]["channel"]["routing"]["resolveAgentRoute"];
   recordInboundSession?: (...args: unknown[]) => Promise<void>;
   createReplyDispatcherWithTyping?: (params?: {
     onError?: (err: unknown, info: { kind: "tool" | "block" | "final" }) => void;
@@ -121,7 +124,9 @@ type MatrixHandlerTestHarness = {
   ) => Promise<void>;
   readAllowFromStore: MatrixMonitorHandlerParams["core"]["channel"]["pairing"]["readAllowFromStore"];
   recordInboundSession: (...args: unknown[]) => Promise<void>;
-  resolveAgentRoute: () => typeof DEFAULT_ROUTE;
+  resolveAgentRoute:
+    | (() => typeof DEFAULT_ROUTE)
+    | MatrixMonitorHandlerParams["core"]["channel"]["routing"]["resolveAgentRoute"];
   runPrepared: MatrixRunPreparedMock;
   upsertPairingRequest: MatrixMonitorHandlerParams["core"]["channel"]["pairing"]["upsertPairingRequest"];
 };
@@ -348,6 +353,9 @@ export function createMatrixHandlerTestHarness(
           },
         },
         inbound: {
+          get ingress() {
+            return getMatrixRuntime().channel.inbound.ingress;
+          },
           buildContext: (
             input: Parameters<typeof channelInbound.buildChannelInboundEventContext>[0],
           ) =>

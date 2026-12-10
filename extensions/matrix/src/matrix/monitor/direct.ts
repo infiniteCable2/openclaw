@@ -66,6 +66,7 @@ function privateAudienceMemberFlag(
   state: unknown,
   selfUserId: string,
   remoteUserId: string,
+  exclusive = false,
 ): boolean | null | undefined {
   if (!Array.isArray(state)) {
     return undefined;
@@ -146,10 +147,13 @@ function privateAudienceMemberFlag(
         .filter(([, membership]) => membership === "join")
         .map(([id]) => id),
     }) ||
-    (history !== "joined" &&
+    ((exclusive || history !== "joined") &&
       (thirdPartyInvite ||
         [...members].some(
-          ([id, membership]) => membership === "invite" && id !== selfUserId && id !== remoteUserId,
+          ([id, membership]) =>
+            (membership === "invite" || (exclusive && membership === "knock")) &&
+            id !== selfUserId &&
+            id !== remoteUserId,
         )))
   ) {
     return false;
@@ -342,7 +346,7 @@ export function createDirectRoomTracker(client: MatrixClient, opts: DirectRoomTr
       params: Pick<DirectMessageCheck, "roomId" | "senderId"> & {
         selfUserId?: string;
         throwOnReadError?: true;
-        purpose?: "assistant-capability";
+        purpose?: "assistant-capability" | "ordered-assistant-room";
         onFailure?: (reason: MatrixAudienceFailure) => void;
       },
     ): Promise<{ assertCurrent(): void } | undefined> => {
@@ -400,7 +404,12 @@ export function createDirectRoomTracker(client: MatrixClient, opts: DirectRoomTr
           "GET",
           `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state`,
         );
-        const memberFlag = privateAudienceMemberFlag(state, selfUserId, senderId);
+        const memberFlag = privateAudienceMemberFlag(
+          state,
+          selfUserId,
+          senderId,
+          params.purpose === "ordered-assistant-room",
+        );
         if (!current()) {
           return stop("audience-invalidated");
         }

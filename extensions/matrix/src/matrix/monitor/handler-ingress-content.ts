@@ -32,6 +32,7 @@ import { loadAcpBindingRuntime, loadSessionBindingRuntime } from "./handler-runt
 import type { MatrixHandlerRuntimeConfig } from "./handler-types.js";
 import { downloadMatrixMedia } from "./media.js";
 import { resolveMentions, stripMatrixMentionPrefix } from "./mentions.js";
+import { prepareOrderedAssistantRoom } from "./ordered-assistant-room.js";
 import {
   ORDERED_INPUT_FIELD,
   type OrderedInputStop,
@@ -127,8 +128,14 @@ export async function resolveMatrixIngressContent(config: {
   };
 
   const multipart = Object.hasOwn(content, ORDERED_INPUT_FIELD);
-  if (multipart && (!isDirectMessage || !getMatrixEventProjection(event)?.sdkEvent.isEncrypted())) {
-    config.onOrderedStop?.(isDirectMessage ? "encryption-unconfirmed" : "direct-route-unconfirmed");
+  if (
+    multipart &&
+    ((!isDirectMessage && !access.exactRoom) ||
+      !getMatrixEventProjection(event)?.sdkEvent.isEncrypted())
+  ) {
+    config.onOrderedStop?.(
+      !isDirectMessage && !access.exactRoom ? "direct-route-unconfirmed" : "encryption-unconfirmed",
+    );
     discardReservedHistorySlot();
     return undefined;
   }
@@ -193,11 +200,7 @@ export async function resolveMatrixIngressContent(config: {
     }
   };
 
-  const {
-    route: _route,
-    configuredBinding: _configuredBinding,
-    runtimeBindingId: _runtimeBindingId,
-  } = await resolveMatrixInboundRouteAsync({
+  const inboundRoute = await resolveMatrixInboundRouteAsync({
     cfg,
     accountId,
     roomId,
@@ -207,6 +210,27 @@ export async function resolveMatrixIngressContent(config: {
     threadId: thread.threadId,
     resolveAgentRoute: core.channel.routing.resolveAgentRoute,
   });
+  const {
+    route: _route,
+    configuredBinding: _configuredBinding,
+    runtimeBindingId: _runtimeBindingId,
+  } = inboundRoute;
+  const orderedRoom =
+    multipart && !isDirectMessage
+      ? await prepareOrderedAssistantRoom({
+          handler,
+          roomId,
+          senderId,
+          event,
+          threadId: thread.threadId,
+          route: inboundRoute,
+          stop: config.onOrderedStop,
+        })
+      : undefined;
+  if (multipart && !isDirectMessage && !orderedRoom) {
+    discardReservedHistorySlot();
+    return undefined;
+  }
   const hasExplicitSessionBinding = _configuredBinding !== null || _runtimeBindingId !== null;
   const preflightAudioMediaUrl = mediaUrl?.startsWith("mxc://") ? mediaUrl : undefined;
   const shouldRunMatrixAudioPreflight =
@@ -364,7 +388,7 @@ export async function resolveMatrixIngressContent(config: {
     const pendingHistoryBody = preflightAudioTranscript
       ? formatAudioTranscriptForAgent(preflightAudioTranscript)
       : pendingHistoryText || pendingHistoryPollText;
-    if (historyLimit > 0 && pendingHistoryBody) {
+    if (!orderedRoom && historyLimit > 0 && pendingHistoryBody) {
       const pendingEntry: HistoryEntry = {
         sender: senderId,
         body: pendingHistoryBody,
@@ -418,14 +442,15 @@ export async function resolveMatrixIngressContent(config: {
   const singleVideoNote =
     isDirectMessage && isMatrixVideoNote(content.msgtype, content[MATRIX_VIDEO_NOTE]);
   const audience =
-    multipart || singleVideoNote
+    orderedRoom ??
+    (multipart || singleVideoNote
       ? await handler.directTracker.preparePrivateAudience?.({
           roomId,
           senderId,
           throwOnReadError: true,
           ...(multipart && config.onOrderedStop ? { onFailure: config.onOrderedStop } : {}),
         })
-      : undefined;
+      : undefined);
   if (multipart && !audience) {
     if (!handler.directTracker.preparePrivateAudience) {
       config.onOrderedStop?.("audience-check-unavailable");
@@ -563,7 +588,7 @@ export async function resolveMatrixIngressContent(config: {
     });
   }
   const preparedTrigger =
-    isRoom && historyLimit > 0
+    isRoom && !orderedRoom && historyLimit > 0
       ? roomHistoryTracker.prepareTrigger(
           _route.agentId,
           roomId,
@@ -607,6 +632,7 @@ export async function resolveMatrixIngressContent(config: {
     commandBodyText,
     media,
     orderedInput,
+    orderedRoom,
     preflightAudioTranscript,
     triggerSnapshot: preparedTrigger,
     threadContext,
