@@ -156,6 +156,9 @@ describe("bounded native audio inspection", () => {
     await expect(test.withExtractedAudioFile({ buffer: movie }, transcribe)).rejects.toThrow(
       "No matching audio stream",
     );
+    await expect(
+      test.withExtractedAudioFile({ buffer: movie }, transcribe, () => undefined),
+    ).resolves.toBeUndefined();
     expect(transcribe).not.toHaveBeenCalled();
     expect(test.runCommand.mock.calls.every(([argv]) => argv[0] === "ffprobe")).toBe(true);
   });

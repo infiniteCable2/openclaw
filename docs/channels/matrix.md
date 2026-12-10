@@ -239,6 +239,12 @@ A Matrix client can mark an `m.video` message, or a video item in an ordered gal
 with the experimental object-valued field `io.github.infinitecable2.video_note`.
 Ordinary video attachments keep the configured attachment behavior.
 
+In a verified private direct conversation, the gateway extracts the marked video's
+first audio track for the configured `tools.media.audio.preferredModel`. Speech from
+that track enters the same turn at the position of its video item. Frame processing
+continues on the original video. A video without an audio track contributes its
+visual content alone.
+
 To answer video notes with a spoken avatar in a private direct conversation, set
 `videoNoteReply: "avatar"` on the exact Matrix account and sender entry in
 `talk.speech.agentProfiles.<agent>.sourceOverrides`. Configure the local video

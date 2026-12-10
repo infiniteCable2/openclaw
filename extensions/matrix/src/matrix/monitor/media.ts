@@ -12,11 +12,13 @@ export async function downloadMatrixMedia(params: {
   maxBytes: number;
   file?: EncryptedFile;
   originalFilename?: string;
+  includeBuffer?: boolean;
 }): Promise<{
   path: string;
   sizeBytes: number;
   contentType?: string;
   placeholder: string;
+  buffer?: Buffer;
 }> {
   if (typeof params.sizeBytes === "number" && params.sizeBytes > params.maxBytes) {
     throw new MatrixMediaSizeLimitError();
@@ -54,6 +56,7 @@ export async function downloadMatrixMedia(params: {
     params.originalFilename,
   );
   return {
+    ...(params.includeBuffer ? { buffer } : {}),
     path: saved.path,
     sizeBytes: buffer.byteLength,
     contentType: saved.contentType,

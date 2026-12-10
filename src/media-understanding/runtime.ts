@@ -63,7 +63,7 @@ export type {
 function buildFileContext(
   params: Pick<
     RunMediaUnderstandingFileParams,
-    "filePath" | "mediaUrl" | "mime" | "capability" | "scopeContext"
+    "filePath" | "mediaUrl" | "mime" | "capability" | "scopeContext" | "speechInput"
   >,
 ) {
   // Runtime file calls reuse message-context media plumbing so scope, local roots, and
@@ -86,9 +86,13 @@ function buildFileContext(
     (remoteRef ? `${params.capability}/*` : undefined);
   return {
     media: [
-      remoteRef
-        ? { url: remoteRef, contentType: mediaType }
-        : { path: params.filePath, contentType: mediaType },
+      {
+        ...(remoteRef ? { url: remoteRef } : { path: params.filePath }),
+        contentType: mediaType,
+        ...(params.capability === "audio" && params.speechInput === true
+          ? { speechInput: true }
+          : {}),
+      },
     ],
     ...scopeFields,
   };

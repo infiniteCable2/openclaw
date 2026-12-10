@@ -132,6 +132,7 @@ export async function prepareOrderedInput(params: {
   client: MatrixClient;
   maxBytes: number;
   assertCurrent?: () => void;
+  transcribeVideo?: (buffer: Buffer) => Promise<string | undefined>;
   transcribe: (path: string, contentType?: string) => Promise<string | undefined>;
 }) {
   const parts = parseParts(params.content, params.maxBytes);
@@ -149,6 +150,7 @@ export async function prepareOrderedInput(params: {
         file: part.file,
         sizeBytes: part.size,
         contentType: part.mime,
+        includeBuffer: part.videoNote && Boolean(params.transcribeVideo),
         originalFilename: part.filename ?? part.body,
         maxBytes: remaining,
       });
@@ -184,6 +186,15 @@ export async function prepareOrderedInput(params: {
       transcript = await params.transcribe(file.path, file.contentType).catch(() => undefined);
       if (!transcript?.trim()) {
         throw new OrderedInputError(i + 1, "voice transcription unavailable", true);
+      }
+    }
+    if (part.videoNote && file.buffer && params.transcribeVideo) {
+      params.assertCurrent?.();
+      try {
+        transcript = await params.transcribeVideo(file.buffer);
+      } catch {
+        params.assertCurrent?.();
+        throw new OrderedInputError(i + 1, "video speech transcription unavailable", true);
       }
     }
     media.push({

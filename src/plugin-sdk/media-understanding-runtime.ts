@@ -124,3 +124,5 @@ export {
   type ExtractStructuredWithModelParams,
   type RunMediaUnderstandingFileParams,
 } from "../media-understanding/runtime.js";
+
+export { transcribeVideoSpeechTrack } from "../media-understanding/video-speech-track.js";

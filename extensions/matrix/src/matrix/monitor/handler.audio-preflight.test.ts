@@ -9,10 +9,11 @@ import {
   createMatrixRoomMessageEvent as roomMessage,
 } from "./handler.test-helpers.js";
 
-const { download, echo, transcribe } = vi.hoisted(() => ({
+const { download, echo, transcribe, videoSpeech } = vi.hoisted(() => ({
   download: vi.fn(),
   echo: vi.fn(),
   transcribe: vi.fn(),
+  videoSpeech: vi.fn(),
 }));
 
 vi.mock("./media.js", async () => {
@@ -28,6 +29,7 @@ vi.mock("openclaw/plugin-sdk/media-understanding-runtime", async (importOriginal
     await importOriginal<typeof import("openclaw/plugin-sdk/media-understanding-runtime")>();
   return {
     ...actual,
+    transcribeVideoSpeechTrack: videoSpeech,
     createChannelPreflightAudio: (
       params: Parameters<typeof actual.createChannelPreflightAudio>[0],
     ) =>
@@ -114,6 +116,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     download.mockReset().mockResolvedValue(media);
     echo.mockReset();
     transcribe.mockReset();
+    videoSpeech.mockReset();
     installMatrixMonitorTestRuntime();
   });
 
@@ -233,6 +236,32 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
       expect(fact.purpose).toBe(marked ? "communication" : undefined);
       expect(fact.voiceMessage).toBe(false);
       expect(transcribe).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    "delivers the video and its own speech in one direct turn (marked=%s)",
+    async (marked) => {
+      const f = setup(false, { preparePrivateAudience: async () => ({ assertCurrent() {} }) });
+      const buffer = Buffer.from("synthetic video");
+      download.mockResolvedValue({
+        path: "/tmp/clip.mp4",
+        sizeBytes: buffer.length,
+        buffer,
+        placeholder: "[video]",
+        contentType: "video/mp4",
+      });
+      videoSpeech.mockResolvedValue("The spoken question.");
+      await f.receive("$spoken", {
+        msgtype: "m.video",
+        body: "clip.mp4",
+        url: "mxc://example.test/clip",
+        ...(marked ? { "io.github.infinitecable2.video_note": {} } : {}),
+      });
+      expect(f.runPrepared).toHaveBeenCalledOnce();
+      expect(videoSpeech).toHaveBeenCalledTimes(marked ? 1 : 0);
+      expect(f.context().BodyForAgent?.includes("The spoken question.")).toBe(marked);
+      expect(f.context().media).toMatchObject([{ contentType: "video/mp4", transcribed: marked }]);
     },
   );
 

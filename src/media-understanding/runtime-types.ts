@@ -13,6 +13,8 @@ import type { StructuredExtractionRequest } from "./provider-types.js";
 export type RunMediaUnderstandingFileParams = {
   capability: "image" | "audio" | "video";
   filePath: string;
+  /** The selected audio contains a user utterance intended for the agent. */
+  speechInput?: boolean;
   mediaUrl?: string;
   cfg: OpenClawConfig;
   agentId?: string;

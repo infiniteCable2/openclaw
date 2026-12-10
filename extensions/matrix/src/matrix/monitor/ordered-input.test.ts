@@ -55,6 +55,37 @@ describe("ordered Matrix media", () => {
     expect(result.media.map((entry) => entry.path)).toEqual(["/tmp/data0", "/tmp/data1"]);
     expect(input.transcribe).toHaveBeenCalledOnce();
   });
+  it("places video speech at the recorded item's position while retaining both videos", async () => {
+    const { input } = await setup();
+    const [plain, note] = input.content.itemtypes.map((item) => ({ ...item, itemtype: "m.video" }));
+    const transcribeVideo = vi.fn().mockResolvedValue("Spoken here.");
+    const reply = await prepareOrderedInput({
+      ...input,
+      transcribeVideo,
+      content: {
+        ...input.content,
+        itemtypes: [plain, { ...note, "io.github.infinitecable2.video_note": {} }],
+        [ORDERED_INPUT_FIELD]: {
+          parts: [
+            { text: "Before" },
+            { media: 0 },
+            { text: "Middle" },
+            { media: 1 },
+            { text: "After" },
+          ],
+        },
+      },
+    });
+    expect(transcribeVideo).toHaveBeenCalledExactlyOnceWith(Buffer.from("data1"));
+    expect(reply.body).toMatch(
+      /^Before\n\[Attachment 1: video\][\s\S]*Middle\n\[Attachment 2: video\][\s\S]*Spoken here\.[\s\S]*After$/,
+    );
+    expect(reply.media.map((f) => [f.kind, f.purpose, f.transcribed])).toEqual([
+      [undefined, undefined, false],
+      ["video", "communication", true],
+    ]);
+    expect(input.transcribe).not.toHaveBeenCalled();
+  });
   it("classifies only marked video items in the same encrypted gallery", async () => {
     const { input, save } = await setup();
     const items = input.content.itemtypes;

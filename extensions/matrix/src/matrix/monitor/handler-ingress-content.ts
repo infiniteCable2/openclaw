@@ -1,7 +1,10 @@
 import { logInboundDrop, resolveInboundMentionDecision } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
+import {
+  formatAudioTranscriptForAgent,
+  transcribeVideoSpeechTrack,
+} from "openclaw/plugin-sdk/media-understanding-runtime";
 import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-history";
 import { isMatrixMediaSizeLimitError } from "../media-errors.js";
 import {
@@ -11,6 +14,7 @@ import {
 } from "../media-text.js";
 import { fetchMatrixPollSnapshot, type MatrixPollSnapshot } from "../poll-summary.js";
 import { getMatrixEventProjection } from "../sdk/event-helpers.js";
+import { isMatrixVideoNote, MATRIX_VIDEO_NOTE } from "../video-note.js";
 import { resolveMatrixMonitorCommandAccess } from "./access-state.js";
 import type { createMatrixEventContextResolver } from "./event-context.js";
 import {
@@ -147,6 +151,7 @@ export async function resolveMatrixIngressContent(config: {
     path: string;
     contentType?: string;
     placeholder: string;
+    buffer?: Buffer;
   } | null = null;
   let mediaDownloadFailed = false;
   let mediaSizeLimitExceeded = false;
@@ -160,6 +165,8 @@ export async function resolveMatrixIngressContent(config: {
         sizeBytes: mediaContent.sizeBytes,
         maxBytes: mediaMaxBytes,
         file: mediaContent.file,
+        includeBuffer:
+          isDirectMessage && isMatrixVideoNote(content.msgtype, content[MATRIX_VIDEO_NOTE]),
         originalFilename: mediaContent.originalFilename,
       });
     } catch (err) {
@@ -402,18 +409,44 @@ export async function resolveMatrixIngressContent(config: {
     media = await downloadMedia(finalMediaUrl);
   }
 
-  const audience = multipart
-    ? await handler.directTracker.preparePrivateAudience?.({
-        roomId,
-        senderId,
-        throwOnReadError: true,
-      })
-    : undefined;
+  const singleVideoNote =
+    isDirectMessage && isMatrixVideoNote(content.msgtype, content[MATRIX_VIDEO_NOTE]);
+  const audience =
+    multipart || singleVideoNote
+      ? await handler.directTracker.preparePrivateAudience?.({
+          roomId,
+          senderId,
+          throwOnReadError: true,
+        })
+      : undefined;
   if (multipart && !audience) {
     discardReservedHistorySlot();
     return undefined;
   }
   audience?.assertCurrent();
+  const transcribeVideo =
+    audience && isDirectMessage && isMatrixAudioMediaEnabled(cfg)
+      ? (buffer: Buffer) =>
+          transcribeVideoSpeechTrack({
+            buffer,
+            cfg,
+            agentId: _route.agentId,
+            scopeContext: { channel: "matrix", chatType: "direct", sessionKey: _route.sessionKey },
+            signal: config.abortSignal,
+          })
+      : undefined;
+  let videoSpeechUnavailable = false;
+  if (singleVideoNote && media?.buffer && transcribeVideo) {
+    try {
+      preflightAudioTranscript = await transcribeVideo(media.buffer);
+    } catch {
+      config.abortSignal?.throwIfAborted();
+      videoSpeechUnavailable = true;
+    }
+  }
+  if (media?.buffer) {
+    delete media.buffer;
+  }
   const orderedInput = multipart
     ? await receiveOrderedInput({
         content,
@@ -426,6 +459,7 @@ export async function resolveMatrixIngressContent(config: {
           config.abortSignal?.throwIfAborted();
           audience?.assertCurrent();
         },
+        transcribeVideo,
         transcribe: (mediaPath, mediaContentType) =>
           isMatrixAudioMediaEnabled(cfg)
             ? resolveMatrixPreflightAudioTranscript({
@@ -489,6 +523,9 @@ export async function resolveMatrixIngressContent(config: {
       !bodyText || bodyText === media?.placeholder
         ? transcriptBody
         : `${bodyText}\n${transcriptBody}`;
+  }
+  if (videoSpeechUnavailable) {
+    bodyText = [bodyText, "[Video speech transcription unavailable]"].filter(Boolean).join("\n");
   }
   if (!bodyText) {
     discardReservedHistorySlot();

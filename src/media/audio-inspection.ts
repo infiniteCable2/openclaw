@@ -237,9 +237,13 @@ export function createAudioInspector(overrides: Partial<MediaFileProcessDependen
         endSeconds: number;
         stream: AudioStreamInfo;
       }) => Promise<T>,
+      onNoAudio?: () => T,
     ) =>
       processor.withSource(params, async (source) => {
         const metadata = await probe(source);
+        if (!metadata.audioStreams.length && onNoAudio) {
+          return onNoAudio();
+        }
         const range = selectRange(metadata, params);
         const maxBytes = requireMediaInteger(
           params.maxOutputBytes ?? MAX_EXTRACTED_BYTES,

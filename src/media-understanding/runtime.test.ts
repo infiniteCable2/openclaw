@@ -253,12 +253,18 @@ describe("media-understanding runtime", () => {
       decision: { capability: "audio", outcome: "skipped", attachments: [] },
     });
     await transcribeAudioFile({
+      speechInput: true,
       filePath: "/tmp/sample.wav",
       cfg: {},
       scopeContext: { sessionKey: "agent:example:chat", channel: "matrix", chatType: "direct" },
       timeoutMs: 1234,
       signal: controller.signal,
     });
+    expect(mocks.normalizeMediaAttachments).toHaveBeenCalledWith(
+      expect.objectContaining({
+        media: [expect.objectContaining({ speechInput: true })],
+      }),
+    );
     expect(requireRunCapabilityRequest()).toMatchObject({
       request: { timeoutMs: 1234 },
       execution: expect.objectContaining({ signal: expect.any(AbortSignal) }),
