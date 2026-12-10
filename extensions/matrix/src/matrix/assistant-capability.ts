@@ -144,7 +144,7 @@ export function registerMatrixAssistantCapability(params: {
           ...request,
           kind: "response",
           assistant: true,
-          ...(route.discloseAgentId ? { agent_id: agentId } : {}),
+          ...(route.discloseAgentId ? { agent_id: agentId, ordered_input_v1: true } : {}),
         },
         assertCurrent,
       );

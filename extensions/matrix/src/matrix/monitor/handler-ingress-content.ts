@@ -10,6 +10,7 @@ import {
   resolveMatrixMessageAttachment,
 } from "../media-text.js";
 import { fetchMatrixPollSnapshot, type MatrixPollSnapshot } from "../poll-summary.js";
+import { getMatrixEventProjection } from "../sdk/event-helpers.js";
 import { resolveMatrixMonitorCommandAccess } from "./access-state.js";
 import type { createMatrixEventContextResolver } from "./event-context.js";
 import {
@@ -27,12 +28,19 @@ import { loadAcpBindingRuntime, loadSessionBindingRuntime } from "./handler-runt
 import type { MatrixHandlerRuntimeConfig } from "./handler-types.js";
 import { downloadMatrixMedia } from "./media.js";
 import { resolveMentions, stripMatrixMentionPrefix } from "./mentions.js";
-import { isMatrixAudioContent, matrixPreflightAudio } from "./preflight-audio.js";
+import { ORDERED_INPUT_FIELD, receiveOrderedInput } from "./ordered-input.js";
+import {
+  isMatrixAudioContent,
+  matrixPreflightAudio,
+  resolveMatrixPreflightAudioTranscript,
+} from "./preflight-audio.js";
 import { createRoomHistoryTracker, type HistoryEntry } from "./room-history.js";
 import { resolveMatrixInboundRouteAsync } from "./route.js";
 import type { MatrixRawEvent } from "./types.js";
 
 export async function resolveMatrixIngressContent(config: {
+  previous?: { attempts: number; lastError?: string };
+  abortSignal?: AbortSignal;
   handler: MatrixHandlerRuntimeConfig;
   params: MatrixIngressAccessParams;
   access: MatrixIngressAccessResult;
@@ -109,12 +117,19 @@ export async function resolveMatrixIngressContent(config: {
     return await pollSnapshotPromise;
   };
 
-  const mentionPrecheckText = resolveMatrixMentionPrecheckText({
-    eventType,
-    content,
-    locationText: locationPayload?.text,
-  });
-  let mediaContent = resolveMatrixInboundMediaContent(content);
+  const multipart = Object.hasOwn(content, ORDERED_INPUT_FIELD);
+  if (multipart && (!isDirectMessage || !getMatrixEventProjection(event)?.sdkEvent.isEncrypted())) {
+    discardReservedHistorySlot();
+    return undefined;
+  }
+  const mentionPrecheckText = multipart
+    ? ""
+    : resolveMatrixMentionPrecheckText({
+        eventType,
+        content,
+        locationText: locationPayload?.text,
+      });
+  let mediaContent = resolveMatrixInboundMediaContent(multipart ? {} : content);
   const mediaUrl = mediaContent.url;
   const pendingHistoryText = resolveMatrixPendingHistoryText({
     mentionPrecheckText,
@@ -123,7 +138,7 @@ export async function resolveMatrixIngressContent(config: {
   });
   const pendingHistoryPollText =
     !pendingHistoryText && isPollEvent && historyLimit > 0 ? (await getPollSnapshot())?.text : "";
-  if (!mentionPrecheckText && !mediaUrl && !isPollEvent) {
+  if (!multipart && !mentionPrecheckText && !mediaUrl && !isPollEvent) {
     discardReservedHistorySlot();
     return undefined;
   }
@@ -387,7 +402,49 @@ export async function resolveMatrixIngressContent(config: {
     media = await downloadMedia(finalMediaUrl);
   }
 
-  const rawBody = locationPayload?.text ?? mediaContent.body;
+  const audience = multipart
+    ? await handler.directTracker.preparePrivateAudience?.({ roomId, senderId })
+    : undefined;
+  if (multipart && !audience) {
+    discardReservedHistorySlot();
+    return undefined;
+  }
+  audience?.assertCurrent();
+  const orderedInput = multipart
+    ? await receiveOrderedInput({
+        content,
+        client,
+        maxBytes: mediaMaxBytes,
+        roomId,
+        eventId: messageId,
+        previous: config.previous,
+        assertCurrent: () => {
+          config.abortSignal?.throwIfAborted();
+          audience?.assertCurrent();
+        },
+        transcribe: (mediaPath, mediaContentType) =>
+          isMatrixAudioMediaEnabled(cfg)
+            ? resolveMatrixPreflightAudioTranscript({
+                mediaPath,
+                mediaContentType,
+                speechInput: true,
+                cfg,
+                accountId,
+                abortSignal: config.abortSignal,
+                chatType: "direct",
+                originatingTo: `room:${roomId}`,
+                messageThreadId: thread.threadId,
+                sessionKey: _route.sessionKey,
+              })
+            : Promise.resolve(undefined),
+      })
+    : undefined;
+  audience?.assertCurrent();
+  if (multipart && !orderedInput) {
+    discardReservedHistorySlot();
+    return undefined;
+  }
+  const rawBody = orderedInput?.body ?? locationPayload?.text ?? mediaContent.body;
   const filename = typeof content.filename === "string" ? content.filename : undefined;
   const mediaPlaceholder = media?.placeholder;
   let bodyText = rawBody;
@@ -433,7 +490,7 @@ export async function resolveMatrixIngressContent(config: {
     discardReservedHistorySlot();
     return undefined;
   }
-  const commandBodyText = hasControlCommandInMessage ? commandCheckText : bodyText;
+  const commandBodyText = multipart ? "" : hasControlCommandInMessage ? commandCheckText : bodyText;
   const senderName = await getSenderName();
   if (_configuredBinding) {
     const { ensureConfiguredAcpBindingReady } = await loadAcpBindingRuntime();
@@ -497,6 +554,7 @@ export async function resolveMatrixIngressContent(config: {
     bodyText,
     commandBodyText,
     media,
+    orderedInput,
     preflightAudioTranscript,
     triggerSnapshot: preparedTrigger,
     threadContext,

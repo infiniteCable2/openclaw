@@ -12,6 +12,10 @@ import type { MatrixClient, MatrixRawEvent } from "../sdk.js";
 import { getMatrixEventProjection } from "../sdk/event-helpers.js";
 import { EventType } from "./types.js";
 
+export type MatrixIngressDeliveryLifecycle = ChannelIngressMonitorLifecycle & {
+  previous?: { attempts: number; lastError?: string };
+};
+
 type MatrixIngressEvent = {
   roomId: string;
   event: MatrixRawEvent;
@@ -44,7 +48,7 @@ export function createMatrixIngressMonitor(params: {
   dispatch: (
     roomId: string,
     event: MatrixRawEvent,
-    lifecycle: ChannelIngressMonitorLifecycle,
+    lifecycle: MatrixIngressDeliveryLifecycle,
   ) => Promise<ChannelIngressMonitorDeliveryResult | void>;
   onError?: (error: unknown) => void;
   queue?: ChannelIngressQueue<MatrixIngressPayload>;
@@ -110,7 +114,10 @@ export function createMatrixIngressMonitor(params: {
         return { kind: "pending" };
       }
       try {
-        return await params.dispatch(roomId, hydrated, lifecycle);
+        return await params.dispatch(roomId, hydrated, {
+          ...lifecycle,
+          previous: { attempts: claim.attempts, lastError: claim.lastError },
+        });
       } finally {
         decryptedRetries.delete(claim.id);
       }

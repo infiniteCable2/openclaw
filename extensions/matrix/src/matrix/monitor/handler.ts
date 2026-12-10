@@ -3,7 +3,6 @@ import {
   hasFinalInboundReplyDispatch,
   resolveInboundReplyDispatchCounts,
 } from "openclaw/plugin-sdk/channel-inbound";
-import type { ChannelIngressMonitorLifecycle } from "openclaw/plugin-sdk/channel-outbound";
 import {
   createReplyPrefixOptions,
   createTypingCallbacks,
@@ -37,6 +36,7 @@ import { createMatrixReplyDispatcher } from "./handler-reply-dispatcher.js";
 import { loadMatrixSendModule } from "./handler-runtime.js";
 import { createMatrixHandlerState } from "./handler-state.js";
 import type { MatrixHandlerRuntimeConfig, MatrixMonitorHandlerParams } from "./handler-types.js";
+import type { MatrixIngressDeliveryLifecycle } from "./ingress.js";
 import { resolveMatrixLocation, type MatrixLocationPayload } from "./location.js";
 import { createRoomHistoryTracker } from "./room-history.js";
 import type { MatrixRawEvent } from "./types.js";
@@ -95,7 +95,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
   return async (
     roomId: string,
     event: MatrixRawEvent,
-    lifecycle: ChannelIngressMonitorLifecycle,
+    lifecycle: MatrixIngressDeliveryLifecycle,
   ) => {
     let draftControllerRef: Awaited<ReturnType<typeof createMatrixDraftController>> | undefined;
     try {
@@ -189,6 +189,8 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         }
         return await resolveMatrixIngressContent({
           ...ingressContext,
+          previous: lifecycle.previous,
+          abortSignal: lifecycle.abortSignal,
           params: paramsLocal,
           access,
           eventType,

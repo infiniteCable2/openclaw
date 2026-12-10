@@ -14,6 +14,7 @@ export async function downloadMatrixMedia(params: {
   originalFilename?: string;
 }): Promise<{
   path: string;
+  sizeBytes: number;
   contentType?: string;
   placeholder: string;
 }> {
@@ -54,6 +55,7 @@ export async function downloadMatrixMedia(params: {
   );
   return {
     path: saved.path,
+    sizeBytes: buffer.byteLength,
     contentType: saved.contentType,
     placeholder: "[matrix media]",
   };

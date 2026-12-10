@@ -11,6 +11,7 @@ export type MatrixAssistantCapabilityResponse = Omit<MatrixAssistantCapabilityRe
   kind: "response";
   assistant: true;
   agent_id?: string;
+  ordered_input_v1?: true;
 };
 
 export function readMatrixAssistantCapabilityRequest(

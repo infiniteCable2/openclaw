@@ -84,6 +84,7 @@ type MatrixHandlerTestHarnessOptions = {
   dmPolicy?: "pairing" | "allowlist" | "open" | "disabled";
   mediaMaxBytes?: number;
   needsRoomAliasesForConfig?: boolean;
+  preparePrivateAudience?: MatrixMonitorHandlerParams["directTracker"]["preparePrivateAudience"];
   isDirectMessage?: boolean;
   historyLimit?: number;
   readAllowFromStore?: MatrixMonitorHandlerParams["core"]["channel"]["pairing"]["readAllowFromStore"];
@@ -396,6 +397,7 @@ export function createMatrixHandlerTestHarness(
     dmPolicy,
     mediaMaxBytes: options.mediaMaxBytes ?? 10_000_000,
     directTracker: {
+      preparePrivateAudience: options.preparePrivateAudience,
       isDirectMessage: async () => options.isDirectMessage ?? true,
     },
     getRoomInfo: options.getRoomInfo ?? (async () => ({ altAliases: [] })),
@@ -423,6 +425,7 @@ export function createMatrixReactionTestHarness(params?: {
   allowFrom?: string[];
   storeAllowFrom?: string[];
   targetSender?: string;
+  preparePrivateAudience?: MatrixMonitorHandlerParams["directTracker"]["preparePrivateAudience"];
   isDirectMessage?: boolean;
   senderName?: string;
   client?: NonNullable<Parameters<typeof createMatrixHandlerTestHarness>[0]>["client"];

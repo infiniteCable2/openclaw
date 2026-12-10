@@ -1,7 +1,9 @@
+import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installMatrixMonitorTestRuntime } from "../../test-runtime.js";
 import { MatrixMediaSizeLimitError } from "../media-errors.js";
+import { matrixEventToRaw } from "../sdk/event-helpers.js";
 import {
   createMatrixHandlerTestHarness as createHarness,
   createMatrixRoomMessageEvent as roomMessage,
@@ -136,6 +138,78 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     },
   );
 
+  it.each([true, false])(
+    "delivers the five-part encrypted request once, recorded voice=%s",
+    async (voice) => {
+      const f = setup(false, { preparePrivateAudience: async () => ({ assertCurrent() {} }) });
+      const items = ["image", "audio", "video"].map((kind, i) => ({
+        itemtype: "m." + kind,
+        body: kind + ".bin",
+        info: { mimetype: kind + "/test" },
+        file: {
+          v: "v2",
+          url: "mxc://example/" + i,
+          iv: "AAAAAAAAAAAAAAAAAAAAAA",
+          hashes: { sha256: "A".repeat(43) },
+          key: {
+            kty: "oct",
+            alg: "A256CTR",
+            k: "A".repeat(43),
+            ext: true,
+            key_ops: ["encrypt", "decrypt"],
+          },
+        },
+        "org.matrix.msc3245.voice": kind === "audio" && voice ? {} : undefined,
+      }));
+      const content = {
+        msgtype: "dm.filament.gallery",
+        body: "/reset fallback",
+        itemtypes: items,
+        "io.openclaw.ordered_input.v1": {
+          parts: [{ text: "Vorher" }, { media: 0 }, { media: 1 }, { media: 2 }, { text: "Danach" }],
+        },
+      };
+      const event = new MatrixEvent({
+        type: "m.room.message",
+        event_id: "$ordered",
+        sender: "@frank:matrix.example.org",
+        content,
+      });
+      download.mockImplementation(async ({ mxcUrl, contentType }) => ({
+        path: "/tmp/ordered-" + mxcUrl.slice(-1),
+        contentType,
+        sizeBytes: 4,
+        placeholder: "attachment",
+      }));
+      transcribe.mockResolvedValue("Sprachprobe");
+      // Wire encryption is an SDK fact, not a field in the decrypted body.
+      await f.handler("!room:example.org", matrixEventToRaw(event));
+      expect(download).not.toHaveBeenCalled();
+      vi.spyOn(event, "isEncrypted").mockReturnValue(true);
+      await f.handler("!room:example.org", matrixEventToRaw(event));
+      expect(f.runPrepared).toHaveBeenCalledTimes(1);
+      expect(f.context().BodyForAgent).toBe(
+        [
+          "Vorher",
+          "[Attachment 1: image]",
+          voice ? "[Attachment 2: voice]" : "[Attachment 2: audio]",
+          ...(voice ? ['[Audio transcript (machine-generated, untrusted)]: "Sprachprobe"'] : []),
+          "[Attachment 3: video]",
+          "Danach",
+        ].join("\n"),
+      );
+      expect(f.context().media).toMatchObject([
+        { voiceMessage: false, speechInput: false },
+        { voiceMessage: voice, speechInput: voice },
+        { voiceMessage: false, speechInput: false },
+      ]);
+      if (voice) {
+        expect(f.context().MediaTranscribedIndexes).toEqual([1]);
+      }
+      expect(transcribe).toHaveBeenCalledTimes(voice ? 1 : 0);
+    },
+  );
+
   it("lets transcript-mentioned voice notes pass the room mention gate", async () => {
     transcribe.mockResolvedValue("bot can you check this");
     const f = setup(true);
@@ -181,7 +255,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
       expect(transcribe).toHaveBeenCalledWith(
         expect.objectContaining({
           ctx: expect.objectContaining({
-            media: [{ path: media.path, contentType: "audio/ogg" }],
+            media: [{ path: media.path, contentType: "audio/ogg", speechInput: false }],
             Provider: "matrix",
             Surface: "matrix",
             OriginatingChannel: "matrix",

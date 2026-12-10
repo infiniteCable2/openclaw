@@ -235,18 +235,19 @@ export async function resolveMatrixInboundContext(config: {
       groupSystemPrompt: isRoom ? groupSystemPrompt : undefined,
     },
     media: await toInboundMediaFactsWithMetadata(
-      media
-        ? [
-            {
-              path: media.path,
-              url: media.path,
-              contentType: media.contentType,
-              transcribed: preflightAudioTranscript !== undefined,
-              voiceMessage: isMatrixVoiceMessageContent(content),
-              speechInput: isMatrixVoiceMessageContent(content),
-            },
-          ]
-        : undefined,
+      ingress.orderedInput?.media ??
+        (media
+          ? [
+              {
+                path: media.path,
+                url: media.path,
+                contentType: media.contentType,
+                transcribed: preflightAudioTranscript !== undefined,
+                voiceMessage: isMatrixVoiceMessageContent(content),
+                speechInput: isMatrixVoiceMessageContent(content),
+              },
+            ]
+          : undefined),
     ),
     messageId,
     timestamp: eventTs ?? undefined,

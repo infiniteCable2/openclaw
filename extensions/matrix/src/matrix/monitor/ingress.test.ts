@@ -10,6 +10,7 @@ import { matrixEventToRaw } from "../sdk/event-helpers.js";
 import { MatrixRecoveryKeyStore } from "../sdk/recovery-key-store.js";
 import { MatrixVerificationManager } from "../sdk/verification-manager.js";
 import { createMatrixIngressMonitor } from "./ingress.js";
+import { ORDERED_INPUT_FIELD, receiveOrderedInput } from "./ordered-input.js";
 
 type IngressPayload = { version: 1; roomId: string; event: MatrixRawEvent };
 const roomId = "!room:example.org";
@@ -177,7 +178,13 @@ describe("Matrix sync admission", () => {
           ...later.map((raw) => raw.event_id),
           event.event_id,
         ]);
-        expect(dispatch).toHaveBeenLastCalledWith(roomId, clear, expect.any(Object));
+        expect(dispatch).toHaveBeenLastCalledWith(
+          roomId,
+          clear,
+          expect.objectContaining({
+            previous: expect.objectContaining({ attempts: expect.any(Number) }),
+          }),
+        );
         expect(hydrate).toHaveBeenCalledTimes(4);
         expect(await queue.listPending()).toEqual([]);
         expect(await queue.listClaims()).toEqual([]);
@@ -186,6 +193,74 @@ describe("Matrix sync admission", () => {
       }
     },
   );
+
+  it("retains a terminal ordered rejection across restart and duplicate sync", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const queue = createQueue();
+    const client = createClient();
+    const event = {
+      event_id: "$ordered-invalid",
+      sender: "@alice:example.org",
+      origin_server_ts: now,
+      type: "m.room.message",
+      content: {
+        msgtype: "dm.filament.gallery",
+        body: "legacy",
+        [ORDERED_INPUT_FIELD]: { parts: [] },
+      },
+    };
+    vi.spyOn(client, "hydrateEvents").mockResolvedValue([event]);
+    const send = vi.spyOn(client, "sendMessage").mockResolvedValue("$notice");
+    const adopted = vi.fn();
+    const params: Parameters<typeof createMatrixIngressMonitor>[0] = {
+      accountId: "default",
+      client,
+      startupMs: now,
+      queue,
+      dispatch: async (target, raw, lifecycle) => {
+        const input = await receiveOrderedInput({
+          content: raw.content!,
+          roomId: target,
+          eventId: raw.event_id!,
+          client,
+          maxBytes: 10,
+          transcribe: vi.fn(),
+          assertCurrent: () => {},
+          previous: lifecycle.previous,
+        });
+        if (input) {
+          await lifecycle.onAdopted();
+          adopted();
+        }
+      },
+    };
+    const sync = matrixSyncResponse("cursor", roomId, event, "prev");
+    const first = createMatrixIngressMonitor(params);
+    try {
+      await first.admitSync(sync, { hasSavedSync: true, cached: false });
+      first.start();
+      await first.waitForIdle();
+      expect(await queue.listPending()).toMatchObject([
+        { id: event.event_id, lastError: expect.stringContaining("pending notice") },
+      ]);
+    } finally {
+      await first.stop();
+    }
+    clock.mockReturnValue(now + 10_000);
+    const retry = createMatrixIngressMonitor(params);
+    try {
+      retry.start();
+      await retry.waitForIdle();
+      await retry.admitSync(sync, { hasSavedSync: true, cached: false });
+      await retry.waitForIdle();
+      expect(send).toHaveBeenCalledOnce();
+      expect(adopted).not.toHaveBeenCalled();
+      expect(await queue.listPending()).toEqual([]);
+    } finally {
+      await retry.stop();
+    }
+  });
 
   it("keeps ordinary delivery failures ordered within their room", async () => {
     const now = Date.now();
