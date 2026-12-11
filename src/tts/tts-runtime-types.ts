@@ -142,6 +142,8 @@ export type TtsTelephonyResult = TtsProviderMediaOutcome & {
 };
 
 export type TtsTelephonyStreamResult = TtsProviderMediaOutcome & {
+  /** Optional opaque correlation ID for a locally enabled media trace. */
+  speechTraceId?: string;
   audioStream?: ReadableStream<Uint8Array>;
   sampleRate?: number;
   release?: () => Promise<void>;
@@ -162,6 +164,8 @@ export type TtsStatusEntry = TtsAttemptOutcome & {
 
 /** Ordered telephony audio stream plus sample-rate metadata. */
 export type SpeechTelephonySynthesisStreamResult = {
+  /** Optional opaque correlation ID for a locally enabled media trace. */
+  speechTraceId?: string;
   audioStream: ReadableStream<Uint8Array>;
   outputFormat: string;
   sampleRate: number;

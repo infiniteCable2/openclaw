@@ -34,6 +34,7 @@ function createFixture(
   } as unknown as ReturnType<OutputParams["getHarness"]>;
   const activeTtsAborts: OutputParams["activeTtsAborts"] = new Set();
   const activeTtsReaders: OutputParams["activeTtsReaders"] = new Set();
+  const info = vi.fn();
   const warn = vi.fn();
   const onOutput = vi.fn<NonNullable<OutputParams["onOutput"]>>();
   const onActivity = vi.fn<NonNullable<OutputParams["onActivity"]>>();
@@ -62,7 +63,7 @@ function createFixture(
     surface: { displayName: "Synthetic speech", logScope: "test", sessionIdPrefix: "test" },
     sessionId: "prefetch-test",
     agentLogScope: "test",
-    logger: { info: vi.fn(), warn, error: vi.fn() },
+    logger: { info, warn, error: vi.fn() },
     onOutput,
     onActivity,
     onSpeechCaption,
@@ -98,6 +99,7 @@ function createFixture(
   });
   return {
     output,
+    info,
     finishOutputAudio,
     endTurn,
     emit,
@@ -151,6 +153,21 @@ function completeResult(
 }
 
 describe("speech output compute/playout overlap", () => {
+  it("traces completed transport writes with the worker correlation ID only when requested", async () => {
+    const id = "13ed509b-932b-42ca-9092-b1712356fb2e";
+    for (const speechTraceId of [undefined, id]) {
+      const fixture = createFixture(async () => ({ ...completeResult(), speechTraceId }), async () => {});
+      const reply = fixture.output.finalizeSpeechUtterance(fixture.output.createSpeechUtterance(), "Hello.");
+      await reply?.completion;
+      const records = fixture.info.mock.calls.map(([line]) => String(line))
+        .filter(line => line.startsWith("speech-trace ")).map(line => JSON.parse(line.slice(13)));
+      expect(records.map(row => row.stage)).toEqual(speechTraceId ? ["transport-write", "transport-close"] : []);
+      if (speechTraceId) {
+        expect(records[1]).toMatchObject({ requestId: id, submittedMs: 100, generationLeadMs: 0 });
+      }
+    }
+  });
+
   it("finishes a muted reply as text and synthesizes the next reply when audio returns", async () => {
     const synthesize = vi.fn(async () => completeResult());
     const writeOutput = vi.fn(async () => {});

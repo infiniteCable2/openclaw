@@ -273,6 +273,17 @@ export function createSpeechOutput(params: {
           let firstSegmentChunk = true;
           let firstUtteranceChunk = !utterance.playbackStarted;
           let bytesWritten = 0;
+          let nextTraceMs = 0;
+          const bytesPerSecond = params.config.audioFormat === "g711-ulaw-8khz" ? 8000 : 48000;
+          const traceId = result.speechTraceId;
+          const trace = traceId && /^[a-f0-9-]{36}$/i.test(traceId)
+            ? (stage: string) => params.logger.info("speech-trace " + JSON.stringify({
+                requestId: traceId, stage, timeMs: Date.now(),
+                submittedMs: Math.round(bytesWritten * 1000 / bytesPerSecond),
+                generationLeadMs: audio.generationLeadMs,
+                waitingForPcmMs: Math.round(waitingForMorePcmMs),
+              }))
+            : undefined;
           let firstWriteMs: number | undefined;
           let waitingForMorePcmMs = 0;
           const isCurrentPlayback = () =>
@@ -331,6 +342,11 @@ export function createSpeechOutput(params: {
               } finally {
                 handoffPending = false;
               }
+              bytesWritten += output.byteLength;
+              if (trace && performance.now() >= nextTraceMs) {
+                trace("transport-write");
+                nextTraceMs = performance.now() + 500;
+              }
               if (!isCurrentPlayback()) {
                 break;
               }
@@ -343,7 +359,6 @@ export function createSpeechOutput(params: {
               }
               firstSegmentChunk = false;
               firstUtteranceChunk = false;
-              bytesWritten += output.byteLength;
             }
             if (bytesWritten === 0 && isCurrentPlayback()) {
               throw new Error("TTS provider returned an empty audio stream");
@@ -352,6 +367,7 @@ export function createSpeechOutput(params: {
               transcriptEntry.audioDelivery = isCurrentPlayback() ? "submitted" : "interrupted";
             }
           } finally {
+            trace?.("transport-close");
             params.logger.debug?.("Speech segment playout", {
               generation: utterance.generation,
               firstWriteMs,

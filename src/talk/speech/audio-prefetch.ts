@@ -113,6 +113,9 @@ export function createSpeechAudioPrefetch(bytesPerSecond: number) {
             await changed.promise;
           }
         },
+        get generationLeadMs() {
+          return Math.floor(((generationBytes.get(generation) ?? 0) * 1000) / bytesPerSecond);
+        },
         get hasBufferedAudio() {
           return queue.length > 0;
         },

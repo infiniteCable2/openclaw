@@ -6,6 +6,7 @@ import { isSpeechExpressionEnabled } from "./expression.js";
 import { assertSpeechRuntimeAvailable } from "./runtime-availability.js";
 import type {
   SpeechTelephonySynthesisResult,
+  SpeechTelephonySynthesisStreamResult,
   SpeechSynthesisTarget,
   TtsDirectiveOverrides,
   TtsTelephonyPreparationResult,
@@ -126,12 +127,7 @@ export async function prepareTextToSpeech(
   return await finishCapabilityOperation(outcome, acquired.release);
 }
 
-function streamBufferedTelephonyResult(result: SpeechTelephonySynthesisResult): {
-  audioStream: ReadableStream<Uint8Array>;
-  outputFormat: string;
-  sampleRate: number;
-  release?: () => Promise<void>;
-} {
+function streamBufferedTelephonyResult(result: SpeechTelephonySynthesisResult): SpeechTelephonySynthesisStreamResult {
   return {
     audioStream: new ReadableStream<Uint8Array>({
       start(controller) {
@@ -208,6 +204,7 @@ export async function streamTextToSpeechTelephony(
           success: true as const,
           ...metadata,
           transport,
+          ...(providerResult.speechTraceId ? { speechTraceId: providerResult.speechTraceId } : {}),
           outputFormat: providerResult.outputFormat,
           sampleRate: providerResult.sampleRate,
         }),
