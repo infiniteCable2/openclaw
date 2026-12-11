@@ -335,8 +335,8 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         hasVideoNote: Boolean(hasVideoNote),
         mediaMaxBytes: params.mediaMaxBytes,
         privateDirect: inboundContext.privateDirect,
-        onUnavailable: () =>
-          logger.warn("matrix video-note reply unavailable; using standard reply"),
+        onUnavailable: (stage) =>
+          logger.warn(`matrix video-note reply unavailable; using standard reply (stage=${stage})`),
       });
       const allowProviderPreview =
         !videoNoteReply &&

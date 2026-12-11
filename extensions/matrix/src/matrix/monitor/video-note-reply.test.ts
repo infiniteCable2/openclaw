@@ -63,8 +63,15 @@ describe("personal Matrix avatar reply", () => {
     expect(synthesize).not.toHaveBeenCalled();
   });
   it("submits all PCM and text once and yields one complete video-note payload", async () => {
-    const { params, pcm, clip, synthesize, post, save } = setup();
+    const { params, clip, synthesize, post, save } = setup();
     const prepare = createMatrixVideoNoteReply(params)!;
+    const longPcm = Buffer.alloc(24000 * 2 * 112);
+    synthesize.mockResolvedValue({
+      success: true,
+      sampleRate: 24000,
+      outputFormat: "pcm",
+      audioBuffer: longPcm,
+    });
     const final = { text: "First sentence. Second sentence." };
     expect(await prepare(final, "tool")).toBe(final);
     expect(await prepare({ ...final, isStatusNotice: true }, "final")).toHaveProperty(
@@ -88,6 +95,9 @@ describe("personal Matrix avatar reply", () => {
         accountId: "main",
       }),
     );
+    expect(synthesize.mock.calls[0]).not.toEqual([
+      expect.objectContaining({ timeoutMs: expect.anything() }),
+    ]);
     expect(post).toHaveBeenCalledTimes(1);
     const [url, request] = post.mock.calls[0];
     expect(url).toBe("http://127.0.0.1:8016/v1/video/render");
@@ -97,7 +107,7 @@ describe("personal Matrix avatar reply", () => {
       model: "nova-face",
       options: {},
     });
-    expect(request.body.subarray(headerEnd)).toEqual(pcm);
+    expect(request.body.subarray(headerEnd).equals(longPcm)).toBe(true);
     expect(save).toHaveBeenCalledExactlyOnceWith(
       clip,
       "video/mp4",
@@ -106,15 +116,15 @@ describe("personal Matrix avatar reply", () => {
       "avatar.mp4",
     );
   });
-  it("preserves the full answer if the renderer rejects the job or speech exceeds its limit", async () => {
-    for (const overlong of [false, true]) {
+  it("preserves the full answer if the renderer rejects the job or speech has an incomplete sample", async () => {
+    for (const incomplete of [false, true]) {
       const { params, synthesize, post, save } = setup();
-      if (overlong) {
+      if (incomplete) {
         synthesize.mockResolvedValue({
           success: true,
           sampleRate: 24000,
           outputFormat: "pcm",
-          audioBuffer: Buffer.alloc(2880002),
+          audioBuffer: Buffer.alloc(3),
         });
       } else {
         post.mockResolvedValue(new Response(null, { status: 503 }));
@@ -122,7 +132,9 @@ describe("personal Matrix avatar reply", () => {
       const payload = { text: "Complete answer." };
       expect(await createMatrixVideoNoteReply(params)!(payload, "final")).toBe(payload);
       expect(save).not.toHaveBeenCalled();
-      expect(params.onUnavailable).toHaveBeenCalledOnce();
+      expect(params.onUnavailable).toHaveBeenCalledExactlyOnceWith(
+        incomplete ? "speech-format" : "render-http-503",
+      );
     }
   });
 });

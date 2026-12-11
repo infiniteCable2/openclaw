@@ -10,7 +10,7 @@ type Params = Pick<MatrixMonitorHandlerParams, "core" | "cfg" | "mediaMaxBytes">
   senderId: string;
   privateDirect: boolean;
   hasVideoNote: boolean;
-  onUnavailable: () => void;
+  onUnavailable: (stage: string) => void;
 };
 
 export function createMatrixVideoNoteReply(params: Params) {
@@ -29,6 +29,7 @@ export function createMatrixVideoNoteReply(params: Params) {
   }
   let first: { text: string; media: Promise<string | undefined> } | undefined;
 
+  let stage = "speech";
   async function render(text: string, port: number, model: string) {
     const speech = await core.tts.textToSpeechTelephony({
       cfg,
@@ -37,20 +38,21 @@ export function createMatrixVideoNoteReply(params: Params) {
       accountId,
       text,
       disableFallback: true,
-      timeoutMs: 60_000,
     });
     const pcm = speech.audioBuffer;
-    // The local avatar accepts a complete minute at most, in mono signed 16-bit PCM.
+    if (!speech.success) {
+      throw new Error("video-note speech unavailable");
+    }
+    stage = "speech-format";
     if (
-      !speech.success ||
       speech.sampleRate !== 24000 ||
       speech.outputFormat !== "pcm" ||
       !pcm?.length ||
-      pcm.length % 2 !== 0 ||
-      pcm.length > 24000 * 2 * 60
+      pcm.length % 2 !== 0
     ) {
       throw new Error("unsupported video-note speech");
     }
+    stage = "render";
     const header = Buffer.from(JSON.stringify({ model, options: {} }));
     const length = Buffer.alloc(4);
     length.writeUInt32BE(header.length);
@@ -62,14 +64,17 @@ export function createMatrixVideoNoteReply(params: Params) {
       body: Buffer.concat([length, header, pcm]),
     });
     if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== "video/mp4") {
+      stage = response.ok ? "render-format" : `render-http-${response.status}`;
       await response.body?.cancel();
       throw new Error("avatar render unavailable");
     }
+    stage = "render-body";
     const limit = Math.min(params.mediaMaxBytes, 64 * 1024 * 1024);
     const clip = await readResponseWithLimit(response, limit);
     if (!clip.length) {
       throw new Error("empty video note");
     }
+    stage = "media-storage";
     const saved = await core.channel.media.saveMediaBuffer(
       clip,
       "video/mp4",
@@ -102,7 +107,7 @@ export function createMatrixVideoNoteReply(params: Params) {
     first ??= {
       text,
       media: render(text, output.port, output.model).catch(() => {
-        params.onUnavailable();
+        params.onUnavailable(stage);
         return undefined;
       }),
     };
