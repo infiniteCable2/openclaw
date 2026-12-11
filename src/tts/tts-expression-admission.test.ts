@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveTtsDirectiveFacts } from "./directives.js";
+import { parseStreamSpeechPresentation } from "./speech-presentation.js";
 import {
   acquireSpeechProviderLocalServiceMock,
   clearRuntimeConfigSnapshot,
@@ -288,6 +289,44 @@ describe("native speech expression admission", () => {
       }
     },
   );
+
+  it("speaks the clean caption when an inbound voice reply ends in a mismatched expression", async () => {
+    const lead = "Good morning.\n\n";
+    const tail = "The sky is clear.";
+    const text = lead + tail;
+    const projected = parseStreamSpeechPresentation(
+      lead +
+        JSON.stringify({
+          type: "speech",
+          text: tail,
+          expression: { parts: [{ text: "The sky" }, { text: "is clear." }] },
+        }),
+      { final: true, expressionEnabled: true, allowTextFallback: true },
+    );
+    expect(projected).toEqual({ text, fallback: "invalid_expression" });
+    const base = createTtsConfig("openclaw-mixed-voice-reply");
+    const result = await maybeApplyTtsToPayloadCore(
+      {
+        cfg: { ...base, talk: config.talk, tts: { ...base.tts, auto: "inbound" } },
+        channel: "matrix",
+        agentId: "reader",
+        kind: "final",
+        inboundAudio: true,
+        payload: { text: projected.text },
+      },
+      vi.fn(async () => "fixture-voice.ogg"),
+    );
+    expect(result).toMatchObject({
+      text,
+      spokenText: text,
+      audioAsVoice: true,
+      mediaUrl: "fixture-voice.ogg",
+    });
+    expect(synthesizeMock).toHaveBeenCalledOnce();
+    expect(synthesizeMock.mock.calls[0]?.[0].text.replace(/\s+/gu, " ")).toBe(
+      "Good morning. The sky is clear.",
+    );
+  });
 
   it("releases a queued service lease when caller cancellation wins acquisition", async () => {
     const caller = new AbortController();

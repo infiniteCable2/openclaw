@@ -121,6 +121,62 @@ describe("native speech presentation stream", () => {
     );
   });
 
+  it.each([true, false])(
+    "cleans a trailing speech paragraph in streamed and final replies (matching parts: %s)",
+    async (matching) => {
+      const lead = "First paragraph.\n\n";
+      const text = "Second paragraph.";
+      const suffix = JSON.stringify({
+        type: "speech",
+        text,
+        expression: { parts: [{ text: matching ? text : "Secondparagraph.", emotion: "joyful" }] },
+      });
+      const input = lead + suffix;
+      const final = message(input);
+      const events: AssistantMessageEvent[] = Array.from(input, (delta) => ({
+        type: "text_delta",
+        contentIndex: 0,
+        delta,
+      }));
+      events.push({ type: "text_end", contentIndex: 0, content: input, partial: final });
+      events.push({ type: "done", reason: "stop", message: final });
+      const stream = await open(() => source(events, final));
+      const seen = await collect(stream);
+      expect(
+        seen
+          .filter((event) => event.type === "text_delta")
+          .map((event) => event.delta)
+          .join(""),
+      ).toBe(lead + text);
+      expect(seen.at(-2)).toMatchObject({ content: lead + text });
+      expect(seen.at(-1)).toMatchObject({ message: { content: [{ text: lead + text }] } });
+      const result = (await stream.result()).content[0];
+      expect(result).toMatchObject({ text: lead + text });
+      if (matching) {
+        expect(result).toMatchObject({
+          openclawDelivery: {
+            tts: {
+              text: lead + text,
+              expression: { parts: [{ text: lead }, { text, emotion: "joyful" }] },
+            },
+          },
+        });
+      } else {
+        expect(result).not.toHaveProperty("openclawDelivery.tts.expression");
+      }
+    },
+  );
+
+  it.each([
+    "Example:\n\n```json\n\n" + envelope + "\n```",
+    "A different object.\n\n" + JSON.stringify({ type: "speechless", text: plain }),
+    "Example:\n\n    " + envelope,
+  ])("preserves ordinary examples in mixed text", async (input) => {
+    const raw = message(input);
+    const stream = await open(() => source([{ type: "done", reason: "stop", message: raw }], raw));
+    expect((await stream.result()).content).toEqual(raw.content);
+  });
+
   it("handles partialless deltas and cleans text-end content without injecting events", async () => {
     const final = message(envelope);
     const events: AssistantMessageEvent[] = [

@@ -1,7 +1,7 @@
 import type { AssistantMessage, AssistantMessageEvent, TextContent } from "../../../llm/types.js";
 import { mapAssistantMessageStream } from "../../../llm/utils/stream-wrapper.js";
 import {
-  parseSpeechPresentation,
+  parseStreamSpeechPresentation,
   type SpeechPresentationFallbackReason,
 } from "../../../tts/speech-presentation.js";
 import type { StreamFn } from "../../runtime/index.js";
@@ -47,7 +47,7 @@ function projectText(
     const { openclawDelivery: _delivery, ...plain } = block;
     return plain;
   }
-  let parsed = parseSpeechPresentation(block.text, {
+  let parsed = parseStreamSpeechPresentation(block.text, {
     final,
     expressionEnabled,
     allowTextFallback: true,

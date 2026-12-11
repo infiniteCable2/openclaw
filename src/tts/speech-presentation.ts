@@ -1,4 +1,6 @@
+import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { scanFenceSpans } from "../../packages/markdown-core/src/fences.js";
 import type { AssistantDeliveryTtsFacts, SpeechExpression } from "../llm/types.js";
 import { parseSpeechExpression } from "./expression.js";
 
@@ -125,6 +127,56 @@ export function parseSpeechPresentation(
       ? { text: "", pending: true }
       : { ...plain, fallback: "invalid_expression" };
   }
+}
+
+/** A model may append the native envelope as a separate paragraph to an ordinary reply. */
+export function parseStreamSpeechPresentation(
+  text: string,
+  options: { final: boolean; expressionEnabled: boolean; allowTextFallback: true },
+): ParsedSpeechPresentation {
+  if (classifyPresentationPrefix(text) === "ordinary") {
+    for (const boundary of text.matchAll(/\r?\n[ \t]*\r?\n(?=\{)/gu)) {
+      const start = boundary.index + boundary[0].length;
+      const suffix = text.slice(start);
+      if (classifyPresentationPrefix(suffix) === "ordinary") {
+        continue;
+      }
+      const prefix = text.slice(0, start);
+      if (scanFenceSpans(prefix).state.open) {
+        continue;
+      }
+      // Only release the structured paragraph once its object has closed. Following prose
+      // belongs to the answer too, but cannot inherit the paragraph's expression offsets.
+      const object = extractBalancedJsonPrefix(suffix.slice(0, MAX_PRESENTATION_BYTES));
+      if (!object && !options.final) {
+        return { text: prefix, pending: true };
+      }
+      const tail = parseSpeechPresentation(object?.json ?? suffix, { ...options, final: true });
+      const following = object ? suffix.slice(object.endIndex + 1) : "";
+      const combined = prefix + tail.text + following;
+      if (following || !tail.speech || !boundedSpeechText(combined)) {
+        return { text: combined, ...(tail.fallback && { fallback: tail.fallback }) };
+      }
+      const expression = tail.speech.expression;
+      if (!expression) {
+        return { text: combined, speech: { tagged: true, text: combined } };
+      }
+      // The envelope's root emotion begins at its paragraph, after the plain introduction.
+      const lead = expression.emotion
+        ? [
+            { text: text.slice(0, boundary.index) },
+            { text: boundary[0], emotion: expression.emotion },
+          ]
+        : [{ text: prefix }];
+      try {
+        const merged = parseSpeechExpression({ parts: [...lead, ...expression.parts] }, combined);
+        return { text: combined, speech: { tagged: true, text: combined, expression: merged } };
+      } catch {
+        return { text: combined, fallback: "invalid_expression" };
+      }
+    }
+  }
+  return parseSpeechPresentation(text, options);
 }
 
 /** Slice by the native chunker's source offsets; boundary events belong to the following slice. */
