@@ -59,7 +59,7 @@ export function createMatrixVideoNoteReply(params: Params) {
     const response = await fetch(`http://127.0.0.1:${port}/v1/video/render`, {
       method: "POST",
       redirect: "error",
-      signal: AbortSignal.timeout(90_000),
+      signal: AbortSignal.timeout(300_000),
       headers: { "content-type": "application/vnd.openclaw.video-input" },
       body: Buffer.concat([length, header, pcm]),
     });
