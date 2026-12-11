@@ -30,7 +30,8 @@ export function createSpeechAudioPreparation(params: {
     prepare(work: {
       isCurrent: () => boolean;
       availability?: AbortSignal;
-      synthesize: (signal: AbortSignal) => Promise<TtsTelephonyStreamResult>;
+      generation: number;
+      synthesize: (signal: AbortSignal, getPlayoutLeadMs: () => number) => Promise<TtsTelephonyStreamResult>;
       playbackDone: Promise<void>;
     }): Promise<PreparedSpeechAudio> {
       // Also bound zero-byte, failed or headers-only results, not just audio.
@@ -48,7 +49,7 @@ export function createSpeechAudioPreparation(params: {
           ? AbortSignal.any([controller.signal, work.availability])
           : controller.signal;
         params.activeAborts.add(controller);
-        const audio = prefetch.createChannel(signal);
+        const audio = prefetch.createChannel(signal, work.generation);
         let resources: ReturnType<typeof createSpeechStreamCleanup> | undefined;
         try {
           await audio.waitForCapacity();
@@ -56,7 +57,7 @@ export function createSpeechAudioPreparation(params: {
           if (!work.isCurrent()) {
             throw new Error("Speech output is no longer current");
           }
-          const result = await work.synthesize(signal);
+          const result = await work.synthesize(signal, () => prefetch.leadMs(work.generation));
           resources = createSpeechStreamCleanup(result, params.activeReaders);
           prepared.resolve({ result, controller, resources, audio });
           if (!work.isCurrent() || signal.aborted) {

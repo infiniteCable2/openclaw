@@ -6,11 +6,13 @@ export const MAX_SPEECH_PREFETCH_FRAME_BYTES = 32 * 1024 * 1024;
 export function createSpeechAudioPrefetch(bytesPerSecond: number) {
   // Count alone is insufficient: a provider chunk can contain a whole sentence.
   // Slice only PCM transport buffers, never text, synthesis or expression units.
-  const blockBytes = bytesPerSecond * 6;
+  const capacityBytes = bytesPerSecond * 3;
+  const blockBytes = Math.max(2, Math.floor(capacityBytes / 4) * 2);
+  const generationBytes = new Map<number, number>();
   let bufferedBlocks = 0;
   let bufferedBytes = 0;
   let changed = createDeferred();
-  const hasCapacity = () => bufferedBlocks < 2 && bufferedBytes < blockBytes * 2;
+  const hasCapacity = () => bufferedBlocks < 256 && bufferedBytes < capacityBytes;
   const notify = () => {
     const previous = changed;
     changed = createDeferred();
@@ -18,7 +20,19 @@ export function createSpeechAudioPrefetch(bytesPerSecond: number) {
   };
 
   return {
-    createChannel(signal: AbortSignal) {
+    leadMs(generation: number) {
+      return Math.floor(((generationBytes.get(generation) ?? 0) * 1000) / bytesPerSecond);
+    },
+    createChannel(signal: AbortSignal, generation = 0) {
+      const account = (delta: number) => {
+        bufferedBytes += delta;
+        const remaining = (generationBytes.get(generation) ?? 0) + delta;
+        if (remaining > 0) {
+          generationBytes.set(generation, remaining);
+        } else {
+          generationBytes.delete(generation);
+        }
+      };
       const queue: Buffer[] = [];
       let ended = false;
       let failure: { error: unknown } | undefined;
@@ -27,7 +41,7 @@ export function createSpeechAudioPrefetch(bytesPerSecond: number) {
         closed = true;
         ended = true;
         bufferedBlocks -= queue.length;
-        bufferedBytes -= queue.reduce((sum, audio) => sum + audio.byteLength, 0);
+        account(-queue.reduce((sum, audio) => sum + audio.byteLength, 0));
         queue.length = 0;
         signal.removeEventListener("abort", close);
         notify();
@@ -53,7 +67,8 @@ export function createSpeechAudioPrefetch(bytesPerSecond: number) {
           if (audio.byteLength > MAX_SPEECH_PREFETCH_FRAME_BYTES) {
             throw new Error("Speech provider audio frame exceeds the prefetch limit");
           }
-          for (let offset = 0; offset < audio.byteLength; offset += blockBytes) {
+          let offset = 0;
+          while (offset < audio.byteLength) {
             for (;;) {
               await this.waitForCapacity();
               // Awaiting capacity yields to cancellation or another append.
@@ -67,19 +82,25 @@ export function createSpeechAudioPrefetch(bytesPerSecond: number) {
               }
             }
             // Own only the admitted slice, not a view retaining a larger frame.
-            const block = Buffer.from(audio.subarray(offset, offset + blockBytes));
+            const length = Math.min(
+              blockBytes,
+              capacityBytes - bufferedBytes,
+              audio.byteLength - offset,
+            );
+            const block = Buffer.from(audio.subarray(offset, offset + length));
             queue.push(block);
             bufferedBlocks += 1;
-            bufferedBytes += block.byteLength;
+            account(block.byteLength);
+            offset += block.byteLength;
             notify();
           }
         },
-        async read(): Promise<ReadableStreamReadResult<Uint8Array>> {
+        async read(): Promise<ReadableStreamReadResult<Buffer>> {
           for (;;) {
             const audio = queue.shift();
             if (audio) {
               bufferedBlocks -= 1;
-              bufferedBytes -= audio.byteLength;
+              account(-audio.byteLength);
               notify();
               return { done: false, value: audio };
             }

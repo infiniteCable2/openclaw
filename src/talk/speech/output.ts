@@ -215,15 +215,18 @@ export function createSpeechOutput(params: {
         normalized,
       ),
     );
+    const queuedAt = performance.now();
     const playbackDone = createDeferred();
     const prepared = preparation.prepare({
       isCurrent: () => isCurrentSpeechUtterance(utterance) && !utterance.audioAvailability?.aborted,
       availability: utterance.audioAvailability,
       playbackDone: playbackDone.promise,
-      synthesize: (signal) =>
+      generation: utterance.generation,
+      synthesize: (signal, getPlayoutLeadMs) =>
         params.runtime.tts.streamTextToSpeechTelephony({
           text: normalized,
           segmentBySentence: true,
+          getPlayoutLeadMs,
           ...(speech?.expression ? { overrides: { expression: speech.expression } } : {}),
           ...(localServiceAdmission ? { localServiceAdmission } : {}),
           ...(expectedSpeechSelection ? { expectedSpeechSelection } : {}),
@@ -270,6 +273,8 @@ export function createSpeechOutput(params: {
           let firstSegmentChunk = true;
           let firstUtteranceChunk = !utterance.playbackStarted;
           let bytesWritten = 0;
+          let firstWriteMs: number | undefined;
+          let waitingForMorePcmMs = 0;
           const isCurrentPlayback = () =>
             isCurrentSpeechUtterance(utterance) &&
             !controller.signal.aborted &&
@@ -283,16 +288,18 @@ export function createSpeechOutput(params: {
               if (resumedAfterGap && utterance.waitingTurn !== undefined) {
                 waiting.onOutputIdle(utterance.waitingTurn);
               }
+              const waitingSince =
+                resumedAfterGap && !firstSegmentChunk ? performance.now() : undefined;
               const chunk = await audio.read();
-              if (!isCurrentPlayback()) {
+              if (!isCurrentPlayback() || chunk.done) {
                 break;
               }
-              const output = chunk.done ? Buffer.alloc(0) : Buffer.from(chunk.value);
+              const output = chunk.value;
               if (output.byteLength === 0) {
-                if (chunk.done) {
-                  break;
-                }
                 continue;
+              }
+              if (waitingSince !== undefined) {
+                waitingForMorePcmMs += performance.now() - waitingSince;
               }
               // Music may resume during read-ahead, but never while its own
               // drain is transitioning into the next speech handoff.
@@ -308,6 +315,7 @@ export function createSpeechOutput(params: {
                 if (
                   !(await writeOutputAudio(output, firstUtteranceChunk, isCurrentPlayback, () => {
                     if (firstSegmentChunk) {
+                      firstWriteMs = Math.round(performance.now() - queuedAt);
                       params.transport.setOutputExpression?.(segmentEmotion);
                       params.onOutput?.(utterance.generation, "streaming", "speech");
                       params.onSpeechCaption?.({ role: "assistant", text: normalized });
@@ -336,9 +344,6 @@ export function createSpeechOutput(params: {
               firstSegmentChunk = false;
               firstUtteranceChunk = false;
               bytesWritten += output.byteLength;
-              if (chunk.done) {
-                break;
-              }
             }
             if (bytesWritten === 0 && isCurrentPlayback()) {
               throw new Error("TTS provider returned an empty audio stream");
@@ -347,6 +352,12 @@ export function createSpeechOutput(params: {
               transcriptEntry.audioDelivery = isCurrentPlayback() ? "submitted" : "interrupted";
             }
           } finally {
+            params.logger.debug?.("Speech segment playout", {
+              generation: utterance.generation,
+              firstWriteMs,
+              waitingForMorePcmMs: Math.round(waitingForMorePcmMs),
+              bytesWritten,
+            });
             if (transcriptEntry.audioDelivery === "started") {
               transcriptEntry.audioDelivery = "interrupted";
             }

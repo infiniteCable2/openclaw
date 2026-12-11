@@ -145,7 +145,12 @@ function streamBufferedTelephonyResult(result: SpeechTelephonySynthesisResult): 
 }
 
 export async function streamTextToSpeechTelephony(
-  params: TtsTelephonyContext & { text: string; segmentBySentence?: boolean; signal?: AbortSignal },
+  params: TtsTelephonyContext & {
+    text: string;
+    segmentBySentence?: boolean;
+    signal?: AbortSignal;
+    getPlayoutLeadMs?: () => number;
+  },
 ): Promise<TtsTelephonyStreamResult> {
   assertSpeechRuntimeAvailable();
   const acquired = await acquireTtsRequest({
@@ -179,7 +184,10 @@ export async function streamTextToSpeechTelephony(
               signal: params.signal,
             };
             const synthesis = resolvedProvider.provider.streamSynthesizeTelephony
-              ? await resolvedProvider.provider.streamSynthesizeTelephony(request)
+              ? await resolvedProvider.provider.streamSynthesizeTelephony({
+                  ...request,
+                  getPlayoutLeadMs: params.getPlayoutLeadMs,
+                })
               : streamBufferedTelephonyResult(
                   await resolvedProvider.provider.synthesizeTelephony!(request),
                 );

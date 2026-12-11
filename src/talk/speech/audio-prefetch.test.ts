@@ -3,8 +3,22 @@ import { createDeferredCore as createDeferred } from "../../shared/deferred.js";
 import { createSpeechAudioPrefetch } from "./audio-prefetch.js";
 
 describe("speech audio prefetch reservoir", () => {
+  it("counts four short frames by playable time and clears credit on interruption", async () => {
+    const prefetch = createSpeechAudioPrefetch(48_000);
+    const controller = new AbortController();
+    const channel = prefetch.createChannel(controller.signal, 7);
+    for (let i = 0; i < 4; i++) {
+      await channel.push(Buffer.alloc(1_920));
+    }
+    expect(prefetch.leadMs(7)).toBe(160);
+    expect(prefetch.leadMs(8)).toBe(0);
+    await channel.read();
+    expect(prefetch.leadMs(7)).toBe(120);
+    controller.abort();
+    expect(prefetch.leadMs(7)).toBe(0);
+  });
   it("reserves shared capacity atomically when producers resume together", async () => {
-    const prefetch = createSpeechAudioPrefetch(2);
+    const prefetch = createSpeechAudioPrefetch(8);
     const channels = Array.from({ length: 3 }, () =>
       prefetch.createChannel(new AbortController().signal),
     );
@@ -30,7 +44,7 @@ describe("speech audio prefetch reservoir", () => {
   });
 
   it("shares the two-block duration budget across streams and resumes a waiting producer", async () => {
-    const prefetch = createSpeechAudioPrefetch(2);
+    const prefetch = createSpeechAudioPrefetch(8);
     const first = prefetch.createChannel(new AbortController().signal);
     const second = prefetch.createChannel(new AbortController().signal);
     await first.push(Buffer.alloc(12, 1));
@@ -47,7 +61,7 @@ describe("speech audio prefetch reservoir", () => {
   });
 
   it("slices a long frame without dropping samples or admitting a third queued block", async () => {
-    const channel = createSpeechAudioPrefetch(2).createChannel(new AbortController().signal);
+    const channel = createSpeechAudioPrefetch(8).createChannel(new AbortController().signal);
     const source = Buffer.from(Array.from({ length: 30 }, (_, index) => index));
     const pushing = channel.push(source);
     const actual: Uint8Array[] = [];
@@ -67,7 +81,7 @@ describe("speech audio prefetch reservoir", () => {
 
   it("discards buffered audio on abort even after natural EOF", async () => {
     const controller = new AbortController();
-    const channel = createSpeechAudioPrefetch(2).createChannel(controller.signal);
+    const channel = createSpeechAudioPrefetch(8).createChannel(controller.signal);
     await channel.push(Buffer.alloc(12));
     channel.finish();
     controller.abort();
@@ -75,7 +89,7 @@ describe("speech audio prefetch reservoir", () => {
   });
 
   it("wakes a producer blocked on the shared budget when its channel is aborted", async () => {
-    const prefetch = createSpeechAudioPrefetch(2);
+    const prefetch = createSpeechAudioPrefetch(8);
     const controller = new AbortController();
     const channel = prefetch.createChannel(controller.signal);
     await channel.push(Buffer.alloc(12));
@@ -92,7 +106,7 @@ describe("speech audio prefetch reservoir", () => {
 
   it("does not append audio when abort races an immediately available capacity receipt", async () => {
     const controller = new AbortController();
-    const channel = createSpeechAudioPrefetch(2).createChannel(controller.signal);
+    const channel = createSpeechAudioPrefetch(8).createChannel(controller.signal);
     const pushing = channel.push(Buffer.from([1, 2]));
     const rejected = expect(pushing).rejects.toThrow();
     controller.abort();
@@ -101,7 +115,7 @@ describe("speech audio prefetch reservoir", () => {
   });
 
   it("delivers already buffered audio before the ordered source failure", async () => {
-    const channel = createSpeechAudioPrefetch(2).createChannel(new AbortController().signal);
+    const channel = createSpeechAudioPrefetch(8).createChannel(new AbortController().signal);
     await channel.push(Buffer.from([1, 2]));
     const failure = new Error("synthetic provider failure");
     channel.finish({ error: failure });

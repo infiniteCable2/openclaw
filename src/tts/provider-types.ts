@@ -72,6 +72,8 @@ export type SpeechTelephonySynthesisRequest = Omit<SpeechSynthesisRequest, "targ
 /** Streaming telephony synthesis request with caller-owned cancellation. */
 export type SpeechTelephonySynthesisStreamRequest = SpeechTelephonySynthesisRequest & {
   signal?: AbortSignal;
+  /** Contiguous PCM queued locally for this generation, sampled just before dispatch. */
+  getPlayoutLeadMs?: () => number;
 };
 
 /** Provider hook input for applying persona/config before synthesis. */
