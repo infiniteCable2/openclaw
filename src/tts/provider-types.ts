@@ -20,12 +20,19 @@ export type SpeechExpressionCapabilities = {
 
 /** Model-owned synthesis budgets, admitted with the selected worker generation. */
 export type SpeechSegmentationProfile = {
+  /** Omitted by providers that expect Core to prepare source slices. */
+  owner?: "external" | "service" | "backend";
   minChars: number;
   targetWords: number;
   maxWords: number;
   maxChars: number;
   pauses: { paragraph: number; sentence: number; clause: number; fragment: number };
 };
+
+/** A downstream owner receives each complete utterance, including its expression plan. */
+export function requiresCompleteSpeechInput(profile?: SpeechSegmentationProfile): boolean {
+  return profile?.owner === "service" || profile?.owner === "backend";
+}
 
 /** Native source slices; adapters must not normalize or independently split them again. */
 export type SpeechSynthesisSegment = { text: string; pauseMs: number };

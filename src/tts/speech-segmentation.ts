@@ -11,6 +11,7 @@ export function assertSpeechSegmentationProfile(profile: SpeechSegmentationProfi
   const integer = (value: number, min: number, max: number) =>
     Number.isInteger(value) && value >= min && value <= max;
   if (
+    (profile.owner !== undefined && !["external", "service", "backend"].includes(profile.owner)) ||
     !integer(profile.maxChars, 64, 2000) ||
     !integer(profile.minChars, 0, profile.maxChars) ||
     !integer(profile.maxWords, 1, 200) ||

@@ -10,7 +10,10 @@ import type {
   ReplySpeechRunBinding,
 } from "../auto-reply/reply/reply-speech-presentation.js";
 import { recordReplySpeechDelivery } from "../auto-reply/reply/reply-speech-presentation.js";
-import type { SpeechSegmentationProfile } from "../tts/provider-types.js";
+import {
+  requiresCompleteSpeechInput,
+  type SpeechSegmentationProfile,
+} from "../tts/provider-types.js";
 import type {
   RealtimeVoiceAgentConsultResult,
   RealtimeVoiceAgentConsultSpeechEvent,
@@ -31,6 +34,7 @@ export function createReplySpeechPresentation(
     | "assertExpressionCurrent"
     | "assertNotInterrupted"
     | "onSpeakableText"
+    | "completeInput"
   > & {
     onSpeakableText?: (
       event: RealtimeVoiceAgentConsultSpeechEvent,
@@ -51,6 +55,7 @@ export function createReplySpeechPresentation(
     onError(error: unknown): void;
   },
 ): ReplySpeechPresentationSource {
+  const completeInput = requiresCompleteSpeechInput(params.speechSegmentationProfile);
   return Object.freeze({
     outputOwner: params.outputOwner ?? Object.freeze({}),
     guidance: [params.guidance, params.speechExpressionContext?.guidance]
@@ -80,12 +85,14 @@ export function createReplySpeechPresentation(
           }
         }
       : undefined,
-    blockReplyChunking: {
-      minChars: params.speechSegmentationProfile?.minChars ?? 48,
-      maxChars: params.speechSegmentationProfile?.maxChars ?? 320,
-      breakPreference: "sentence" as const,
-      ...(params.speechSegmentationProfile ? { speech: params.speechSegmentationProfile } : {}),
-    },
+    blockReplyChunking: completeInput
+      ? undefined
+      : {
+          minChars: params.speechSegmentationProfile?.minChars ?? 48,
+          maxChars: params.speechSegmentationProfile?.maxChars ?? 320,
+          breakPreference: "sentence" as const,
+          ...(params.speechSegmentationProfile ? { speech: params.speechSegmentationProfile } : {}),
+        },
     onError: (error) => params.onError(error),
     openRun(binding) {
       let open = true;
@@ -122,6 +129,7 @@ export function createReplySpeechPresentation(
       const delivery = createRealtimeVoiceConsultSpeechDelivery({
         ...params,
         ...binding,
+        completeInput,
         assertExpressionCurrent: assertOutputCurrent,
         assertInputCurrent: assertAccepting,
         assertNotInterrupted: assertRunCurrent,

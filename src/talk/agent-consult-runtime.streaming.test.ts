@@ -306,49 +306,102 @@ describe("realtime voice agent consult speech delivery", () => {
     },
   );
 
-  it("speaks opted-in commentary before tool work without adding it to the final answer", async () => {
-    const { runtime, runEmbeddedAgent } = createAgentRuntime();
-    runEmbeddedAgent.mockImplementationOnce(async (runParams?: RunEmbeddedAgentParams) => {
-      await runParams?.onBlockReply?.({ text: "I am checking now.", isCommentary: true });
-      await runParams?.onBlockReply?.({ text: "The answer is ready." });
-      return { payloads: [{ text: "The answer is ready." }], meta: {} };
-    });
-    const onSpeakableText = vi.fn(
-      async (_event: RealtimeVoiceAgentConsultSpeechEvent) => undefined,
-    );
+  it.each(["service", "backend"] as const)(
+    "delivers the complete speech input to the %s owner",
+    async (owner) => {
+      const text = "Erster Satz. Zweiter Satz.";
+      const { runtime, runEmbeddedAgent } = createAgentRuntime([{ text }]);
+      const events: RealtimeVoiceAgentConsultSpeechEvent[] = [];
+      runEmbeddedAgent.mockImplementationOnce(async (params?: RunEmbeddedAgentParams) => {
+        await params?.onBlockReply?.({ text: "Erster Satz." });
+        expect(events).toHaveLength(0);
+        return { payloads: [{ text }], meta: {} };
+      });
+      const result = await consultRealtimeVoiceAgent({
+        cfg: {} as never,
+        agentRuntime: runtime as never,
+        logger: { warn: vi.fn() },
+        sessionKey: "voice:whole",
+        messageProvider: "voice",
+        lane: "voice",
+        runIdPrefix: "voice:whole",
+        args: { question: "Antworte." },
+        transcript: [],
+        surface: "voice",
+        userLabel: "User",
+        speechSegmentationProfile: {
+          owner,
+          minChars: 0,
+          targetWords: 2,
+          maxWords: 4,
+          maxChars: 64,
+          pauses: { paragraph: 0, sentence: 0, clause: 0, fragment: 0 },
+        },
+        onSpeakableText: async (event) => {
+          events.push(event);
+        },
+      });
+      expect(result).toEqual({ text, delivered: true });
+      expect(events).toEqual([{ type: "done", text }]);
+    },
+  );
 
-    const result = await consultRealtimeVoiceAgent({
-      cfg: {} as never,
-      agentRuntime: runtime as never,
-      logger: { warn: vi.fn() },
-      sessionKey: "voice:commentary",
-      messageProvider: "matrix",
-      lane: "matrix",
-      runIdPrefix: "voice-realtime-consult:commentary",
-      args: { question: "Check." },
-      transcript: [],
-      surface: "a live voice session",
-      userLabel: "User",
-      speakCommentary: true,
-      onSpeakableText,
-    });
+  it.each([undefined, "service", "backend"] as const)(
+    "speaks opted-in commentary before tool work with %s ownership",
+    async (owner) => {
+      const { runtime, runEmbeddedAgent } = createAgentRuntime();
+      runEmbeddedAgent.mockImplementationOnce(async (runParams?: RunEmbeddedAgentParams) => {
+        await runParams?.onBlockReply?.({ text: "I am checking now.", isCommentary: true });
+        await runParams?.onBlockReply?.({ text: "The answer is ready." });
+        return { payloads: [{ text: "The answer is ready." }], meta: {} };
+      });
+      const onSpeakableText = vi.fn(
+        async (_event: RealtimeVoiceAgentConsultSpeechEvent) => undefined,
+      );
 
-    const call = requireEmbeddedAgentCall(runEmbeddedAgent);
-    expect(call.deliverCommentaryBlocks).toBe(true);
-    expect(call.extraSystemPrompt).toContain(
-      "Do not start tool work silently: deliver one short, complete, user-facing sentence first",
-    );
-    expect(call.extraSystemPrompt).toContain(
-      "After a tool fails, your approach changes, or a meaningful stage finishes",
-    );
-    expect(call.prompt).toContain("return a separate concise result");
-    expect(result).toEqual({ text: "The answer is ready.", delivered: true });
-    expect(onSpeakableText.mock.calls.map(([event]) => event)).toEqual([
-      { type: "chunk", text: "I am checking now.", purpose: "commentary" },
-      { type: "chunk", text: "The answer is ready." },
-      { type: "done", text: "The answer is ready." },
-    ]);
-  });
+      const result = await consultRealtimeVoiceAgent({
+        cfg: {} as never,
+        agentRuntime: runtime as never,
+        logger: { warn: vi.fn() },
+        sessionKey: "voice:commentary",
+        speechSegmentationProfile: owner
+          ? {
+              owner,
+              minChars: 0,
+              targetWords: 2,
+              maxWords: 4,
+              maxChars: 64,
+              pauses: { paragraph: 0, sentence: 0, clause: 0, fragment: 0 },
+            }
+          : undefined,
+        messageProvider: "matrix",
+        lane: "matrix",
+        runIdPrefix: "voice-realtime-consult:commentary",
+        args: { question: "Check." },
+        transcript: [],
+        surface: "a live voice session",
+        userLabel: "User",
+        speakCommentary: true,
+        onSpeakableText,
+      });
+
+      const call = requireEmbeddedAgentCall(runEmbeddedAgent);
+      expect(call.deliverCommentaryBlocks).toBe(true);
+      expect(call.extraSystemPrompt).toContain(
+        "Do not start tool work silently: deliver one short, complete, user-facing sentence first",
+      );
+      expect(call.extraSystemPrompt).toContain(
+        "After a tool fails, your approach changes, or a meaningful stage finishes",
+      );
+      expect(call.prompt).toContain("return a separate concise result");
+      expect(result).toEqual({ text: "The answer is ready.", delivered: true });
+      expect(onSpeakableText.mock.calls.map(([event]) => event)).toEqual([
+        { type: "chunk", text: "I am checking now.", purpose: "commentary" },
+        { type: "chunk", text: "The answer is ready." },
+        { type: "done", text: "The answer is ready." },
+      ]);
+    },
+  );
 
   it("speaks ordinary pre-tool text before the separate final answer", async () => {
     const { runtime, runEmbeddedAgent } = createAgentRuntime();

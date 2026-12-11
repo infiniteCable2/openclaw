@@ -11,7 +11,7 @@ import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import type { RealtimeVoiceAgentConsultSpeechEvent } from "./agent-consult-runtime.js";
 import { createReplySpeechPresentation } from "./reply-speech-presentation.js";
 
-function setup() {
+function setup(owner?: "service" | "backend") {
   const events: RealtimeVoiceAgentConsultSpeechEvent[] = [];
   const onResult = vi.fn();
   const onError = vi.fn();
@@ -36,6 +36,18 @@ function setup() {
       events.push(event);
     },
     speakCommentary: true,
+    ...(owner
+      ? {
+          speechSegmentationProfile: {
+            owner,
+            minChars: 0,
+            targetWords: 2,
+            maxWords: 4,
+            maxChars: 64,
+            pauses: { paragraph: 0, sentence: 0, clause: 0, fragment: 0 },
+          },
+        }
+      : {}),
     onCompactionNotice,
     onResult,
     onError,
@@ -58,6 +70,20 @@ function completed(
 }
 
 describe("native turn-owned speech presentation", () => {
+  it.each(["service", "backend"] as const)(
+    "preserves the full final utterance for %s segmentation",
+    async (owner) => {
+      const f = setup(owner);
+      expect(f.source.blockReplyChunking).toBeUndefined();
+      await withReplySpeechPresentation(f.source, f.binding, async (run) => {
+        run.onBlockReply({ text: "First sentence." });
+        expect(f.events).toEqual([]);
+        return completed("First sentence. Second sentence.");
+      });
+      expect(f.events).toEqual([{ type: "done", text: "First sentence. Second sentence." }]);
+    },
+  );
+
   it("routes canonical native status before run binding without adding it to the answer", async () => {
     const f = setup();
     const notice = { text: "Context maintenance.", isCompactionNotice: true };

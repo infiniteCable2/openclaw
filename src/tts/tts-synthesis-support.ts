@@ -21,6 +21,7 @@ import {
   createSpeechProviderRegistry,
   normalizeSpeechProviderId,
 } from "./provider-registry-core.js";
+import { requiresCompleteSpeechInput } from "./provider-types.js";
 import type {
   SpeechExpression,
   SpeechExpressionCapabilities,
@@ -515,7 +516,9 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         const synthesis = await operation.synthesize(
           {
             ...prepared,
-            ...(segmentationProfile && prepared.text.trim()
+            ...(segmentationProfile &&
+            !requiresCompleteSpeechInput(segmentationProfile) &&
+            prepared.text.trim()
               ? {
                   segments: prepareSpeechSegments(
                     prepared.text,

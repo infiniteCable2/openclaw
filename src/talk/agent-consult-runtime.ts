@@ -24,6 +24,7 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import { createNonExitingRuntime } from "../runtime.js";
 import type { ReplyToolAuthorityOverlay } from "../sessions/session-controller.contracts.js";
 import type { PreparedSpeechExpressionContext } from "../tts/expression-preparation.js";
+import { requiresCompleteSpeechInput } from "../tts/provider-types.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { hasDeliveryTargetFields, type DeliveryContext } from "../utils/delivery-context.shared.js";
 import { assertConsultModelSelectionUnlocked } from "./agent-consult-model-lock.js";
@@ -532,7 +533,9 @@ async function consultRealtimeVoiceAgentInternal(
         }
         params.speechExpressionContext?.assertCurrent();
       };
+      const completeInput = requiresCompleteSpeechInput(params.speechSegmentationProfile);
       const speechDelivery = createRealtimeVoiceConsultSpeechDelivery({
+        completeInput,
         runId,
         sessionId,
         abortSignal,
@@ -689,14 +692,16 @@ async function consultRealtimeVoiceAgentInternal(
               ? {
                   deliverCommentaryBlocks: spokenCommentaryEnabled,
                   blockReplyBreak: "text_end" as const,
-                  blockReplyChunking: {
-                    minChars: params.speechSegmentationProfile?.minChars ?? 48,
-                    maxChars: params.speechSegmentationProfile?.maxChars ?? 320,
-                    breakPreference: "sentence" as const,
-                    ...(params.speechSegmentationProfile
-                      ? { speech: params.speechSegmentationProfile }
-                      : {}),
-                  },
+                  blockReplyChunking: completeInput
+                    ? undefined
+                    : {
+                        minChars: params.speechSegmentationProfile?.minChars ?? 48,
+                        maxChars: params.speechSegmentationProfile?.maxChars ?? 320,
+                        breakPreference: "sentence" as const,
+                        ...(params.speechSegmentationProfile
+                          ? { speech: params.speechSegmentationProfile }
+                          : {}),
+                      },
                   onBlockReply: speechDelivery.onBlockReply,
                 }
               : {}),

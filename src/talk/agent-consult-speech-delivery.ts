@@ -61,6 +61,7 @@ export function createRealtimeVoiceConsultSpeechDelivery(params: {
   assertNotInterrupted(): void;
   onSpeakableText?: (event: RealtimeVoiceAgentConsultSpeechEvent) => void | Promise<void>;
   speakCommentary?: boolean;
+  completeInput?: boolean;
   speechExpressionContext?: RealtimeVoiceSpeechExpressionContext;
   speechExpressionCaptureOnly?: true;
   fallbackText?: string;
@@ -246,6 +247,8 @@ export function createRealtimeVoiceConsultSpeechDelivery(params: {
       }
       return;
     }
+    // Commentary above comes from a completed provider message. Ordinary blocks may be partial.
+    if (params.completeInput) return;
     const text = collectRealtimeVoiceAgentConsultVisibleText([payload]);
     if (!text) {
       return;
