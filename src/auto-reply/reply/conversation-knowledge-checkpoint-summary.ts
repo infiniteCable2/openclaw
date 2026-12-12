@@ -7,6 +7,8 @@ import type { AgentMessage } from "../../agents/runtime/index.js";
 import {
   minimumCheckpointBudget,
   CHECKPOINT_BUDGET_TOKENS,
+  CHECKPOINT_SECTIONS,
+  readCheckpointReplyText,
   CheckpointSummaryError,
   runCheckpointCompaction,
   type CheckpointReply,
@@ -131,6 +133,18 @@ export function planConversationKnowledgeCheckpointSummary(
   };
 }
 
+const checkpointHeadings = new Set(CHECKPOINT_SECTIONS.map((section) => "## " + section));
+
+function hasCheckpointContent(reply: CheckpointReply) {
+  const text = readCheckpointReplyText(reply);
+  return (
+    text?.split("\n").some((line) => {
+      const value = line.trim();
+      return value !== "" && value !== "(none)" && !checkpointHeadings.has(value);
+    }) === true
+  );
+}
+
 function completeSummary(summary: unknown): summary is string {
   return (
     typeof summary === "string" &&
@@ -188,57 +202,93 @@ export async function prepareConversationKnowledgeCheckpointSummary(
   if (summaryTokenBudget < minimumCheckpointBudget(false)) {
     return { kind: "deferred", reason: "summary-output-budget" };
   }
-  let summary: string;
-  try {
-    const result = await runCheckpointCompaction({
-      preparation: {
-        summaryTokenBudget,
-        firstKeptEntryId: plan.retainedContributionIds[0] ?? "",
-        messagesToSummarize: plan.messages,
-        turnPrefixMessages: [],
-        isSplitTurn: false,
-        tokensBefore: plan.estimatedTokensBefore,
-        previousSummary: params.previousSummary,
-        fileOps: createFileOps(),
-        settings: params.settings,
-      },
-      source: {
-        messages: params.contributions.slice(0, plan.messages.length).map(({ text }, index) => ({
-          ref: index + 1,
-          origin: "Inter-session input",
-          text,
-        })),
-        previousSummary: params.previousSummary,
-      },
-      toolNames: new Set(),
-      signal: native.signal,
-      cold: async (instruction, signal) => {
-        signal.throwIfAborted();
-        const messages = [...plan.messages, quoted(instruction)];
-        // Never credit a whole contribution after shortening its source to fit.
-        const cost = prepareCompactionBudgetPreflight({
-          messages,
-          contextTokenBudget: native.contextWindow,
-          reserveTokens: limit,
-          prompt: "",
-        });
-        if (cost.estimatedPromptTokens + limit > native.contextWindow) {
-          throw new Error("Complete checkpoint input exceeds model capacity");
-        }
-        return native.complete(convertToLlm(messages), limit, signal);
-      },
-    });
-    if (parseCompactionDetails(result.details)?.qualityDegraded) {
-      return { kind: "deferred", reason: "summary-unavailable" };
-    }
-    summary = result.summary;
-  } catch (error) {
+  const maxDepth = 4;
+  const maxRequests = 2 ** maxDepth;
+  let requests = 0;
+  const summarize = async (
+    start: number,
+    end: number,
+    previousSummary: string | undefined,
+    depth: number,
+  ): Promise<string | undefined> => {
     native.signal.throwIfAborted();
-    if (!(error instanceof CheckpointSummaryError)) {
-      throw error;
+    if (requests >= maxRequests) {
+      return undefined;
     }
-    return { kind: "deferred", reason: "summary-unavailable" };
-  }
+    const batch = plan.messages.slice(start, end);
+    let oversized = false;
+    let attempted = false;
+    try {
+      const result = await runCheckpointCompaction({
+        preparation: {
+          summaryTokenBudget,
+          firstKeptEntryId: plan.retainedContributionIds[0] ?? "",
+          messagesToSummarize: batch,
+          turnPrefixMessages: [],
+          isSplitTurn: false,
+          tokensBefore: plan.estimatedTokensBefore,
+          previousSummary,
+          fileOps: createFileOps(),
+          settings: params.settings,
+        },
+        source: {
+          messages: params.contributions.slice(start, end).map(({ text }, index) => ({
+            ref: start + index + 1,
+            origin: "Inter-session input",
+            text,
+          })),
+          previousSummary,
+        },
+        toolNames: new Set(),
+        signal: native.signal,
+        cold: async (instruction, signal) => {
+          signal.throwIfAborted();
+          const messages = [...batch, quoted(instruction)];
+          // Never credit a whole contribution after shortening its source to fit.
+          const cost = prepareCompactionBudgetPreflight({
+            messages,
+            contextTokenBudget: native.contextWindow,
+            reserveTokens: limit,
+            prompt: "",
+          });
+          if (cost.estimatedPromptTokens + limit > native.contextWindow) {
+            oversized = true;
+            throw new Error("Complete checkpoint input exceeds model capacity");
+          }
+          if (++requests > maxRequests) {
+            throw new Error("Checkpoint request budget exhausted");
+          }
+          attempted = true;
+          const reply = await native.complete(convertToLlm(messages), limit, signal);
+          if (reply.stopReason === "stop" && !hasCheckpointContent(reply)) {
+            throw new Error("Checkpoint response contains no summary content");
+          }
+          return reply;
+        },
+      });
+
+      native.signal.throwIfAborted();
+      if (
+        parseCompactionDetails(result.details)?.qualityDegraded ||
+        !completeSummary(result.summary)
+      ) {
+        return undefined;
+      }
+      return result.summary;
+    } catch (error) {
+      native.signal.throwIfAborted();
+      if (!(error instanceof CheckpointSummaryError)) {
+        throw error;
+      }
+      if (!oversized || attempted || end - start <= 1 || depth >= maxDepth) {
+        return undefined;
+      }
+      const middle = start + Math.floor((end - start) / 2);
+      const prefix = await summarize(start, middle, previousSummary, depth + 1);
+      return prefix ? summarize(middle, end, prefix, depth + 1) : undefined;
+    }
+  };
+  const summary = await summarize(0, plan.messages.length, params.previousSummary, 0);
   if (!completeSummary(summary)) {
     return { kind: "deferred", reason: "summary-unavailable" };
   }

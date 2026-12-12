@@ -44,6 +44,8 @@ export type SessionModelContextLimits = {
   from?: TranscriptEntryAnchor;
   /** Detached model views may omit result bodies; evidence and fork readers remain strict. */
   toolResultOverflow?: "omit";
+  /** Evidence readers cannot join a retained prompt to a suffix across a missing interval. */
+  requireContiguousTail?: boolean;
 };
 
 /** Compaction keeps the complete semantic window, independent of replay byte limits. */

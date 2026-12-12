@@ -911,6 +911,21 @@ describe("ready checkpoint recipient", () => {
     expect(cache.preparedRoot).toBeUndefined();
     expect(native.releaseGroup).toHaveBeenCalledOnce();
   });
+  it("excludes durable coverage before charging the recipient manifest", async () => {
+    const f = fixture();
+    const cache = createConversationKnowledgeSourceCache();
+    onTestFinished(() => cache.clear());
+    const id = conversationKnowledgeContributionId(reference);
+    native.inputs.mockImplementation(async () => ({
+      events: await native.scan(),
+      evidence: preparedRootEvidence,
+      retained: new Map([[id, { complete: true, coverage: "summary", nextOffset: 0 }]]),
+    }));
+    expect(await prepareRecipientConversationProjection(preparedParams(f, cache), [])).toBe(true);
+    expect(native.issue.mock.calls.flatMap(([, refs]) => refs)).toEqual([]);
+    expect(native.group).not.toHaveBeenCalled();
+    expect(cache.preparedPackets(1)).toHaveLength(0);
+  });
   it("defers an oversized canonical manifest to bounded ordinary preparation", async () => {
     const f = fixture(),
       cache = createConversationKnowledgeSourceCache(128);

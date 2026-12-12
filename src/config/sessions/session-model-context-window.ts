@@ -183,7 +183,11 @@ export function selectBoundedModelRequests(
   const turnStart = candidates.findLastIndex(
     ({ entry }) => entry.type === "message" && entry.message.role === "user",
   );
-  if (turnStart >= 0 && turnStart < candidates.length - selected.length) {
+  if (
+    !limits.requireContiguousTail &&
+    turnStart >= 0 &&
+    turnStart < candidates.length - selected.length
+  ) {
     const turnRequest = candidates[turnStart]!;
     const reserved =
       (sizes.get(turnRequest.entry) ?? readSizes([turnRequest]).get(turnRequest.entry)!) +

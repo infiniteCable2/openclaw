@@ -152,6 +152,14 @@ class NativeKnowledgeRootContributionGroup {
 Object.freeze(NativeKnowledgeRootContributionGroup);
 Object.freeze(NativeKnowledgeRootContributionGroup.prototype);
 export type { NativeKnowledgeRootContributionGroup };
+const eventSizes = new WeakMap<object, number>();
+function manifestHeaderBytes(
+  branch: ConversationKnowledgeBranch,
+  source: CapturedSessionEntryReadSource,
+) {
+  return Buffer.byteLength(JSON.stringify({ branch, source }));
+}
+
 class NativeKnowledgeRootEvidence {
   #branch: ConversationKnowledgeBranch;
   #source: CapturedSessionEntryReadSource;
@@ -173,6 +181,34 @@ class NativeKnowledgeRootEvidence {
     this.#assertCurrent = assertCurrent;
     this.#payload = payload;
     Object.freeze(this);
+  }
+
+  get manifestBytes() {
+    return (
+      manifestHeaderBytes(this.#branch, this.#source) +
+      this.#payload.byteLength +
+      this.#payload.events.length +
+      2
+    );
+  }
+
+  measureSelection(maxBytes: number) {
+    this.#assertCurrent();
+    const available = maxBytes - manifestHeaderBytes(this.#branch, this.#source) - 2;
+    const cost = (reference: ConversationKnowledgeReference) => {
+      const row = findEntry(this.#payload, this.#key(reference));
+      if (!row) {
+        throw new Error("Prepared contribution has no matching native root evidence");
+      }
+      const cached = eventSizes.get(row);
+      if (cached !== undefined) {
+        return cached;
+      }
+      const bytes = Buffer.byteLength(JSON.stringify(row.event)) + 1;
+      eventSizes.set(row, bytes);
+      return bytes;
+    };
+    return { available, cost };
   }
 
   #key(reference: ConversationKnowledgeReference) {
@@ -382,9 +418,7 @@ class PreparedKnowledgeRootCandidates {
     this.#branch = structuredClone(branch);
     this.#source = structuredClone(source);
     this.#payload = rootPayload(source, branch, events);
-    this.#byteLength = Buffer.byteLength(
-      JSON.stringify({ branch: this.#branch, source: this.#source }),
-    );
+    this.#byteLength = manifestHeaderBytes(this.#branch, this.#source);
     if (this.#byteLength + (sharedMetadata ? 0 : this.#payload.byteLength) > maxBytes) {
       throw new RangeError("Prepared root candidates exceed their bounded manifest");
     }

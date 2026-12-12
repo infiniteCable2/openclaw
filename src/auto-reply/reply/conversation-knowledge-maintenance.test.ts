@@ -184,7 +184,7 @@ describe("conversation knowledge native maintenance", () => {
   it("uses the foreground native hydration budget, not a custom catch-up cap", () => {
     expect(
       resolveConversationKnowledgeContextLimits({ ...run, contextTokenBudget: 1_000_000 }),
-    ).toEqual({ maxBytes: 8_000_000, maxEvents: 10_000 });
+    ).toEqual({ maxBytes: 16 * 1024 * 1024, maxEvents: 10_000 });
   });
 
   it("counts a deferred prospective observation without adding it to the transcript", async () => {
@@ -387,7 +387,7 @@ describe("conversation knowledge native maintenance", () => {
 
   it.each<EmbeddedAgentCompactResult>([
     { ok: true, compacted: false, reason: "skipped" },
-    { ok: true, compacted: true, result: { kind: "server-endpoint", tokensBefore: 100 } },
+    { ok: true, compacted: true, compactionKind: "context-engine", result: { tokensBefore: 100 } },
   ])(
     "accepts successful native maintenance without demanding a textual summary (%j)",
     async (result) => {

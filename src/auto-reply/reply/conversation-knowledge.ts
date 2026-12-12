@@ -28,6 +28,7 @@ import { SessionMutationFactsUnavailableError } from "../../gateway/session-shar
 import { unavailableConversationKnowledge } from "./conversation-knowledge-authority.js";
 import { admitRecipientConversationCheckpoint } from "./conversation-knowledge-checkpoint-recipient.js";
 import { createConversationKnowledgeIngestion } from "./conversation-knowledge-ingestion.js";
+import { selectPreparationWindow } from "./conversation-knowledge-preparation-window.js";
 import {
   createConversationKnowledgeSourceReader,
   observePreparedConversationKnowledgePackets,
@@ -303,20 +304,25 @@ async function prepareReplyConversationKnowledgeInMode(
       }
       return !firstMissing && !committedSnapshot;
     };
-    const receipts = selectConversationKnowledgeReceipts(
+    const selected = selectConversationKnowledgeReceipts(
       events,
       branch.sessionId,
       branch.sessionKey,
       mode,
       branch.lifecycleRevision,
     );
-    if (params.preparationOnly) {
-      // Definite retirements/incarnation changes must not leave obsolete staged
-      // slots ahead of every current candidate in the bounded prepared manifest.
-      params.sourceCache?.retainContributions(
-        new Set(receipts.map(conversationKnowledgeContributionId)),
-      );
-    }
+    const window =
+      params.preparationOnly && params.sourceCache
+        ? selectPreparationWindow({
+            receipts: selected,
+            cache: params.sourceCache,
+            evidence: inputs.evidence,
+            retained,
+            cursor: params.sourceCursor,
+            onOversize: (receipt) => gap(receipt, "source-range-over-capacity"),
+          })
+        : undefined;
+    const receipts = window?.receipts ?? selected;
     const observedPackets =
       params.readyOnly && params.sourceCache && params.retainInHistory
         ? await observePreparedConversationKnowledgePackets({
@@ -331,14 +337,17 @@ async function prepareReplyConversationKnowledgeInMode(
             ]),
           })
         : undefined;
-    const startIndex = params.sourceCursor
-      ? Math.max(
-          0,
-          receipts.findIndex(
-            (receipt) => conversationKnowledgeContributionId(receipt) === params.sourceCursor,
-          ),
-        )
-      : 0;
+    const startIndex =
+      window?.next && window.next === params.sourceCursor
+        ? receipts.length
+        : params.sourceCursor
+          ? Math.max(
+              0,
+              receipts.findIndex(
+                (receipt) => conversationKnowledgeContributionId(receipt) === params.sourceCursor,
+              ),
+            )
+          : 0;
     const sourceReader = createConversationKnowledgeSourceReader({
       branch,
       originalParticipant,
@@ -661,13 +670,21 @@ async function prepareReplyConversationKnowledgeInMode(
     params.assertCurrent();
     params.signal?.throwIfAborted();
     if (params.preparationOnly && params.sourceCache) {
-      publishPreparedConversationKnowledgeRoot({
-        branch,
-        audienceIdentity: targetFacts.audienceIdentity,
-        evidence: inputs.evidence,
-        receipts,
-        cache: params.sourceCache,
-      });
+      if (!nextSourceCursor && window?.next) {
+        nextSourceCursor = window.next;
+        preparationSaturated = params.sourceCache.preparedPackets(1).length > 0;
+      }
+      if (window?.oversized && !receipts.length) {
+        params.sourceCache.clearPreparedRoot();
+      } else {
+        publishPreparedConversationKnowledgeRoot({
+          branch,
+          audienceIdentity: targetFacts.audienceIdentity,
+          evidence: inputs.evidence,
+          receipts,
+          cache: params.sourceCache,
+        });
+      }
     }
     const combined = combineConversationKnowledge(parts);
     logConversationKnowledgeDiagnostic({

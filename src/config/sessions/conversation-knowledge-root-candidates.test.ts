@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { selectPreparationWindow } from "../../auto-reply/reply/conversation-knowledge-preparation-window.js";
 import { createConversationKnowledgeSourceCache } from "../../auto-reply/reply/conversation-knowledge-source-cache.js";
 import {
   prepareConversationKnowledgeSourceSelection,
   publishPreparedConversationKnowledgeRoot,
 } from "../../auto-reply/reply/conversation-knowledge-source-reader.js";
+import { conversationKnowledgeContributionId } from "./conversation-knowledge-identity.js";
 import {
   ConversationKnowledgeRootCache,
   readConversationKnowledgeRootSnapshot,
@@ -124,6 +126,13 @@ function fixture() {
     }
   };
   const reader: SessionEntryCohortReader = {
+    get identity() {
+      return {
+        key: source.databaseIdentity,
+        canonicalPath: source.path,
+        birthtime: source.databaseBirthtime,
+      };
+    },
     database: { agentId: branch.agentId, path: branch.storePath, env: {} },
     sessionKey: branch.sessionKey,
     logicalAgentId: branch.agentId,
@@ -600,6 +609,139 @@ describe("prepared native knowledge root candidates", () => {
     f.source.databaseIdentity = "replacement-native-owner";
     const replacement = await readConversationKnowledgeRoot({ ...f, assertCurrent() {} });
     expect(() => rebind(replacement.evidence)).toThrow("physical source");
+  });
+  it("leaves a single over-budget proof open without blocking its successor or spinning", async () => {
+    const f = fixture();
+    const later = { ...f.receipt, through: { ...f.receipt.through, entryId: "later", rawSeq: 4 } };
+    const receipts = [f.receipt, later];
+    boundary.reports.mockResolvedValue(
+      receipts.map((details, index) => ({
+        ...f.events[0],
+        id: "row-" + index,
+        details,
+        metadata: index === 0 ? "x".repeat(5000) : "",
+      })),
+    );
+    const { evidence } = await readConversationKnowledgeRoot({ ...f, assertCurrent() {} });
+    const cache = createConversationKnowledgeSourceCache(4096);
+    const onOversize = vi.fn();
+    const window = selectPreparationWindow({ cache, evidence, receipts, onOversize });
+    expect(window.receipts).toEqual([later]);
+    expect(window.next).toBeUndefined();
+    expect(window.oversized).toBe(true);
+    expect(onOversize).toHaveBeenCalledExactlyOnceWith(f.receipt);
+    cache.clear();
+  });
+  it("reserves the staged prefix and advances only after its durable consumption", async () => {
+    const f = fixture();
+    const receipts = Array.from({ length: 6 }, (_, index) => ({
+      ...f.receipt,
+      through: { ...f.receipt.through, entryId: "stage-" + index, rawSeq: index + 3 },
+    }));
+    boundary.reports.mockResolvedValue(
+      receipts.map((details, index) => ({ ...f.events[0], id: "stage-row-" + index, details })),
+    );
+    const { evidence } = await readConversationKnowledgeRoot({ ...f, assertCurrent() {} });
+    const cache = createConversationKnowledgeSourceCache(4096);
+    const first = selectPreparationWindow({ cache, evidence, receipts });
+    expect(first.next).toBeDefined();
+    expect(first.receipts.length).toBeGreaterThan(0);
+    for (const receipt of first.receipts) {
+      expect(
+        cache.stage(conversationKnowledgeContributionId(receipt), 0, {
+          part: {
+            origin: receipt.origin,
+            text: "Ready",
+            complete: true,
+            nextOffset: undefined,
+            frontier: undefined,
+          },
+          version: {
+            generation: receipt.through.generation,
+            rawSeq: receipt.through.rawSeq,
+            updatedAt: 1,
+          },
+          through: receipt.through,
+        }),
+      ).toBe(true);
+    }
+    const waiting = selectPreparationWindow({ cache, evidence, receipts, cursor: first.next });
+    expect(waiting).toEqual(first);
+    const retained = new Map(
+      first.receipts.map((r) => [
+        conversationKnowledgeContributionId(r),
+        { complete: true, nextOffset: 5 },
+      ]),
+    );
+    const resumed = selectPreparationWindow({
+      cache,
+      evidence,
+      receipts,
+      cursor: first.next,
+      retained,
+    });
+    expect(conversationKnowledgeContributionId(resumed.receipts[0]!)).toBe(first.next);
+    expect(cache.preparedPackets(1)).toEqual([]);
+    cache.clear();
+  });
+  it("bounds pending proof windows and resumes after exact, non-contiguous summary coverage", async () => {
+    const f = fixture();
+    const receipts = Array.from({ length: 33 }, (_, index) => ({
+      ...f.receipt,
+      through: { ...f.receipt.through, entryId: `event-${index}`, rawSeq: index + 3 },
+    }));
+    boundary.reports.mockResolvedValue(
+      receipts.map((details, index) => ({ ...f.events[0], id: `report-${index}`, details })),
+    );
+    const { evidence } = await readConversationKnowledgeRoot({ ...f, assertCurrent() {} });
+    const cache = createConversationKnowledgeSourceCache(4096);
+    const ids = receipts.map(conversationKnowledgeContributionId);
+    const retained = new Map<
+      string,
+      { complete: boolean; nextOffset: number; coverage?: "summary" }
+    >();
+    for (const i of [0, 2, 4, 30]) {
+      retained.set(ids[i]!, { complete: true, nextOffset: 0, coverage: "summary" });
+    }
+    retained.set(ids[1]!, { complete: false, nextOffset: 42 });
+    retained.set(ids[5]!, { complete: true, nextOffset: 12 });
+    const seen: string[] = [];
+    const expected = ids.filter((id) => !retained.get(id)?.complete);
+    let cursor: string | undefined;
+    do {
+      const window = selectPreparationWindow({ cache, evidence, receipts, retained, cursor });
+      const selected = window.receipts.map(conversationKnowledgeContributionId);
+      expect(selected.length).toBeGreaterThan(0);
+      expect(selected[0]).toBe(expected[seen.length]);
+      const manifest = publishPreparedConversationKnowledgeRoot({
+        cache,
+        evidence,
+        branch: f.branch,
+        receipts: window.receipts,
+        audienceIdentity: "private",
+      });
+      expect(manifest.byteLength).toBeLessThanOrEqual(4096);
+      const rebound = await readPreparedConversationKnowledgeRoot({
+        ...f,
+        manifest,
+        assertCurrent() {},
+      });
+      expect(
+        selectConversationKnowledgeReceipts(rebound, f.branch.sessionId).map(
+          conversationKnowledgeContributionId,
+        ),
+      ).toEqual(selected);
+      for (const id of selected) {
+        retained.set(id, { complete: true, nextOffset: 55 });
+      }
+      seen.push(...selected);
+      cursor = window.next;
+    } while (cursor);
+    expect(seen).toEqual(expected);
+    expect(selectPreparationWindow({ cache, evidence, receipts, retained }).receipts).toHaveLength(
+      0,
+    );
+    cache.clear();
   });
   it("shares an exact immutable checkpoint scope while retaining native recipient custody", async () => {
     const f = fixture();

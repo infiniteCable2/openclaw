@@ -146,6 +146,13 @@ it("keeps the current turn's request when its tool frames exceed the byte cap, n
       maxEvents: 100,
     }).map(({ entry }) => entry.seq),
   ).toEqual([0, 3, 4, 5]);
+  expect(
+    selectBoundedModelRequests(requests, sizing([100, 50, 600, 50, 600, 50]), {
+      maxBytes: 1000,
+      maxEvents: 100,
+      requireContiguousTail: true,
+    }).map(({ entry }) => entry.seq),
+  ).toEqual([3, 4, 5]);
   // A displaced result whose call precedes the request cannot ride along without that call.
   const displaced = [
     requests[0]!,

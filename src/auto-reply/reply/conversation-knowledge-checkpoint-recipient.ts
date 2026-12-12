@@ -24,6 +24,7 @@ import { SessionMutationFactsUnavailableError } from "../../gateway/session-shar
 import { preparePersonalConversationContributionGroup } from "../../gateway/session-transcript-personal-read.js";
 import { prepareTranscriptReadAuthority } from "../../gateway/session-transcript-read-authority.js";
 import type { PreparedConversationKnowledgeRootCheckpoint } from "./conversation-knowledge-checkpoint-owner.js";
+import { selectPreparationWindow } from "./conversation-knowledge-preparation-window.js";
 import type { PreparedConversationKnowledgePacket } from "./conversation-knowledge-source-cache.js";
 import { checkpointReadCustody } from "./conversation-knowledge-source-custody.js";
 import {
@@ -85,22 +86,25 @@ export async function prepareRecipientConversationProjection(
     check();
     params.signal?.throwIfAborted();
     const { events, retained } = inputs;
-    const current = selectConversationKnowledgeReceipts(
-      events,
-      branch.sessionId,
-      branch.sessionKey,
-      "branches",
-      branch.lifecycleRevision,
-    ).filter(
-      (reference) =>
-        !cache.preparedCheckpoint?.coverage.has(conversationKnowledgeContributionId(reference)),
-    );
     if (cache.consumptionRevision !== epoch) {
       return false;
     }
-    // Shared reuse must retire obsolete slots just like fallback preparation,
-    // otherwise an old incarnation can hold the bounded cache indefinitely.
-    cache.retainContributions(new Set(current.map(conversationKnowledgeContributionId)));
+    const window = selectPreparationWindow({
+      receipts: selectConversationKnowledgeReceipts(
+        events,
+        branch.sessionId,
+        branch.sessionKey,
+        "branches",
+        branch.lifecycleRevision,
+      ),
+      cache,
+      evidence: inputs.evidence,
+      retained,
+    });
+    if (window.next || window.oversized) {
+      return false;
+    }
+    const current = window.receipts;
     const shared = new Map(
       tail.map((item) => [conversationKnowledgeContributionId(item.reference), item]),
     );

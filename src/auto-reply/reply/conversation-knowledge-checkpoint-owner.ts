@@ -486,6 +486,11 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
           await acquireModel();
         }
         if (!planning!.value.settings.enabled) {
+          log.debug("Related-history checkpoint deferred", {
+            stage: "disabled",
+            reason: "disabled",
+            contributions: contributions.length,
+          });
           return false;
         }
         // Hydrate the complete available tail once, then run the native planner
@@ -496,6 +501,11 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
           previousSummary: previous?.summary,
         });
         if (plan.kind !== "ready") {
+          log.debug("Related-history checkpoint deferred", {
+            stage: "plan",
+            reason: plan.kind === "deferred" ? plan.reason : plan.kind,
+            contributions: contributions.length,
+          });
           return false;
         }
         for (const [index, contribution] of contributions.entries()) {
@@ -523,6 +533,11 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
         });
         check();
         if (candidate.kind !== "candidate") {
+          log.debug("Related-history checkpoint deferred", {
+            stage: "summary",
+            reason: candidate.kind === "deferred" ? candidate.reason : candidate.kind,
+            contributions: contributions.length,
+          });
           return false;
         }
         const checkpoint = createConversationKnowledgeCheckpoint({

@@ -24,9 +24,14 @@ import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 
 export const CONVERSATION_KNOWLEDGE_REPORT = "openclaw.conversation-knowledge.v1";
 export const CONVERSATION_UTTERANCE_REPORT = "openclaw.conversation-utterance.v1";
-export const CONVERSATION_KNOWLEDGE_LIMITS = Object.freeze({ maxBytes: 48_000, maxEvents: 96 });
+export const CONVERSATION_KNOWLEDGE_LIMITS = Object.freeze({
+  maxBytes: 48_000,
+  maxEvents: 96,
+  requireContiguousTail: true,
+});
 export const CONVERSATION_KNOWLEDGE_SOURCE_LIMITS = Object.freeze({
   maxBytes: 64 * 1024 * 1024,
+  requireContiguousTail: true,
   maxEvents: 10_000,
 });
 const MAX_SOURCE_CHARS = 4_000;

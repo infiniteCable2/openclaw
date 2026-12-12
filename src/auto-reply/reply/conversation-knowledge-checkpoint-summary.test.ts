@@ -131,6 +131,102 @@ describe("native root checkpoint summary adapter", () => {
     });
     expect(params.native.complete).toHaveBeenCalledTimes(2);
   });
+  function largeFixture() {
+    const params = fixture();
+    params.budget.contextTokenBudget = 32_000;
+    params.native.contextWindow = 32_000;
+    params.contributions = Array.from({ length: 9 }, (_, i) => ({
+      contributionId: String(i),
+      complete: true as const,
+      text: "Entry " + i + " " + "x".repeat(22000),
+    }));
+    return params;
+  }
+  it("carries a validated checkpoint across whole batches in order and into the next compaction", async () => {
+    const params = largeFixture();
+    const result = await prepareConversationKnowledgeCheckpointSummary(params);
+    expect(result.kind).toBe("candidate");
+    if (result.kind !== "candidate") {
+      throw new Error("Expected candidate");
+    }
+    const calls = params.native.complete.mock.calls;
+    expect(calls.length).toBeGreaterThan(1);
+    expect(calls.flatMap(([input]) => input.slice(0, -1))).toEqual(
+      params.contributions
+        .slice(0, -1)
+        .map(({ text }) => expect.objectContaining({ content: text })),
+    );
+    expect(result.retainedContributionIds).toEqual(["8"]);
+    for (const [request] of calls.slice(1)) {
+      expect(JSON.stringify(request.at(-1))).toContain("Preserve the decisions.");
+    }
+    const next = largeFixture();
+    next.previousSummary = result.summary;
+    next.contributions = next.contributions.map((c, i) => ({
+      ...c,
+      contributionId: String(i + 8),
+    }));
+    const second = await prepareConversationKnowledgeCheckpointSummary(next);
+    expect(second).toMatchObject({
+      kind: "candidate",
+      coveredContributionIds: next.contributions.slice(0, -1).map((c) => c.contributionId),
+    });
+    expect(JSON.stringify(next.native.complete.mock.calls[0]![0].at(-1))).toContain(
+      "Preserve the decisions.",
+    );
+  });
+  it("withholds the entire checkpoint when the next batch has no usable answer", async () => {
+    const params = largeFixture();
+    params.native.complete
+      .mockResolvedValueOnce(reply(checkpointText({ Goal: "Retain the first half." })))
+      .mockResolvedValue(reply(""));
+    expect(await prepareConversationKnowledgeCheckpointSummary(params)).toEqual({
+      kind: "deferred",
+      reason: "summary-unavailable",
+    });
+    expect(params.native.complete).toHaveBeenCalledTimes(3);
+  });
+  it("does not replace a real checkpoint with an empty outline and automatic quotes", async () => {
+    const params = fixture();
+    params.native.complete.mockResolvedValue(reply(checkpointText()));
+    expect(await prepareConversationKnowledgeCheckpointSummary(params)).toMatchObject({
+      kind: "deferred",
+      reason: "summary-unavailable",
+    });
+    expect(params.previousSummary).toBe("An earlier retained decision.");
+  });
+  it("never asks for a replacement checkpoint without a new whole prefix", async () => {
+    const params = fixture();
+    params.previousSummary = checkpointText({ Goal: "a".repeat(9000) });
+    params.contributions = [];
+    expect(await prepareConversationKnowledgeCheckpointSummary(params)).toEqual({
+      kind: "deferred",
+      reason: "no-whole-prefix",
+    });
+    expect(params.native.complete).not.toHaveBeenCalled();
+  });
+  it("stops a split checkpoint when authority ends between requests", async () => {
+    const params = largeFixture();
+    const abort = new AbortController();
+    params.native.signal = abort.signal;
+    params.native.complete.mockImplementationOnce(async () => {
+      abort.abort(new Error("Authority revoked"));
+      return reply(checkpointText({ Goal: "Valid prefix." }));
+    });
+    await expect(prepareConversationKnowledgeCheckpointSummary(params)).rejects.toThrow(
+      "Authority revoked",
+    );
+    expect(params.native.complete).toHaveBeenCalledOnce();
+  });
+  it("allows a real answer after a structurally valid but empty outline", async () => {
+    const params = fixture();
+    params.native.complete.mockResolvedValueOnce(reply(checkpointText()));
+    expect(await prepareConversationKnowledgeCheckpointSummary(params)).toMatchObject({
+      kind: "candidate",
+      summary: expect.stringContaining("Preserve the decisions."),
+    });
+    expect(params.native.complete).toHaveBeenCalledTimes(2);
+  });
   it("does not grant coverage for an oversized contribution", async () => {
     const params = fixture();
     params.contributions[0]!.text = "x".repeat(900_000);

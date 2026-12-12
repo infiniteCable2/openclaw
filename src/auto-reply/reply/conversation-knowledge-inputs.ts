@@ -127,6 +127,10 @@ export async function readConversationKnowledgeInputs(params: {
     const view = await readConversationKnowledgeRootView(params);
     const current = await readVersion(target);
     if (isDeepStrictEqual(version, current)) {
+      if (view.evidence && view.evidence.manifestBytes > cache.maxPreparedRootBytes) {
+        logInputRoot("manifest-budget-refused");
+        return view;
+      }
       try {
         const manifest = issuePreparedKnowledgeRootCandidates(
           view.evidence,
