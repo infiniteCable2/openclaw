@@ -234,6 +234,15 @@ describe("sendMessageMatrix durable delivery", () => {
     fs.rmSync(stateDir, { recursive: true, force: true });
   });
 
+  it("trims trailing whitespace once before splitting a Matrix message", async () => {
+    resolveTextChunkLimitMock.mockReturnValue(20);
+    chunkMarkdownTextWithModeMock.mockImplementation(splitTextAtLimit);
+    const text = "one two three four  five six";
+    await send(`${text}  \n`);
+    expect(chunkMarkdownTextWithModeMock).toHaveBeenCalledWith(text, 20, "length");
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+  });
+
   it("dispatches fractional BMP and astral limits through the real send path", async () => {
     chunkMarkdownTextWithModeMock.mockImplementation((text) => Array.from(text));
     for (const [limit, text, bodies] of [
@@ -461,6 +470,14 @@ describe("sendMessageMatrix media", () => {
     { name: "edited AAC audio", mediaTicks: 26_624, edits: [24_000], voice: false, duration: 500 },
     { name: "edited AAC voice", mediaTicks: 26_624, edits: [24_000], voice: true, duration: 500 },
     {
+      name: "edited AAC voice without waveform",
+      mediaTicks: 26_624,
+      edits: [24_000],
+      voice: true,
+      duration: 500,
+      waveformFails: true,
+    },
+    {
       name: "two AAC tracks",
       mediaTicks: 26_624,
       edits: [24_000, 25_200],
@@ -468,22 +485,32 @@ describe("sendMessageMatrix media", () => {
       duration: 555,
     },
     { name: "unedited AAC", mediaTicks: 14_336, edits: [undefined], voice: false, duration: 299 },
-  ])("reports the duration of $name", async ({ mediaTicks, edits, voice, duration }) => {
-    const buffer = makeAacTimingFixture(mediaTicks, edits);
-    const original = Buffer.from(buffer);
-    loadOutboundMediaFromUrlMock.mockResolvedValueOnce({
-      buffer,
-      fileName: "clip.m4a",
-      contentType: "audio/mp4",
-      kind: "audio",
-    });
-    mediaKindFromMimeMock.mockReturnValue("audio");
-    await send("", { mediaUrl: "clip.m4a", audioAsVoice: voice });
-    expect(uploadContent.mock.calls).toEqual([[original, "audio/mp4", "clip.m4a"]]);
-    const content = sentContent();
-    expect(content).toMatchObject({ msgtype: "m.audio", info: { duration } });
-    expect(content["org.matrix.msc1767.audio"]).toEqual(voice ? { duration } : undefined);
-  });
+  ])(
+    "reports the duration of $name",
+    async ({ mediaTicks, edits, voice, duration, waveformFails }) => {
+      if (waveformFails) {
+        getAudioWaveformMock.mockRejectedValueOnce(new Error("decoder unavailable"));
+      }
+      const buffer = makeAacTimingFixture(mediaTicks, edits);
+      const original = Buffer.from(buffer);
+      loadOutboundMediaFromUrlMock.mockResolvedValueOnce({
+        buffer,
+        fileName: "clip.m4a",
+        contentType: "audio/mp4",
+        kind: "audio",
+      });
+      mediaKindFromMimeMock.mockReturnValue("audio");
+      await send("", { mediaUrl: "clip.m4a", audioAsVoice: voice });
+      expect(uploadContent.mock.calls).toEqual([[original, "audio/mp4", "clip.m4a"]]);
+      const content = sentContent();
+      expect(content).toMatchObject({ msgtype: "m.audio", info: { duration } });
+      expect(content["org.matrix.msc3245.voice"]).toEqual(voice ? {} : undefined);
+      expect(getAudioWaveformMock).toHaveBeenCalledTimes(voice ? 1 : 0);
+      expect(content["org.matrix.msc1767.audio"]).toEqual(
+        voice ? { duration, ...(waveformFails ? {} : { waveform: [1, 512, 1024] }) } : undefined,
+      );
+    },
+  );
 
   it.each([false, true])(
     "uses the correct image and thumbnail payload (encrypted=%s)",

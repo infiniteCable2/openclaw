@@ -29,8 +29,26 @@ export function registerMatrixFormattedChunkTests(
       const markdown = `\`<ins>\` \\<u> [x](https://example.test "literal <u>") ${"plain ".repeat(8)}`;
       const chunks = chunksFor(markdown, 20);
 
-      expect(chunks.join("")).toBe(markdown.trim());
+      expect(chunks).toHaveLength(Math.ceil(markdown.length / 20));
+      expect(chunks.every((chunk) => chunk.length <= 20)).toBe(true);
+      expect(chunks.join("")).toBe(markdown);
       expect(chunks.join("")).not.toContain("</u>");
+    });
+
+    it("preserves ordinary links and balances real underlines across chunks", () => {
+      const link = "[docs](https://example.test)";
+      const [first = "", ...rest] = chunksFor(
+        `${link} <u>${"word ".repeat(12).trim()}</u>`,
+        link.length + 15,
+      );
+      expect(markdownToMatrixHtml(first)).toContain('<a href="https://example.test">docs</a>');
+      expect(first).toContain(link);
+      expect(first).toContain("<u>");
+      expect(first).toMatch(/<\/u>$/u);
+      expect(rest.length).toBeGreaterThan(0);
+      for (const chunk of rest) {
+        expect(chunk).toMatch(/^<u>.+<\/u>$/u);
+      }
     });
 
     it("keeps spoiler and underline nesting valid across chunks", () => {
