@@ -33,13 +33,14 @@ import { prepareSessionIdentityPublication } from "./session-accessor.sqlite-ide
 import { kickSessionEntryMaintenanceAfterWrite } from "./session-accessor.sqlite-maintenance-kick.js";
 import { createFallbackSessionEntry } from "./session-accessor.sqlite-normalize.js";
 import {
+  captureSqliteSessionWriteEnvironment,
   resolveSqliteScope,
   resolveSqliteTranscriptArchiveDirectory,
   runExclusiveSqliteSessionWrite,
   toDatabaseOptions,
+  withPreparedSqliteScope,
   type ResolvedSqliteScope,
 } from "./session-accessor.sqlite-scope.js";
-import { withPreparedSqliteWriteScope } from "./session-accessor.sqlite-write-scope.js";
 import type { SessionEntryListScope } from "./session-accessor.types.js";
 import { patchSessionActorEntryInScope } from "./session-actor-entry-adapter.js";
 import { getSessionActorStorageBinding } from "./session-actor-storage-binding.js";
@@ -98,8 +99,6 @@ export {
   loadExactSessionEntryCandidates,
   loadSessionEntry,
 } from "./session-accessor.sqlite-entry-admitted-read.js";
-
-export { loadSessionEntryReadOnlyResultInScope } from "./session-accessor.sqlite-exact-read.js";
 
 /** Lists session entries from the additive SQLite session store. */
 export function listSessionEntryRows(scope: SessionEntryListScope = {}): SessionEntrySummary[] {
@@ -210,7 +209,7 @@ async function patchSessionEntryInScope(
     return (await memory).entry;
   }
   const storePath = resolveSessionStorePathForScope(scope);
-  return withPreparedSqliteWriteScope(
+  return withPreparedSqliteScope(
     scope,
     (resolved, sharedWriteReserved) => {
       if (databaseAgentId) {
@@ -241,6 +240,7 @@ async function patchSessionEntryInScope(
       });
     },
     options.signal,
+    true,
   );
 }
 
@@ -316,12 +316,12 @@ async function patchSessionEntryTargetInScope(
     ? patch({
         agentId: scope.agentId ?? source.agentId,
         databaseAgentId: source.agentId,
-        env: scope.env,
+        env: captureSqliteSessionWriteEnvironment(scope.env),
         path: source.path,
         ownerStorePath: source.path,
         sessionKey: "",
       })
-    : withPreparedSqliteWriteScope(target, patch, options.signal);
+    : withPreparedSqliteScope(target, patch, options.signal, true);
 }
 
 /** Callback and fixed-operation patches share source custody, FIFO, and commit publication. */
@@ -719,7 +719,7 @@ export async function updateSessionLastRouteInScope(
       creation: { ...buildInboundSessionCreationStamp(params.ctx), ...creation.patch(undefined) },
     },
     {
-      // Route updates must not refresh activity timestamps (#49515).
+      // Route updates must not refresh activity timestamps.
       preserveActivity: true,
       ...commitGuard,
       workerGuard: {

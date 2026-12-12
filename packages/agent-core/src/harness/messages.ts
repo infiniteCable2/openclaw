@@ -189,6 +189,9 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
         content: message.content,
         timestamp: message.timestamp,
         operatorMessage: { turnScoped },
+        ...(getOpenClawSystemUpdateKind(message) === "runtime-context"
+          ? { runtimeContext: {} }
+          : {}),
       });
       return;
     }
@@ -197,12 +200,18 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
         ? normalizeCompactionSummaryTimestamp(message.timestamp)
         : message.timestamp;
     if (isRuntimeContextCarrier(message)) {
+      const cachePolicy =
+        "cacheCheckpoint" in message && message.cacheCheckpoint === false
+          ? { cacheCheckpoint: false as const }
+          : {};
+
       if (content.some((block) => block.type === "image")) {
         llmMessages.push({
           role: "user",
           content,
           timestamp,
           runtimeContextCarrier: true,
+          ...cachePolicy,
         });
         return;
       }
@@ -222,6 +231,7 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
         timestamp,
         runtimeContext: {},
         runtimeContextCarrier: true,
+        ...cachePolicy,
       });
     } else {
       llmMessages.push({ role: "user", content, timestamp, synthetic: true });

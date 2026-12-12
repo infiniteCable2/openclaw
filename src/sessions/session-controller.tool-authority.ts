@@ -222,6 +222,7 @@ type OperationToolAuthority = Pick<
   | "setAutomaticFallbackRoute"
   | "personalToolParticipants"
   | "requesterPrincipalKey"
+  | "questionAnswerPrincipalKey"
 > & {
   bindBackendFingerprint(fingerprint: string | undefined): void;
   bindAttemptSnapshot(snapshot: ReplyToolAuthoritySnapshot): Promise<() => void>;
@@ -369,6 +370,9 @@ export function createReplyOperationToolAuthority(lifecycle: {
   const result: OperationToolAuthority = {
     get requesterPrincipalKey() {
       return snapshot?.requesterPrincipalKey;
+    },
+    get questionAnswerPrincipalKey() {
+      return snapshot?.questionAnswerPrincipalKey;
     },
     get personalToolParticipants() {
       return participants;

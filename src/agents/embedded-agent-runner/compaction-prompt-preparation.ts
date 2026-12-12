@@ -1,4 +1,3 @@
-import { resolveCompactionReplayEligibility } from "@openclaw/ai/transports";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-settings.js";
 import { createCompactionRequestBudget } from "../sessions/compaction/request-budget.js";
@@ -17,11 +16,10 @@ export function prepareCompactionForegroundAdmission(input: {
   sessionManager: SessionManager;
   settingsManager: SettingsManager;
   systemPrompt: string;
-  compactionReplayEnabled: boolean;
   assertActive: () => void;
 }) {
-  const { runtime, session, compactionReplayEnabled, assertActive } = input;
-  const { params, effectiveModel, effectiveWorkspace } = runtime;
+  const { runtime, session, assertActive } = input;
+  const { params, effectiveWorkspace } = runtime;
   const foreground = params.budgetPreflight;
   if (!foreground) {
     return { skipCompaction: false };
@@ -49,21 +47,9 @@ export function prepareCompactionForegroundAdmission(input: {
     contextTokenBudget: foreground.contextTokenBudget,
     reserveTokens: foregroundSettings.getCompactionReserveTokens(),
     toolSchemaTokens: estimateToolSchemaTokenPressure(session.agent.state.tools),
-    replay: {
-      model: foreground.model,
-      sessionId: params.sessionId,
-      enabled:
-        foreground.model.provider === effectiveModel.provider &&
-        foreground.model.id === effectiveModel.id
-          ? compactionReplayEnabled
-          : resolveCompactionReplayEligibility(foreground.model, {
-              extraParams: params.runtimePlan?.transport.extraParams,
-              apiKey: params.resolvedApiKey,
-            }),
-    },
   });
   assertActive();
-  const outgoingPressure = pressure.compactionReplay ?? pressure;
+  const outgoingPressure = pressure;
   // A truncate-only route has not applied its prospective reduction yet and is
   // not admission. Replay's outgoing window, rather than raw diagnostics, owns fit.
   const fits = outgoingPressure.route === "fits" && outgoingPressure.overflowTokens <= 0;

@@ -21,6 +21,7 @@ import {
   resolveThreadBindingIdleTimeoutMsForChannel,
   resolveThreadBindingMaxAgeMsForChannel,
 } from "openclaw/plugin-sdk/thread-bindings-runtime";
+import { registerMatrixRoomToolPolicyProjection } from "../../channel-policy-state.js";
 import { getMatrixRuntime, getMatrixRuntimeLifecycle } from "../../runtime.js";
 import type {
   CoreConfig,
@@ -113,7 +114,8 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
     return;
   }
   const core = getMatrixRuntime();
-  let cfg = core.config.current() as CoreConfig;
+  const accountPolicyCfg = core.config.current() as CoreConfig;
+  let cfg = accountPolicyCfg;
   if (cfg.channels?.["matrix"]?.enabled === false) {
     return;
   }
@@ -214,6 +216,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
     baseUrl: auth.homeserver,
     statusSink: opts.setStatus,
   });
+  let disposeToolPolicyProjection = () => {};
   let cleanedUp = false;
   let cleanupPromise: Promise<void> | null = null;
   let client: MatrixClient | null = null;
@@ -243,6 +246,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
     }
     cleanedUp = true;
     directTracker?.dispose();
+    disposeToolPolicyProjection();
     cleanupPromise = (async () => {
       try {
         await rtcController?.stop({ waitForCleanup: true });
@@ -372,6 +376,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       monitorSetupClosed = true;
       rootPreparation?.abort();
       directTracker?.dispose();
+      disposeToolPolicyProjection();
       monitorTaskRunner.close();
     },
     detachListeners: () => {
@@ -409,6 +414,14 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       ? AbortSignal.any([opts.abortSignal, clientLease.abortSignal])
       : clientLease.abortSignal;
     clientLease.registerMonitorRetirement(monitorRetirement);
+    if (!monitorSetupClosed && !monitorLifecycleSignal.aborted) {
+      disposeToolPolicyProjection = registerMatrixRoomToolPolicyProjection({
+        cfg: accountPolicyCfg,
+        accountId: effectiveAccountId,
+        source: accountConfig,
+        rooms: roomsConfig,
+      });
+    }
     client.on("sync.state", onSyncLifecycleState);
     client.on("sync.unexpected_error", onUnexpectedSyncError);
     client.on("sync.state", onSyncState);
@@ -631,6 +644,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       accountId: effectiveAccountId,
       client,
       startupMs,
+      shouldAwaitDecryption: handleRoomMessage.shouldAwaitDecryption,
       dispatch: (roomId, event, lifecycle) =>
         monitorTaskRunner.runTask(() => handleRoomMessage(roomId, event, lifecycle)),
       onError: (error) => logger.warn("matrix ingress failed", { error: String(error) }),

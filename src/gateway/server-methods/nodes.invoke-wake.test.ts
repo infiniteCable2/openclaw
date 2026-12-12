@@ -1921,4 +1921,3 @@ describe("node.invoke APNs wake path", () => {
     expect((await pendingPayload(nodeId)).actions).toHaveLength(1);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

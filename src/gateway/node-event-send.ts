@@ -6,7 +6,10 @@ import type { NodeRunnerRegistrySession } from "./node-runner-inventory-runtime.
 import type { NodeEventTransport, NodeSession } from "./node-session.types.js";
 import { MAX_BUFFERED_BYTES, WEBSOCKET_OPEN_READY_STATE } from "./server-constants.js";
 import { closeGatewayTransportWithGrace } from "./server/connection-transport-close.js";
-import type { GatewayConnectionTransport } from "./server/connection-transport.js";
+import type {
+  GatewayConnectionTransport,
+  GatewayFrameWriteObserver,
+} from "./server/connection-transport.js";
 
 export type NodeInvokeDispatch = {
   deadlineAtMs?: number;
@@ -35,6 +38,7 @@ export function sendNodeSessionEvent(
   params: NodeSessionEventTarget & {
     payload: unknown;
     invoke?: NodeInvokeDispatch;
+    observeWrite?: GatewayFrameWriteObserver;
   },
 ): boolean {
   const { node, event, payload, eventTransport, invoke } = params;
@@ -49,6 +53,7 @@ export function sendNodeSessionEvent(
     event,
     () => serializeNodeEvent(event, payload),
     invoke,
+    params.observeWrite,
   );
 }
 
@@ -78,6 +83,7 @@ export function sendNodeWebSocketEvent(
   event: string,
   serialize: () => string,
   invoke?: NodeInvokeDispatch,
+  observeWrite?: GatewayFrameWriteObserver,
 ): boolean {
   // ws.send() does not throw after entering CLOSING; it only accounts unsent bytes.
   if (socket.readyState !== WEBSOCKET_OPEN_READY_STATE) {
@@ -93,6 +99,7 @@ export function sendNodeWebSocketEvent(
     closeGatewayTransportWithGrace(socket, 1008, "slow consumer");
     return false;
   }
+  let onWritten: ReturnType<GatewayFrameWriteObserver> | undefined;
   try {
     const frame = Buffer.from(serialize());
     let wireBytes: number | void;
@@ -102,11 +109,13 @@ export function sendNodeWebSocketEvent(
       }
       wireBytes = socket.sendNodeInvoke(frame, invoke.deadlineAtMs, invoke.isAuthorized);
     } else {
-      wireBytes = socket.send(frame, { binary: false });
+      onWritten = observeWrite?.(frame.byteLength);
+      wireBytes = socket.send(frame, { binary: false }, onWritten);
     }
     socket.recordEventSent?.(event, frame, undefined, undefined, wireBytes);
     return true;
-  } catch {
+  } catch (error) {
+    onWritten?.(error instanceof Error ? error : new Error("WebSocket send failed"));
     return false;
   }
 }

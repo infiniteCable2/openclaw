@@ -22,7 +22,7 @@ import { buildModelDecision, runCliEntry, runProviderEntry } from "./runner.entr
 export async function runAttachmentEntries(
   params: Omit<
     Parameters<typeof runProviderEntry>[0],
-    "entry" | "attachmentIndex" | "secretOwnerId"
+    "entry" | "attachmentIndex" | "configuredModelIndex" | "secretOwnerId"
   > & {
     ctx: MsgContext;
     attachment: MediaAttachment;
@@ -75,6 +75,7 @@ export async function runAttachmentEntries(
               entry,
               attachmentIndex,
               speechInput: params.attachment.speechInput === true,
+              configuredModelIndex: candidate.configuredModelIndex,
               secretOwnerId: candidate.secretOwnerId,
             });
       assertMediaExecutionCurrent(params.execution);

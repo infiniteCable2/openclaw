@@ -116,6 +116,12 @@ it.each([
     const target = { agentId: "main", sessionKey: key, storePath: "/unused" };
     recordAcceptedSessionParticipantInput({ ...context }, target);
     recordAcceptedSessionParticipantInput(context, target);
+    // Our host rejects the participant binding on mismatched routes. The
+    // original admission may not follow a plugin to a different session.
+    if (scenario === "retargeted") {
+      recordAcceptedSessionParticipantInput(context, { ...target, sessionKey: "agent:main:other" });
+      expect(readEvidence(context)).toBeUndefined();
+    }
     if (scenario === "qualified" || scenario === "mixed") {
       expect(recordParticipant.mock.calls).toEqual(
         identities

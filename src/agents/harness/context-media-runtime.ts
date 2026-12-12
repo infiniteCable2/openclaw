@@ -9,6 +9,7 @@ import {
   isVideoMediaFact,
   readPersistedMediaFacts,
 } from "../../media/media-facts.js";
+import { sessionMediaLocalRoots } from "../../media/session-media-local-roots.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import {
@@ -19,10 +20,11 @@ import {
   readPersistedImageBlockFactIndexes,
   readPersistedMediaImageLayout,
 } from "../embedded-agent-runner/run/prompt-image-metadata.js";
+import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import type { AgentMessage } from "../runtime/index.js";
 import type { SandboxFsBridge } from "../sandbox/fs-bridge.js";
-import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
+import { resolveSessionPermissionCoreToolPolicy } from "../session-permission-exec-mode.js";
 import { sanitizeImageBlocks } from "../tool-images.js";
 import type { AgentHarnessContextMedia } from "./host-capability-types.js";
 
@@ -40,6 +42,10 @@ export async function prepareHarnessContextMedia(params: {
   channelId?: string;
   chatType?: string;
   accountId?: string;
+  /** The attempt's workspace-only file policy (see `resolveAttemptFsWorkspaceOnly`). */
+  workspaceOnly: boolean;
+  /** A non-full session permission mode keeps reads on the session's own roots. */
+  permissionMode?: EmbeddedRunAttemptParams["permissionMode"];
   sandbox?: { root: string; bridge: SandboxFsBridge };
   assertCurrent: () => void;
   signal?: AbortSignal;
@@ -94,12 +100,8 @@ export async function prepareHarnessContextMedia(params: {
     return { text: text.filter(Boolean).join("\n\n"), images: [], hasImageAttachments, imageOnly };
   }
   const limits = { ...resolveImageSanitizationLimits(params.config), maxBytes: MAX_IMAGE_BYTES };
-  const workspaceOnly = resolveEffectiveToolFsWorkspaceOnly({
-    cfg: params.config,
-    agentId: params.agentId,
-  });
+  const { workspaceOnly } = params;
   const inlineFactIndexes = readPersistedImageBlockFactIndexes(message);
-  let localRoots: readonly string[] | undefined;
   const rawImages = await detectAndLoadPromptImages({
     prompt: "",
     workspaceDir: params.workspaceDir,
@@ -112,12 +114,14 @@ export async function prepareHarnessContextMedia(params: {
     workspaceOnly,
     localRoots: workspaceOnly
       ? undefined
-      : () =>
-          (localRoots ??= getAgentScopedMediaLocalRoots(
-            params.config ?? {},
-            params.agentId,
-            params.workspaceDir,
-          )),
+      : sessionMediaLocalRoots({
+          cfg: params.config,
+          agentId: params.agentId,
+          sessionWorkspaceDir: params.workspaceDir,
+          sessionOnly:
+            params.permissionMode !== undefined &&
+            resolveSessionPermissionCoreToolPolicy({ mode: params.permissionMode }).workspaceOnly,
+        }),
     sandbox: params.sandbox,
     ...limits,
   });
@@ -225,42 +229,31 @@ async function prepareAssistantContextImages(
   ) {
     return { text: "[Referenced image contents are not included in this context]", images: [] };
   }
-  const { readManagedOutgoingContextImage } =
+  const { readManagedOutgoingContextImages } =
     await import("../../gateway/managed-image-attachments.js");
   params.assertCurrent();
+  const originals = readManagedOutgoingContextImages({
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    sessionId: params.sessionId,
+    idempotencyKey,
+    artifactIds: blocks.flatMap((block) =>
+      typeof block.artifactId === "string" ? [block.artifactId] : [],
+    ),
+    maxBytes: MAX_IMAGE_BYTES,
+    assertCurrent: params.assertCurrent,
+  });
   const images: ImageContent[] = [];
-  let failed = 0;
-  for (const block of blocks) {
+  for await (const { buffer, mimeType } of originals) {
     params.assertCurrent();
-    const image =
-      typeof block.artifactId === "string"
-        ? await readManagedOutgoingContextImage({
-            agentId: params.agentId,
-            sessionKey: params.sessionKey,
-            sessionId: params.sessionId,
-            idempotencyKey,
-            artifactId: block.artifactId,
-            maxBytes: MAX_IMAGE_BYTES,
-            assertCurrent: params.assertCurrent,
-          })
-        : null;
-    params.assertCurrent();
-    if (image) {
-      images.push({
-        type: "image",
-        data: image.buffer.toString("base64"),
-        mimeType: image.mimeType,
-      });
-    } else {
-      failed++;
-    }
+    images.push({ type: "image", data: buffer.toString("base64"), mimeType });
   }
   const sanitized = await sanitizeImageBlocks(images, "context:assistant", {
     ...resolveImageSanitizationLimits(params.config),
     maxBytes: MAX_IMAGE_BYTES,
   });
   params.assertCurrent();
-  failed += sanitized.dropped;
+  const failed = blocks.length - sanitized.images.length;
   return {
     ...(failed
       ? {

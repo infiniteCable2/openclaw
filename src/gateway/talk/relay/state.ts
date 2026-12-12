@@ -113,7 +113,7 @@ export class TalkRealtimeRelayOutputOwnership {
     private readonly activeTurnId: () => string | undefined,
     private readonly ensureTurn: () => string,
     private readonly fail: (message: string) => void,
-    private readonly continuousOutput: () => boolean,
+    private readonly outputStartsResponse: () => boolean,
   ) {}
 
   get discarding(): boolean {
@@ -162,11 +162,11 @@ export class TalkRealtimeRelayOutputOwnership {
     if (this.discarding) {
       return undefined;
     }
-    // Continuous transports never send response.created, so output that arrives
-    // before client input starts its own turn, as an ID-less response does.
+    // Some transports never send response.created (continuous streams, Google Live), so
+    // output that arrives without an open turn starts its own, as an ID-less response does.
     const activeTurnId =
       this.activeTurnId() ??
-      (claim && this.phase === "unowned" && this.continuousOutput()
+      (claim && this.phase === "unowned" && this.outputStartsResponse()
         ? this.ensureTurn()
         : undefined);
     if (activeTurnId && this.mode === "turn-bound" && claim && this.phase === "unowned") {
@@ -214,7 +214,7 @@ export class TalkRealtimeRelayOutputOwnership {
 
   bind(
     provider: RealtimeVoiceProviderPlugin,
-    runAgentConsult: RealtimeVoiceAgentConsultRunner,
+    runAgentConsult: RealtimeVoiceAgentConsultRunner | undefined,
   ): RealtimeVoiceProviderPlugin {
     return {
       ...provider,
@@ -346,7 +346,7 @@ export type CreateTalkRealtimeRelaySessionParams = {
   runAuthority?: TalkClientRunAuthority;
   provider: RealtimeVoiceProviderPlugin;
   providerConfig: RealtimeVoiceProviderConfig;
-  controlSource: "delegation" | "transcript";
+  controlSource: "delegation" | "transcript" | "none";
   capabilities?: InternalRealtimeVoiceProviderCapabilities;
   clientCapabilities?: readonly "voice-selection"[];
   voiceChangeId?: string;
@@ -529,6 +529,7 @@ export function retireRelayAgentRuns(session: RelaySession, reason?: string): vo
           runId,
           expectedEntry: source,
           stopReason: reason,
+          diagnosticReason: "talk",
         });
       }
     }

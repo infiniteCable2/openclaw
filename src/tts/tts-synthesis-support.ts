@@ -263,6 +263,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   expression?: SpeechExpression;
   segmentBySentence?: boolean;
   speechContext?: { agentId?: string; channelId?: string };
+  isTalk?: boolean;
   providerOverrides?: Record<string, SpeechProviderOverrides>;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -322,12 +323,14 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
 
   for (const { provider, voiceModel } of providers) {
     params.signal?.throwIfAborted();
+    const isModelFallback = attemptedProviders.includes(provider);
     attemptedProviders.push(provider);
     const providerStart = Date.now();
     try {
       const providerRegistry = params.providerRegistry;
       params.signal?.throwIfAborted();
       const resolvedProvider = await resolveReadySpeechProvider({
+        isModelFallback,
         provider,
         cfg,
         config,

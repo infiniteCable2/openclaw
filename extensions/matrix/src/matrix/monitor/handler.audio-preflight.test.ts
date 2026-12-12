@@ -1,5 +1,6 @@
 import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installMatrixMonitorTestRuntime } from "../../test-runtime.js";
@@ -250,7 +251,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
         }),
       );
       expect(f.context()).toMatchObject({
-        BodyForAgent: '[Audio transcript (machine-generated, untrusted)]: "hello bot"',
+        BodyForAgent: formatAudioTranscriptForAgent("hello bot"),
         media: [expect.objectContaining({ voiceMessage: voice, speechInput: voice })],
         MediaTranscribedIndexes: [0],
       });
@@ -312,7 +313,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
           "Vorher",
           "[Attachment 1: image]",
           voice ? "[Attachment 2: voice]" : "[Attachment 2: audio]",
-          ...(voice ? ['[Audio transcript (machine-generated, untrusted)]: "Sprachprobe"'] : []),
+          ...(voice ? [formatAudioTranscriptForAgent("Sprachprobe")] : []),
           "[Attachment 3: video]",
           "Danach",
         ].join("\n"),
@@ -799,7 +800,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     expect(f.recordInboundSession).toHaveBeenCalled();
     expect(f.context()).toMatchObject({
       BodyForAgent:
-        'Voice message\n[Audio transcript (machine-generated, untrusted)]: "hello bot from fallback audio"',
+        'Voice message\n[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "hello bot from fallback audio"',
       MediaTranscribedIndexes: [0],
     });
   });
@@ -813,7 +814,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     await f.text("$text-after-unmentioned-audio", "bot what did I say before?");
     expect(f.recordInboundSession).toHaveBeenCalled();
     expect(f.context().InboundHistory?.map((entry) => entry.body)).toContain(
-      '[Audio transcript (machine-generated, untrusted)]: "hello world"',
+      '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "hello world"',
     );
   });
 

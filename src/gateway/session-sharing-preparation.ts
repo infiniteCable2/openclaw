@@ -29,6 +29,10 @@ import {
   readDatabasePathIdentity,
   type DatabasePathIdentity,
 } from "../infra/sqlite-worker-identity.js";
+import {
+  createAuthorizationFactReporter,
+  type AuthorizationFactDiagnosis,
+} from "../logging/authorization-facts.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import {
@@ -108,6 +112,8 @@ export async function prepareSessionMutationFacts(
   let beforeDiscovery = params.storageReady !== undefined;
   let waitingForStorage = false;
   let invalidated = false;
+  const reportChangedFacts = createAuthorizationFactReporter();
+  let describeUnavailable: (() => AuthorizationFactDiagnosis) | undefined;
   let firstInvalidation: SessionFactsInvalidation | undefined;
   let pendingTopologyChanges: SessionRowChange[] | undefined;
   let facts: PreparedSessionSourceFacts | undefined;
@@ -682,6 +688,7 @@ export async function prepareSessionMutationFacts(
       if (!retained) {
         throw new SessionMutationFactsUnavailableError();
       }
+      describeUnavailable = () => retained.describeUnavailable(readScope);
       readFacts = () => {
         const current = readRetainedSessionSharingFacts(retained, readScope);
         if (!current.entry) {
@@ -708,13 +715,27 @@ export async function prepareSessionMutationFacts(
     assertActive();
     assertSource = inventoryRead.assertRegistryCurrent;
     const readCurrent = (cfg: OpenClawConfig) => {
+      let boundary = "lifetime";
       try {
         assertActive();
+        boundary = "routing";
         assertRoutingCurrent(cfg);
+        boundary = "source";
         assertSource();
+        boundary = "retained-facts";
         return readFacts();
       } catch (error) {
-        throw reportSessionFactsFailure(error, "read");
+        if (boundary !== "routing") {
+          const diagnosis = describeUnavailable?.();
+          reportChangedFacts(boundary, {
+            publicationState: diagnosis?.publicationState ?? "committed",
+            before: { active: true, invalidated: false, ...diagnosis?.before },
+            after: { active, invalidated, ...diagnosis?.after },
+          });
+        }
+        throw error instanceof SessionMutationFactsUnavailableError
+          ? error
+          : new SessionMutationFactsUnavailableError({ cause: error });
       }
     };
     const bindCreation = (operation: SessionEntryCreationOperation) => {

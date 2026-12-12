@@ -65,7 +65,10 @@ import type { PluginNotice } from "../shared/plugin-notice.js";
 import { PLUGIN_NOTICE_KIND } from "../shared/transcript-only-openclaw-assistant.js";
 import type { AgentMessage } from "./agent-core.js";
 import { projectSessionTranscriptAppendOptions } from "./session-transcript-append-options.js";
-import { withProjectedSessionTranscriptWriteLock } from "./session-transcript-lock-runtime.js";
+import {
+  withProjectedSessionTranscriptWriteLock,
+  type SessionTranscriptWriteLockParams,
+} from "./session-transcript-lock-runtime.js";
 import {
   formatSessionTranscriptMemoryHitKey,
   parseSessionTranscriptMemoryHitKey,
@@ -84,6 +87,15 @@ import {
   isDeliveryMirrorAssistantMessage,
 } from "./session-transcript-mirror-correlation.js";
 
+export async function filterAnsweredChannelHistory(
+  params: Parameters<
+    typeof import("../channels/inbound-event/session-transcript-context.runtime.js").filterAnsweredChannelHistory
+  >[0],
+) {
+  const runtime = await import("../channels/inbound-event/session-transcript-context.runtime.js");
+  return runtime.filterAnsweredChannelHistory(params);
+}
+
 export type {
   TranscriptEntryAnchor,
   TranscriptTurnAdmission,
@@ -91,6 +103,10 @@ export type {
 export { markDirectChannelUserMessage } from "../sessions/channel-input-origin.js";
 export { scopeCommandTranscriptId } from "../config/sessions/command-transcript.js";
 export { hasPromptImageInput } from "../media/prompt-image-input.js";
+export {
+  withSessionTranscriptWrite,
+  type SessionTranscriptWriteLockParams,
+} from "./session-transcript-lock-runtime.js";
 export {
   readSessionTranscriptCatalogPage,
   readSessionTranscriptCatalogTitleAsync,
@@ -301,10 +317,6 @@ export type SessionTranscriptAssistantMirrorAppendParams = SessionTranscriptRead
   signal?: AbortSignal;
   text?: string;
   updateMode?: SessionTranscriptUpdateMode;
-};
-
-export type SessionTranscriptWriteLockParams = SessionTranscriptTargetParams & {
-  config?: TranscriptMessageAppendOptions<unknown>["config"];
 };
 
 export type SessionTranscriptWriteLockContext = {
@@ -729,19 +741,6 @@ export async function withSessionTranscriptWriteLock<T>(
   run: (context: SessionTranscriptWriteLockContext) => Promise<T> | T,
 ): Promise<T> {
   return await withProjectedSessionTranscriptWriteLock(params, run, (context) => context);
-}
-
-/** Runs ordered optimistic writes; captured transcript versions fence later mutations. */
-export async function withSessionTranscriptWrite<T>(
-  params: SessionTranscriptWriteLockParams,
-  run: (context: SessionTranscriptWriteContext) => Promise<T> | T,
-): Promise<T> {
-  return await withProjectedSessionTranscriptWriteLock(
-    params,
-    run,
-    (context) => context,
-    "sequence",
-  );
 }
 
 /** Copies only the marker's known fields; caller objects may carry more. */

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { FailoverError } from "../../agents/failover-error.js";
+import { createCliExitFailoverError } from "../../agents/cli-runner/exit-error.js";
+import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { ContextPreparationTimeoutError } from "../../agents/failover/local-preparation-error.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
@@ -11,7 +12,17 @@ import {
   type FallbackAttempt,
   type ModelFallbackRouteOrigin,
 } from "../../agents/model-fallback.types.js";
+import {
+  apiKey,
+  authProvider,
+  authStore,
+  platformModel,
+  profilePlan,
+  setProfileCooldown,
+} from "../../agents/runtime-plan/auth-fixtures.test-support.js";
+import { resolvePreparedRuntimeAuthAttempts } from "../../agents/runtime-plan/resolve-auth.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
+import { ProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
 import type { TemplateContext } from "../templating.js";
@@ -43,6 +54,24 @@ it("localizes generic failure copy while retaining diagnostic disclosure policy"
   expect(reply.text).not.toContain(message);
   expect(reply.isGenericRunnerFailure).toBe(true);
   expect(buildExternalRunFailureReply(message).text).toBe(GENERIC_EXTERNAL_RUN_FAILURE_TEXT);
+});
+
+it("offers private login recovery in a Telegram group after Claude Code reports revoked OAuth", () => {
+  const error = createCliExitFailoverError({
+    context: { provider: "claude-cli", model: "claude-opus-5-5" },
+    candidates: [
+      "Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.",
+    ],
+    retryEmptyFailure: false,
+  });
+
+  expect(
+    knownReply(error, { Provider: "telegram", Surface: "telegram", ChatType: "group" }),
+  ).toMatchObject({
+    text: "⚠️ Your model provider needs a new login. Send /login from a private chat or the OpenClaw app.",
+    isError: true,
+  });
+  expect(error).toMatchObject({ reason: "auth", status: 401 });
 });
 
 it("shows unshrinkable request guidance without verbose diagnostics", () => {
@@ -81,6 +110,23 @@ it.each([
   ),
 ])("does not expose untrusted skill, userMessage, or embedded recovery details: %s", (error) => {
   expect(externalReply(error)).toEqual(genericFailure);
+});
+
+it("shows a harness's typed sign-in detail when an auth failure has no fallback", () => {
+  const providerDetail =
+    "Antigravity needs its Google account verified before it can answer. For now, choose another model.";
+  const harnessError = new Error(
+    "Google Antigravity needs Google account verification (HTTP 403).",
+    {
+      cause: new ProviderAuthFailure("provider_unavailable", { providerDetail }),
+    },
+  );
+  const error = coerceToFailoverError(harnessError, { provider: "acp-antigravity" });
+  expect(error?.reason).toBe("auth");
+  expect(externalReply(error as Error)).toEqual({
+    text: `⚠️ ${providerDetail} Please try again in a few minutes.`,
+    isGenericRunnerFailure: false,
+  });
 });
 
 it("uses typed runtime guidance without exposing the private diagnostic", () => {
@@ -371,6 +417,36 @@ it("describes a requested route that was only skipped by its rate-limit reason",
   expect(text).not.toContain("fallback-authored");
 });
 
+it("names billing when the next turn finds the profile still in billing cooldown", async () => {
+  const profileId = "openai:private-profile";
+  const store = authStore({ [profileId]: apiKey("unused-key") });
+  setProfileCooldown(store, profileId, { cooldownReason: "billing" });
+  const plan = profilePlan(profileId);
+  const err = await resolvePreparedRuntimeAuthAttempts({
+    attempts: [
+      { kind: "profile", plan, profileId },
+      {
+        kind: "direct",
+        plan: authProvider,
+        allowAuthProfileFallback: false,
+        requiresPriorProfileAttempt: true,
+      },
+    ],
+    store,
+    model: platformModel,
+    modelId: platformModel.id,
+    errorMessage: "prepared auth failed",
+    materializeModel: async () => platformModel,
+    resolveAuth: async () => ({ plan: authProvider, auth: "unused" }),
+  }).catch((error: unknown) => error);
+
+  const text = knownReply(err)?.text;
+  expect(text).toBe(
+    "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.",
+  );
+  expect(text).not.toContain(profileId);
+});
+
 it.each(["billing route requested", "provider-authored route requested"] as const)(
   "keeps billing guidance when a chain ends on provider-authored copy (%s)",
   (shape) => {
@@ -385,8 +461,9 @@ it.each(["billing route requested", "provider-authored route requested"] as cons
       provider: "google",
       model: "gemini-4-argon",
       reason: "rate_limit",
-      error: "429 Daily plan limit reached",
+      error: "429 Monthly plan allowance exhausted",
       status: 429,
+      rateLimitResetAt: Date.now() + 1_051_200_000,
     };
     const origin = (attempt: FallbackAttempt) =>
       (shape === "billing route requested") === (attempt === billing)
@@ -405,7 +482,8 @@ it.each(["billing route requested", "provider-authored route requested"] as cons
         lastError: new FailoverError(planLimit.error, {
           ...planLimit,
           reason: "rate_limit",
-          userMessage: "⚠️ Your Google AI plan reached its daily limit. It resets tomorrow.",
+          userMessage:
+            "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. Until then, use a Gemini API key.",
           providerAuthoredUserMessage: true,
         }),
         label: "models",
@@ -456,3 +534,32 @@ it("keeps a single provider's own billing copy", () => {
     ).text,
   ).toBe(copy);
 });
+
+it.each([1_000, 1_051_200_000])(
+  "keeps provider allowance copy ahead of a generic reset summary (%i ms)",
+  (retryAfterMs) => {
+    const copy =
+      "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. Until then, use a Gemini API key.";
+    const err = new FailoverError("429 Request cannot be served", {
+      reason: "rate_limit",
+      provider: "google",
+      model: "gemini-4-carbon",
+      status: 429,
+      rateLimitResetAt: Date.now() + retryAfterMs,
+      userMessage: copy,
+      providerAuthoredUserMessage: true,
+    });
+    const failoverFacts = resolveReplyFailoverFacts(err, err.message);
+    const failureSummary = resolveReplyFailureSummary({
+      error: err,
+      message: err.message,
+      facts: failoverFacts,
+    });
+    expect(
+      buildExternalRunFailureReply(
+        { message: err.message, error: err },
+        { failoverFacts, failureSummary },
+      ),
+    ).toEqual({ text: copy, isGenericRunnerFailure: false, summaryAsTitle: true });
+  },
+);

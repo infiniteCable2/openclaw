@@ -128,6 +128,7 @@ type MatrixHandlerTestHarness = {
     | (() => typeof DEFAULT_ROUTE)
     | MatrixMonitorHandlerParams["core"]["channel"]["routing"]["resolveAgentRoute"];
   runPrepared: MatrixRunPreparedMock;
+  shouldAwaitDecryption: ReturnType<typeof createMatrixRoomMessageHandler>["shouldAwaitDecryption"];
   upsertPairingRequest: MatrixMonitorHandlerParams["core"]["channel"]["pairing"]["upsertPairingRequest"];
 };
 
@@ -419,6 +420,7 @@ export function createMatrixHandlerTestHarness(
     finalizeInboundContext,
     handler: (roomId, event, lifecycle = createMatrixIngressLifecycle()) =>
       handler(roomId, event, lifecycle),
+    shouldAwaitDecryption: handler.shouldAwaitDecryption,
     readAllowFromStore,
     recordInboundSession,
     resolveAgentRoute,

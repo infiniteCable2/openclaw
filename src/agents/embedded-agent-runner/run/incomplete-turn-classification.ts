@@ -5,6 +5,7 @@ import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { parseReplyDirectives } from "../../../auto-reply/reply/reply-directives.js";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
+import { readAssistantTextBlocksForPhase } from "../../../shared/chat-message-content.js";
 import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import {
@@ -28,6 +29,7 @@ export type IncompleteTurnAttempt = Pick<
   | "inputAlreadyDelivered"
   | "preparedTerminalReply"
   | "textToolCallAttempt"
+  | "textToolCallName"
   | "clientToolCalls"
   | "currentAttemptAssistant"
   | "currentAttemptCompletedAssistant"
@@ -55,6 +57,7 @@ export type IncompleteTurnAttempt = Pick<
   | "toolMetas"
 > &
   Partial<Pick<EmbeddedRunAttemptResult, "acceptedSessionSpawns">> & {
+    answerSegments?: readonly { textEnd?: number }[];
     keptAnswer?: CompletedAssistantAnswer;
   };
 
@@ -71,8 +74,12 @@ function normalizeVisibleTextForComparison(text: string): string {
 /** Keeps pre-tool commentary distinct from a composed answer at both recovery gates. */
 export function hasComposedVisibleAnswerAfterSettledTools(params: {
   assistantTexts: readonly string[];
+  answerSegments?: readonly { textEnd?: number }[];
   messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
 }): boolean {
+  const currentAssistantTexts = params.assistantTexts.slice(
+    params.answerSegments?.at(-1)?.textEnd ?? 0,
+  );
   // Prior turns cannot explain this attempt's visible subscription text.
   const latestUserIndex = params.messagesSnapshot.findLastIndex(
     (message) => message.role === "user",
@@ -83,7 +90,7 @@ export function hasComposedVisibleAnswerAfterSettledTools(params: {
     return Boolean(parsed.mediaUrls?.length || parsed.audioAsVoice);
   };
   if (
-    params.assistantTexts.some(hasMediaOutput) ||
+    currentAssistantTexts.some(hasMediaOutput) ||
     currentMessages.some(
       (message) =>
         message.role === "assistant" && hasMediaOutput(resolveRawAssistantAnswerText(message)),
@@ -95,24 +102,35 @@ export function hasComposedVisibleAnswerAfterSettledTools(params: {
     (message) => message.role === "toolResult",
   );
   if (lastToolResultIndex < 0) {
-    return params.assistantTexts.some((text) => parseReplyDirectives(text).text.trim().length > 0);
+    return currentAssistantTexts.some((text) => parseReplyDirectives(text).text.trim().length > 0);
   }
-  if (
-    currentMessages
-      .slice(lastToolResultIndex + 1)
-      .some((message) => readAssistantSnapshotText(message).length > 0)
-  ) {
-    return true;
+  for (const message of currentMessages.slice(lastToolResultIndex + 1)) {
+    if (message.role !== "assistant") {
+      continue;
+    }
+    const commentary: ReadonlySet<unknown> = new Set(
+      readAssistantTextBlocksForPhase(message, "commentary"),
+    );
+    const answer =
+      commentary.size === 0
+        ? message
+        : { ...message, content: message.content.filter((block) => !commentary.has(block)) };
+    if (readAssistantSnapshotText(answer)) {
+      return true;
+    }
+    if (commentary.size > 0) {
+      continue;
+    }
   }
   const commentary = currentMessages
-    .slice(0, lastToolResultIndex)
+    .filter((message, index) => index < lastToolResultIndex || message.role === "assistant")
     .map(readAssistantSnapshotText)
     .map(normalizeVisibleTextForComparison)
     .filter(Boolean);
   const preToolTexts = new Set(commentary);
   // Subscription output can aggregate several progress messages into one payload.
   preToolTexts.add(commentary.join(" "));
-  return params.assistantTexts.some((text) => {
+  return currentAssistantTexts.some((text) => {
     const trimmed = normalizeVisibleTextForComparison(parseReplyDirectives(text).text);
     return trimmed.length > 0 && !preToolTexts.has(trimmed);
   });
@@ -123,6 +141,9 @@ export function countSettledTurnDeliveryPayloads(params: {
   payloads: EmbeddedAgentRunResult["payloads"];
   attempt: IncompleteTurnAttempt;
 }): number {
+  const currentAssistantTexts = params.attempt.assistantTexts.slice(
+    params.attempt.answerSegments?.at(-1)?.textEnd ?? 0,
+  );
   // A completed answer the subscriber kept for a later silent stop is this turn's answer, even
   // though it precedes the tool results that settled after it.
   const hasComposedVisibleAnswer =
@@ -132,6 +153,9 @@ export function countSettledTurnDeliveryPayloads(params: {
     params.attempt.settledTurnFinalizationContext && !hasComposedVisibleAnswer;
   return (params.payloads ?? []).filter((payload) => {
     const metadata = getReplyPayloadMetadata(payload);
+    if (metadata?.precedingInputAnswer === true) {
+      return false;
+    }
     const syntheticFallback =
       payload.isError === true &&
       Object.keys(payload).every((key) => key === "text" || key === "isError") &&
@@ -160,7 +184,7 @@ export function countSettledTurnDeliveryPayloads(params: {
     return (
       hasNonTextDelivery ||
       (payload.isReasoning !== true &&
-        (!text || !params.attempt.assistantTexts.some((candidate) => candidate.trim() === text)))
+        (!text || !currentAssistantTexts.some((candidate) => candidate.trim() === text)))
     );
   }).length;
 }
@@ -209,7 +233,7 @@ export function isOllamaIncompleteTurnProvider(params: {
 }
 // Model APIs eligible for the non-visible turn retry guard.  OpenAI Responses
 // family can produce reasoning-only turns where usage.output > 0 but no visible
-// text is emitted; without the guard these pass through as successful. (#85364)
+// text is emitted; without the guard these pass through as successful.
 const RETRY_GUARD_MODEL_APIS = new Set([
   "openai-completions",
   "anthropic-messages",

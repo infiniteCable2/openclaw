@@ -3,6 +3,7 @@ import { Compile } from "typebox/compile";
 import { describe, expect, it } from "vitest";
 import {
   ChannelsStatusResultSchema,
+  TalkDictationRecoveryResultSchema,
   TalkSessionCancelOutputResultSchema,
   TalkSessionAppendAudioParamsSchema,
   TalkSessionCreateParamsSchema,
@@ -10,6 +11,10 @@ import {
   WebLoginStartParamsSchema,
   WebLoginWaitParamsSchema,
 } from "./schema/channels.js";
+import {
+  validateTalkDictationRecoveryParams,
+  validateTalkSessionCreateParams,
+} from "./validator-registry.js";
 
 /**
  * Channel schema regressions for browser login and status diagnostics.
@@ -140,4 +145,32 @@ describe("TalkSessionCancelOutputResultSchema", () => {
       expect(validate.Check(value)).toBe(false);
     }
   });
+});
+
+it("validates dictation recovery opt-in and exact lookup", () => {
+  const sessionKey = "agent:main:dictation";
+  expect(
+    validateTalkSessionCreateParams({ mode: "transcription", sessionKey, recoverDraft: true }),
+  ).toBe(true);
+  expect(
+    validateTalkSessionCreateParams({ mode: "transcription", sessionKey, recoverDraft: false }),
+  ).toBe(false);
+  const lookup = { sessionKey, recordingId: "recording-1" };
+  expect(validateTalkDictationRecoveryParams(lookup)).toBe(true);
+  for (const invalid of [
+    { sessionKey },
+    { ...lookup, recordingId: "" },
+    { ...lookup, recordingId: " " },
+    { ...lookup, recordingId: "x".repeat(129) },
+    { ...lookup, acknowledge: [lookup.recordingId] },
+    { ...lookup, recoveryScope: "foreign-owner" },
+  ]) {
+    expect(validateTalkDictationRecoveryParams(invalid)).toBe(false);
+  }
+  const recovery = Compile(TalkDictationRecoveryResultSchema);
+  expect(recovery.Check({ status: "pending" })).toBe(true);
+  expect(recovery.Check({ status: "ready", text: "final" })).toBe(true);
+  expect(recovery.Check({ status: "unavailable" })).toBe(true);
+  expect(recovery.Check({ status: "pending", text: "partial" })).toBe(false);
+  expect(recovery.Check({ status: "ready" })).toBe(false);
 });

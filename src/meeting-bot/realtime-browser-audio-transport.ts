@@ -3,11 +3,11 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { formatErrorMessage } from "../infra/errors.js";
 import { captureCurrentPluginBackgroundRunner } from "../plugins/plugin-instance-invocation.js";
 import type { RuntimeLogger } from "../plugins/runtime/types.js";
+import { createSpeechSttAudioConverter } from "../talk/speech/audio-format.js";
 import { decodeMeetingAudioBase64 } from "./audio-base64.js";
 import { runMeetingBrowserAct } from "./browser-act-lock.js";
 import type { MeetingBrowserAudioCaptureRequest } from "./browser-audio-capture-source.js";
 import type { MeetingBrowserRequestCaller } from "./platform-adapter-contract.js";
-import { createSpeechSttAudioConverter } from "../talk/speech/audio-format.js";
 import type { MeetingRealtimeAudioFormat } from "./realtime-audio-format.js";
 import type { MeetingRealtimeAudioTransport } from "./realtime-audio-transport.js";
 

@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { validateNodePluginToolsUpdateParams } from "../../packages/gateway-protocol/src/index.js";
 // NodeSession is plugin-SDK-reachable; importing these types from the
 // gateway-protocol index would retain the whole ProtocolSchemas registry in
@@ -17,7 +18,11 @@ import {
   isPublishedNodeWakeHintCurrent,
 } from "../infra/device-pairing-publication.js";
 import { getPairedDevice, resolveNodePairingGeneration } from "../infra/device-pairing.js";
-import { isPrivateNodeInvokeCommand, NODE_MCP_TOOLS_CALL_COMMAND } from "../infra/node-commands.js";
+import {
+  isPrivateNodeInvokeCommand,
+  NODE_MCP_TOOLS_CALL_COMMAND,
+  NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+} from "../infra/node-commands.js";
 import {
   intersectNodePermissionSurface,
   type NodeApprovalSurface,
@@ -97,6 +102,7 @@ import type {
 import { normalizeNodeSkillDescriptors } from "./node-skill-descriptors.js";
 import { NodeWakeTarget, wakeRouteDigest, type NodeWakeRoute } from "./node-wake-route.js";
 import { WEBSOCKET_OPEN_READY_STATE } from "./server-constants.js";
+import { createWorkerFrameWriteObserver } from "./server/worker-frame-write.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 
 export type { NodeInvokeResult } from "./node-invoke.types.js";
@@ -1392,7 +1398,20 @@ export class NodeRegistry {
     payload: unknown,
     invoke?: NodeInvokeDispatch,
   ): boolean {
+    const launch =
+      event === "node.invoke.request" &&
+      isRecord(payload) &&
+      payload.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND
+        ? payload
+        : undefined;
+    const observeWrite = launch
+      ? createWorkerFrameWriteObserver(node.client.socket, log, "Worker launch phase", {
+          invokeId: launch.id,
+          launchId: launch.idempotencyKey,
+        })
+      : undefined;
     const sent = sendNodeSessionEvent({
+      observeWrite,
       node,
       event,
       payload,
@@ -1416,5 +1435,3 @@ export class NodeRegistry {
     return sent;
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

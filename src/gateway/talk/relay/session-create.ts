@@ -98,7 +98,7 @@ export function createTalkRealtimeRelaySession(
       sessionId: relaySessionId,
       mode: "realtime",
       transport: "gateway-relay",
-      brain: "agent-consult",
+      brain: params.controlSource === "none" ? "none" : "agent-consult",
       provider: params.provider.id,
       // Keep the pre-harness steering window; other harness consumers use the shared default.
       maxRecentEvents: 20,
@@ -169,7 +169,10 @@ export function createTalkRealtimeRelaySession(
         constructionTerminal.current ??= { kind: "error", error: new Error(message) };
       }
     },
-    () => bridgeRef.current?.bridge.outputAudioMode === "continuous",
+    () => {
+      const bridge = bridgeRef.current?.bridge;
+      return bridge?.outputAudioMode === "continuous" || bridge?.announcesResponseStart === false;
+    },
   );
   const { agentId: relayAgentId, canonicalKey } = params.sessionTarget;
   const transcriptReadiness = createClientVoiceTranscriptReadiness({
@@ -247,7 +250,10 @@ export function createTalkRealtimeRelaySession(
     },
   });
   const bridgeRequest: Parameters<typeof harness.createBridge>[0] = {
-    provider: outputOwnership.bind(params.provider, runAgentConsult),
+    provider: outputOwnership.bind(
+      params.provider,
+      params.controlSource === "none" ? undefined : runAgentConsult,
+    ),
     capabilities: params.capabilities,
     cfg: params.cfg,
     agentId: relayAgentId,
@@ -500,7 +506,7 @@ export function createTalkRealtimeRelaySession(
     },
     onToolCall: (toolCall) => {
       const relay = getActiveRelay();
-      if (!relay || outputOwnership.suppressingOutput) {
+      if (!relay || params.controlSource === "none" || outputOwnership.suppressingOutput) {
         return;
       }
       const outputTurnId = outputOwnership.resolve(true);

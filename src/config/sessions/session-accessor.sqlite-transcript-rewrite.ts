@@ -1,5 +1,5 @@
-import { isMainThread } from "node:worker_threads";
 import { prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { carryTranscriptUsageAcrossRewriteInTransaction } from "../../infra/session-cost-usage-write-through.js";
 import {
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
@@ -14,12 +14,12 @@ import { getSessionKysely, type ResolvedTranscriptScope } from "./session-access
 import type { TranscriptRewriteOptions } from "./session-accessor.sqlite-transcript-rewrite.types.js";
 import {
   readTranscriptMutationStateInTransaction,
-  readTranscriptGenerationInTransaction,
   recordTranscriptReplacementMutation,
   rotateTranscriptGenerationInTransaction,
   touchTranscriptMutationInTransaction,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { rewriteSessionActorContextStats } from "./session-actor-context-metadata.js";
+import { retainSessionActorDeferredRewrite } from "./session-actor-transaction.js";
 import { withSessionActorTranscriptRewrite } from "./session-actor-transcript-publication.worker.js";
 import { modelContextPageWriteScope } from "./session-model-context-pages.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
@@ -57,7 +57,9 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
     return undefined;
   }
   const writeScopes = new Set([resolved.sessionKey, sqliteSessionIdWriteScope(resolved.sessionId)]);
+  let firstChangedSeq = Infinity;
   const rewrites = rows.map((row) => {
+    firstChangedSeq = Math.min(firstChangedSeq, row.seq);
     writeScopes.add(modelContextPageWriteScope(resolved.sessionId, row.seq));
     const eventJson = JSON.stringify(canonicalizeTranscriptEventMedia(row.event));
     return {
@@ -83,17 +85,21 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
   );
   const run = () =>
     withSqliteDatabaseWriteScope(database.db, [...writeScopes], () => {
-      const previousGeneration =
-        !isMainThread && !options.legacyTextStorage
-          ? readTranscriptGenerationInTransaction(database, resolved.sessionId)
-          : undefined;
       // Pre-trajectory media repair precedes admission of the current session-row schema.
       const priorWorkspace =
         admissionUnchanged || options.legacyTextStorage
           ? undefined
           : preparePriorWorkspaceRewriteInTransaction(database, resolved);
       const db = getSessionKysely(database.db);
-      const rewrite = prepareSqliteQuerySync<(typeof rewrites)[number]>(database.db, (parameter) =>
+      // An unbound writer has no validated generation. Capture it from the exact-row
+      // mutation before rotating the watermark, without another statement at commit.
+      const captureGeneration =
+        options.previousGeneration == null && !admissionUnchanged && !options.legacyTextStorage;
+      let previousGeneration = options.previousGeneration;
+      const rewrite = prepareSqliteQuerySync<
+        (typeof rewrites)[number],
+        { generation?: string | null }
+      >(database.db, (parameter) =>
         db
           .updateTable("transcript_events")
           .set(
@@ -125,13 +131,30 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
             options.legacyTextStorage ? "event_json" : transcriptEventJsonSql(database.db),
             "=",
             parameter((row) => row.expectedEventJson),
+          )
+          .$if(captureGeneration, (query) =>
+            query.returning((eb) =>
+              eb
+                .case()
+                .when("seq", "=", firstChangedSeq)
+                .then(
+                  eb
+                    .selectFrom("transcript_rewrite_watermarks")
+                    .select("generation")
+                    .where("session_id", "=", resolved.sessionId),
+                )
+                .else(null)
+                .end()
+                .as("generation"),
+            ),
           ),
       );
       for (const row of rewrites) {
         const result = rewrite(row);
-        if (result.numAffectedRows !== 1n) {
+        if (captureGeneration ? result.rows.length !== 1 : result.numAffectedRows !== 1n) {
           throw new SqliteTranscriptMutationConflictError(resolved.sessionId);
         }
+        previousGeneration ??= result.rows[0]?.generation;
         if (!options.legacyTextStorage) {
           clearSessionTranscriptActiveFacts(database.db, resolved.sessionId, row.seq);
         }
@@ -142,6 +165,14 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       const generation = admissionUnchanged
         ? undefined
         : rotateTranscriptGenerationInTransaction(database, resolved.sessionId);
+      if (generation && previousGeneration && !options.legacyTextStorage) {
+        carryTranscriptUsageAcrossRewriteInTransaction(
+          database.db,
+          resolved,
+          { previous: previousGeneration, next: generation },
+          rewrites,
+        );
+      }
       if (
         priorWorkspace &&
         generation &&
@@ -162,15 +193,19 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
           reconcileRewrittenTranscriptIndex(database, resolved.sessionId, rebuildSynchronously);
         }
       }
+      const unchangedPrefix =
+        previousGeneration && generation ? { previousGeneration, firstChangedSeq } : undefined;
       if (options.touchMutation !== false) {
         touchTranscriptMutationInTransaction(database, resolved.sessionId, {
           projectionReady: projectionUnchanged || rebuildSynchronously,
           contextChanged: true,
+          forwardSearchAppend: projectionUnchanged && admissionUnchanged,
+          destructiveRewrite: generation !== undefined,
           ...(previousGeneration && generation && projectionUnchanged
             ? {
                 unchangedPrefix: {
                   previousGeneration,
-                  beforeRawSeq: rows.reduce((first, row) => Math.min(first, row.seq), Infinity),
+                  firstChangedSeq: rows.reduce((first, row) => Math.min(first, row.seq), Infinity),
                 },
               }
             : {}),
@@ -196,6 +231,8 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
           rewriteRootRows: (scope, rootRewrites) =>
             rewriteSqliteTranscriptEventRowsInTransaction(database, scope, rootRewrites),
         });
+      } else if (generation && unchangedPrefix) {
+        retainSessionActorDeferredRewrite(database, generation, unchangedPrefix);
       }
       return generation;
     });
@@ -247,7 +284,7 @@ export function updateSqliteTranscriptEventJsonInTransaction(
       database,
       sessionId,
       readTranscriptMutationStateInTransaction(database, sessionId).updatedAt,
-      rebuildSynchronously,
+      { projectionReady: rebuildSynchronously, destructiveRewrite: true },
     );
   });
 }

@@ -12,9 +12,10 @@ import {
 import { isStringOption } from "../../utils/string-readers.js";
 import { stringEnum } from "../schema/typebox.js";
 import { type AnyAgentTool, jsonResult, readToolStringParam, ToolInputError } from "./common.js";
+import { hasInProcessGatewayToolCaller } from "./gateway-caller-availability.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
-import { readGatewayCallOptions, shouldUseInProcessGatewayTool } from "./gateway.js";
+import { readGatewayCallOptions } from "./gateway.js";
 import {
   invokeAgentNodeCommand,
   listNodes,
@@ -167,10 +168,7 @@ function readMobileUiAction(input: Record<string, unknown>): MobileUiAction {
   }
 }
 
-function isEligibleMobileUiNode(
-  node: NodeListNode,
-  gatewayOpts: ReturnType<typeof readGatewayCallOptions>,
-): boolean {
+function isEligibleMobileUiNode(node: NodeListNode): boolean {
   const platform = normalizeOptionalLowercaseString(node.platform) ?? "";
   const commands = Array.isArray(node.commands) ? node.commands : [];
   if (
@@ -193,7 +191,7 @@ function isEligibleMobileUiNode(
   // This carrier deliberately does not accept hello capabilities. The owning Gateway's
   // live binding proves eligibility, without affecting native or remote node discovery.
   const caller = getGatewayToolCallerIdentity();
-  if (!caller?.operationalRunInstance || !shouldUseInProcessGatewayTool(gatewayOpts)) {
+  if (!caller?.operationalRunInstance || !hasInProcessGatewayToolCaller()) {
     return false;
   }
   const binding = caller.gatewayContextResolver?.()?.nodeRegistry.get(node.nodeId)
@@ -455,7 +453,7 @@ export function createMobileUiTool(options?: {
         const node = resolveEligibleNodeFromList(
           await listNodes(gatewayOpts, signal),
           explicitNode,
-          (candidate) => isEligibleMobileUiNode(candidate, gatewayOpts),
+          (candidate) => isEligibleMobileUiNode(candidate),
           MOBILE_UI_NODE_MESSAGES,
         );
 

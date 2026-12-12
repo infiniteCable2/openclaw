@@ -76,6 +76,7 @@ export async function applyInlineDirectiveOverrides(params: {
   sessionEntry: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   sessionKey: string;
+  runtimePolicySessionKey: string;
   storePath?: string;
   sessionScope: SessionScope | undefined;
   isGroup: boolean;
@@ -434,6 +435,8 @@ export async function applyInlineDirectiveOverrides(params: {
         contextTokens,
         thinkingCatalog,
         resolvedThinkLevel: resolvedDefaultThinkLevel,
+        thinkingExplicit:
+          directives.thinkLevel !== undefined || targetSessionEntry?.thinkingLevel !== undefined,
         resolvedVerboseLevel: currentVerboseLevel ?? "off",
         resolvedReasoningLevel: currentReasoningLevel ?? "off",
         resolveDefaultThinkingLevel: async () => resolvedDefaultThinkLevel,

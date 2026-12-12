@@ -2,6 +2,30 @@ import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { resolveUserMessages } from "../../shared/user-messages.js";
 import type { FollowupRun } from "./queue/types.js";
 import { buildTranscriptFollowupRun } from "./transcript-followup-run.js";
+const STALLED_TURN_SUMMARY = "This turn was interrupted because it stopped making progress.";
+/** Explain the original run, even when a continuation owns the next visible reply. */
+export function resolveStalledTurnErrorText(
+  operation: ReplyOperation | undefined,
+): string | undefined {
+  if (
+    operation?.staleExpiryReason !== "no_activity" ||
+    operation.recoveryClassification === "execution_deadline"
+  ) {
+    return undefined;
+  }
+  if (operation.recoveryClassification === "semantic_stall") {
+    const { recovery, semanticDeadlineAtMs, semanticProgressAtMs } = operation.watchdog.snapshot();
+    const minutes = (semanticDeadlineAtMs - semanticProgressAtMs) / 60_000;
+    if (
+      recovery &&
+      Number.isInteger(minutes) &&
+      Math.floor((recovery.startedAtMs - semanticProgressAtMs) / 60_000) === minutes
+    ) {
+      return `This run stopped after ${minutes} minutes without progress. Check the chat for completed work before trying again.`;
+    }
+  }
+  return STALLED_TURN_SUMMARY;
+}
 
 /** Last-resort feedback once no continuation can answer a stalled turn. */
 export function resolveStalledTurnNoticeText(

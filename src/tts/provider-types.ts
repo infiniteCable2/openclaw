@@ -78,6 +78,8 @@ export type SpeechTelephonySynthesisStreamRequest = SpeechTelephonySynthesisRequ
 
 /** Provider hook input for applying persona/config before synthesis. */
 export type SpeechProviderPrepareSynthesisContext = SpeechSynthesisRequest & {
+  /** True for Gateway-synthesized Talk replies. */
+  isTalk?: boolean;
   persona?: ResolvedTtsPersona;
   personaProviderConfig?: SpeechProviderConfig;
 };

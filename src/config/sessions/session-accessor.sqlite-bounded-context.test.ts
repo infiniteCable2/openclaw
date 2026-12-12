@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { expect, vi } from "vitest";
+import path from "node:path";
+import { expect, it as baseIt, vi } from "vitest";
 import { renderConversationEntriesWithinBudget } from "../../../packages/agent-core/src/harness/compaction/conversation-serialization.js";
 import {
   collectConversationMessageFact,
@@ -30,11 +31,11 @@ import {
   readTranscriptStatsSync,
 } from "./session-accessor.js";
 import { readSessionTranscriptCompactionPlanInTransaction } from "./session-accessor.sqlite-active-context-read.js";
-import { readRecentSessionTranscriptActiveEvents as recentEvents } from "./session-accessor.sqlite-active-events.js";
 import {
   readSessionTranscriptBoundedActiveContextCore as boundedContext,
   readSessionTranscriptCompactionPlan,
 } from "./session-accessor.sqlite-active-context.js";
+import { readRecentSessionTranscriptActiveEvents as recentEvents } from "./session-accessor.sqlite-active-events.js";
 import {
   assistant,
   compaction,
@@ -59,11 +60,12 @@ import {
   readSessionTranscriptHistoryEventById as historyEvent,
   withRecentActiveTranscriptEvents as visitRecentEvents,
 } from "./session-accessor.sqlite-history.test-support.js";
+import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import.test-support.js";
+import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
+import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
-import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
-import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
 import {
   SessionTranscriptReadFenceError,
   runWithSessionTranscriptReadFence,
@@ -616,6 +618,64 @@ it("retains the latest boundary and counts earlier resets before a truncated tai
   );
   expect(context.opaqueParents.get("middle")).toBe("summary");
   expect(context.boundaryCount).toBe(2);
+});
+
+it("keeps the latest compaction ahead of superseded checkpoints and newer rows", async ({
+  scope,
+}) => {
+  const systemPrompt = (id: string, parentId: string, data: Record<string, unknown>) =>
+    appendTranscriptEvent(scope, {
+      type: "custom",
+      customType: "openclaw.system-prompt",
+      id,
+      parentId,
+      timestamp: "2026-08-30T00:00:00.000Z",
+      data,
+    });
+  const checkpoint = { prefix: "p".repeat(8192), restart: false };
+  await persist(scope, [user("old", null)]);
+  await appendTranscriptEvent(scope, compaction("summary", "old", "old", "earlier work"));
+  await persist(scope, [user("question", "summary")]);
+  await systemPrompt("checkpoint-1", "question", checkpoint);
+  await systemPrompt("restart", "checkpoint-1", { restart: true, routeKey: "route" });
+  await persist(scope, [assistant("answer", "restart")]);
+  await systemPrompt("checkpoint-2", "answer", checkpoint);
+  await persist(scope, [user("follow-up", "checkpoint-2")]);
+  await systemPrompt("checkpoint-3", "follow-up", checkpoint);
+  const stored = loadTranscriptEventsSync(scope);
+  const bytes = new Map(
+    eventIds(stored).map((id, index) => [id, serializedBytes([stored[index]])]),
+  );
+  const budget = (ids: string[]) => ids.reduce((total, id) => total + bytes.get(id)!, 16);
+  // Charging every checkpoint fills this budget before the summary or the restart marker.
+  const context = readContext(
+    scope,
+    budget([scope.sessionId, "answer", "checkpoint-2", "follow-up", "checkpoint-3"]),
+    100,
+  );
+
+  expect(eventIds(context.events)).toEqual([
+    scope.sessionId,
+    "old",
+    "summary",
+    "question",
+    "restart",
+    "answer",
+    "follow-up",
+    "checkpoint-3",
+  ]);
+  expect(context.serializedBytes).toBe(serializedBytes(context.events));
+  expect(context.truncated).toBe(false);
+
+  // Rows after the summary alone exceed this budget; the summary still outranks them.
+  const tight = readContext(
+    scope,
+    budget([scope.sessionId, "summary", "follow-up", "checkpoint-3"]),
+    100,
+  );
+  expect(eventIds(tight.events)).toEqual([scope.sessionId, "summary", "follow-up", "checkpoint-3"]);
+  expect(tight.serializedBytes).toBe(serializedBytes(tight.events));
+  expect(tight.truncated).toBe(true);
 });
 
 it("keeps reset history closed across compaction with a warm history cache", async ({ scope }) => {

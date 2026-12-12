@@ -9,7 +9,6 @@ import { getRuntimeConfig } from "../../../config/io.js";
 import { updatePairedNodeWakeHint } from "../../../infra/device-pairing-node-facts.js";
 import { captureAuthenticatedNodePairingState } from "../../../infra/device-pairing-node-state.js";
 import { compareOpenClawReleaseVersions } from "../../../infra/npm-registry-spec.js";
-import { upsertPresence } from "../../../infra/system-presence.js";
 import { loadVoiceWakeRoutingConfig } from "../../../infra/voicewake-routing.js";
 import { loadVoiceWakeConfig } from "../../../infra/voicewake.js";
 import { resolveLocalNodeId } from "../../../node-host/local-id.js";
@@ -55,10 +54,11 @@ import {
   type PluginNodeCapabilitySurface,
 } from "../../plugin-node-capability.js";
 import { formatForLog, formatPeerTextForLog } from "../../ws-log.js";
-import { buildClientPresence } from "../client-presence.js";
+import { resolveClientPresenceGuest, stageClientPresence } from "../client-presence.js";
 import { truncateCloseReason } from "../close-reason.js";
 import type { GatewayWsClient } from "../ws-types.js";
 import {
+  applyConnectionScopeCap,
   capConnectionScopesByRole,
   rejectGatewayConnectOrigin,
   rejectUnavailableProfileConnect,
@@ -268,8 +268,14 @@ export async function attachAuthenticatedGatewayConnect(
       rolesConfigured,
       openclawIdOwner: openclawIdPrincipal?.kind === "owner" && !linkedOwnerProfile,
     });
-  const effectiveScopes =
-    remoteIngressPrincipal || context.handler.ingressAttribution.kind === "matrix-operator-carrier"
+  const effectiveScopes = authResult.deviceTokenPerson
+    ? applyConnectionScopeCap({
+        role,
+        scopes: deviceScopes,
+        upgradeReq: context.handler.upgradeReq,
+      })
+    : remoteIngressPrincipal ||
+        context.handler.ingressAttribution.kind === "matrix-operator-carrier"
       ? deviceScopes
       : authResult.delegation
         ? [...authResult.delegation.scopes]
@@ -356,6 +362,7 @@ export async function attachAuthenticatedGatewayConnect(
   const { scopes, roleCappedScopes } = capConnectionScopesByRole(effectiveScopes, rolePolicy);
   state.scopes = scopes;
   connectParams.scopes = scopes;
+  await completeGatewayConnectDeviceTokens(state, preparedProfile?.authority, scopes);
   if (role === "operator" && authenticatedUserId) {
     const addedIdentityScopes = scopes.filter(
       (scope) => !roleScopesAllow({ role, requestedScopes: [scope], allowedScopes: deviceScopes }),
@@ -526,6 +533,7 @@ export async function attachAuthenticatedGatewayConnect(
       : {}),
     ...(authenticatedUserIsTailscaleProvider ? { authenticatedUserIsTailscaleProvider: true } : {}),
     ...(authenticatedUserProfile ? { authenticatedUserProfile } : {}),
+    authenticatedUserIsGuest: resolveClientPresenceGuest(rolePolicy),
     clientIp: reportedClientIp,
     ...(context.browserOrigin ? { browserOrigin: context.browserOrigin } : {}),
     ...(Object.keys(internal).length > 0 ? { internal } : {}),
@@ -694,16 +702,7 @@ export async function attachAuthenticatedGatewayConnect(
       .join(" "),
   );
 
-  if (presenceKey) {
-    upsertPresence(
-      presenceKey,
-      {
-        ...buildClientPresence(nextClient),
-        reason: "connect",
-      },
-      { pending: true },
-    );
-  }
+  stageClientPresence(nextClient);
   if (admittedNodePairing) {
     const pairingGeneration = admittedNodePairing.generation?.key;
     const requestContext = buildRequestContext();

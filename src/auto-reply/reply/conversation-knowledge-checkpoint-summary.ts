@@ -1,16 +1,18 @@
-import {
-  shouldCompact,
-  capCompactionSummary,
-  type CompactionSettings,
-} from "../../../packages/agent-core/src/harness/compaction/compaction.js";
-import { SummaryOutputBudgetError } from "../../../packages/agent-core/src/harness/types.js";
+import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
+import type { CompactionSettings } from "../../../packages/agent-core/src/harness/compaction/compaction.js";
+import { createFileOps } from "../../../packages/agent-core/src/harness/compaction/file-operations.js";
 import { estimateMessagesTokens } from "../../agents/compaction-planning.js";
-import { withCompleteCompactionSummary } from "../../agents/compaction-summary-coverage.js";
-import { summarizeCompactionHistory } from "../../agents/compaction.js";
 import { prepareCompactionBudgetPreflight } from "../../agents/embedded-agent-runner/compaction-budget-preflight.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
+import {
+  minimumCheckpointBudget,
+  CHECKPOINT_BUDGET_TOKENS,
+  CheckpointSummaryError,
+  runCheckpointCompaction,
+  type CheckpointReply,
+} from "../../agents/sessions/compaction/checkpoint.js";
+import { convertToLlm } from "../../agents/sessions/messages.js";
 import { renderConversationKnowledgeCheckpointSummary } from "../../config/sessions/conversation-knowledge-checkpoint-context.js";
-import type { CompactionProvider } from "../../plugins/compaction-provider.js";
 
 export type PreparedCheckpointContribution = {
   contributionId: string;
@@ -67,10 +69,7 @@ function requiresCompaction(params: CheckpointSummaryPlanInput, messages: AgentM
   const decision = pressure(params, messages);
   return {
     decision,
-    required: shouldCompact(decision.estimatedPromptTokens, params.budget.contextTokenBudget, {
-      ...params.settings,
-      reserveTokens: decision.effectiveReserveTokens,
-    }),
+    required: params.settings.enabled && decision.shouldCompact,
   };
 }
 
@@ -144,9 +143,16 @@ function completeSummary(summary: unknown): summary is string {
 /** Produce a candidate only. The owner revalidates source grants and commits coverage separately. */
 export async function prepareConversationKnowledgeCheckpointSummary(
   params: CheckpointSummaryPlanInput & {
-    native: Omit<Parameters<typeof summarizeCompactionHistory>[0], "messages" | "previousSummary">;
-    /** Already resolved configured native provider, if any; no registry/auth discovery here. */
-    provider?: CompactionProvider;
+    native: {
+      contextWindow: number;
+      maxTokens: number;
+      signal: AbortSignal;
+      complete(
+        messages: ReturnType<typeof convertToLlm>,
+        maxTokens: number,
+        signal: AbortSignal,
+      ): Promise<CheckpointReply>;
+    };
   },
 ): Promise<
   | Exclude<ReturnType<typeof planConversationKnowledgeCheckpointSummary>, ReadyPlan>
@@ -165,62 +171,77 @@ export async function prepareConversationKnowledgeCheckpointSummary(
   if (plan.kind !== "ready") {
     return plan;
   }
+  const limit = Math.min(native.maxTokens, CHECKPOINT_BUDGET_TOKENS);
   if (
-    typeof native.model.contextWindow !== "number" ||
-    !Number.isFinite(native.model.contextWindow) ||
-    native.model.contextWindow <= 0 ||
-    !Number.isFinite(native.reserveTokens) ||
-    native.reserveTokens <= 0
+    !Number.isSafeInteger(limit) ||
+    limit <= 0 ||
+    !Number.isSafeInteger(native.contextWindow) ||
+    native.contextWindow <= limit
   ) {
-    throw new Error("Checkpoint summary requires resolved native summarizer budgets");
+    return { kind: "deferred", reason: "summary-output-budget" };
   }
-  let summary: string | undefined;
-  if (params.provider) {
-    try {
-      summary = await withCompleteCompactionSummary(() =>
-        params.provider!.summarize({
-          messages: plan.messages,
-          previousSummary: params.previousSummary,
-          signal: native.signal,
-          customInstructions: native.customInstructions,
-          summarizationInstructions: native.summarizationInstructions,
-        }),
-      );
-    } catch {
-      native.signal.throwIfAborted();
-      // Match native provider fallback; no incomplete provider coverage is committed.
-      summary = undefined;
+  const retained = pressure(params, plan.retainedMessages);
+  const summaryTokenBudget =
+    params.budget.contextTokenBudget -
+    retained.effectiveReserveTokens -
+    retained.estimatedPromptTokens;
+  if (summaryTokenBudget < minimumCheckpointBudget(false)) {
+    return { kind: "deferred", reason: "summary-output-budget" };
+  }
+  let summary: string;
+  try {
+    const result = await runCheckpointCompaction({
+      preparation: {
+        summaryTokenBudget,
+        firstKeptEntryId: plan.retainedContributionIds[0] ?? "",
+        messagesToSummarize: plan.messages,
+        turnPrefixMessages: [],
+        isSplitTurn: false,
+        tokensBefore: plan.estimatedTokensBefore,
+        previousSummary: params.previousSummary,
+        fileOps: createFileOps(),
+        settings: params.settings,
+      },
+      source: {
+        messages: params.contributions.slice(0, plan.messages.length).map(({ text }, index) => ({
+          ref: index + 1,
+          origin: "Inter-session input",
+          text,
+        })),
+        previousSummary: params.previousSummary,
+      },
+      toolNames: new Set(),
+      signal: native.signal,
+      cold: async (instruction, signal) => {
+        signal.throwIfAborted();
+        const messages = [...plan.messages, quoted(instruction)];
+        // Never credit a whole contribution after shortening its source to fit.
+        const cost = prepareCompactionBudgetPreflight({
+          messages,
+          contextTokenBudget: native.contextWindow,
+          reserveTokens: limit,
+          prompt: "",
+        });
+        if (cost.estimatedPromptTokens + limit > native.contextWindow) {
+          throw new Error("Complete checkpoint input exceeds model capacity");
+        }
+        return native.complete(convertToLlm(messages), limit, signal);
+      },
+    });
+    if (parseCompactionDetails(result.details)?.qualityDegraded) {
+      return { kind: "deferred", reason: "summary-unavailable" };
     }
-  }
-  native.signal.throwIfAborted();
-  if (summary === undefined || !completeSummary(summary)) {
-    // Native input sampling bounds even a large prefix. Coverage means summarized,
-    // not verbatim; original contributions remain available in their source histories.
-    try {
-      summary = await withCompleteCompactionSummary(() =>
-        summarizeCompactionHistory({
-          ...native,
-          messages: plan.messages,
-          previousSummary: params.previousSummary,
-        }),
-      );
-    } catch (error) {
-      native.signal.throwIfAborted();
-      if (
-        error instanceof SummaryOutputBudgetError ||
-        (error instanceof Error && error.cause instanceof SummaryOutputBudgetError)
-      ) {
-        // An unchanged request would exhaust the same budget again.
-        return { kind: "deferred", reason: "summary-output-budget" };
-      }
+    summary = result.summary;
+  } catch (error) {
+    native.signal.throwIfAborted();
+    if (!(error instanceof CheckpointSummaryError)) {
       throw error;
     }
+    return { kind: "deferred", reason: "summary-unavailable" };
   }
-  native.signal.throwIfAborted();
   if (!completeSummary(summary)) {
     return { kind: "deferred", reason: "summary-unavailable" };
   }
-  summary = capCompactionSummary(summary);
   const after = requiresCompaction(params, [summaryMessage(summary), ...plan.retainedMessages]);
   if (after.required || after.decision.estimatedPromptTokens >= plan.estimatedTokensBefore) {
     return { kind: "deferred", reason: "summary-still-over-budget" };

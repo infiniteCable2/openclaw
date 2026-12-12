@@ -7,7 +7,7 @@ import type {
   RealtimeVoiceProviderPlugin,
 } from "../plugins/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { convertPcmToMulaw8k } from "../talk/audio-codec.js";
+import { convertPcmToMulaw8k, resamplePcm } from "../talk/audio-codec.js";
 import { makeBridge } from "../talk/session-runtime.test-support.js";
 import * as audioFormat from "../talk/speech/audio-format.js";
 import { SPEECH_AGENT_TRANSCRIPT_DEBOUNCE_MS } from "../talk/speech/types.js";
@@ -37,6 +37,7 @@ const spokenResult = {
 async function createFixture(
   engine: "transcription" | "voice" = "transcription",
   inputAudioIsolated = false,
+  providerConfig: { audioFormat?: string } = {},
 ) {
   const sessionKey = "agent:main:subagent:test-meeting:meeting-1";
   let entry: SessionEntry = { sessionId: "synthetic-consult", updatedAt: 1 };
@@ -124,7 +125,7 @@ async function createFixture(
   const common = {
     config: {
       chrome: { audioFormat: "pcm16-24khz" as const },
-      realtime: { strategy: "agent", provider: "test", providers: { test: {} } },
+      realtime: { strategy: "agent", provider: "test", providers: { test: providerConfig } },
     },
     fullConfig: {},
     runtime,
@@ -209,8 +210,8 @@ describe("meeting shutdown", () => {
     await state.cleanup();
   });
 
-  it("sends partitioned PCM through its final sample before closing transcription", async () => {
-    const fixture = await createFixture();
+  it.each([undefined, "pcm_8000"])("drains split capture as %s", async (format) => {
+    const fixture = await createFixture("transcription", false, { audioFormat: format });
     const pcm = Buffer.alloc(384 * 2);
     for (let i = 0; i < 384; i++) {
       pcm.writeInt16LE(((i % 32) - 16) * 700, i * 2);
@@ -226,7 +227,7 @@ describe("meeting shutdown", () => {
     fixture.inputAudio(pcm);
     await fixture.handle.stop();
     expect(Buffer.concat(fixture.sendAudio.mock.calls.map(([audio]) => audio))).toEqual(
-      convertPcmToMulaw8k(pcm, 24_000),
+      format === "pcm_8000" ? resamplePcm(pcm, 24_000, 8_000) : convertPcmToMulaw8k(pcm, 24_000),
     );
     expect(fixture.closeProvider).toHaveBeenCalledOnce();
     expect(fixture.sendAudio.mock.invocationCallOrder.at(-1)).toBeLessThan(

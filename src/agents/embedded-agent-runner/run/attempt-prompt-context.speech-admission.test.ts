@@ -14,13 +14,12 @@ import {
   streamMocks,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { agentSessionQueuePromptContext } from "../../sessions/agent-session-prompting.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { buildEmbeddedForegroundPromptContext } from "./agent-end-context.js";
-import {
-  installRuntimeContextMessageForPrompt,
-  normalizeMessagesForLlmBoundary,
-} from "./attempt-llm-boundary.js";
+import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { prepareEmbeddedAttemptPromptContext } from "./attempt-prompt-build.js";
+import { installTurnOnlyContext } from "./attempt-prompt-submit.js";
 
 registerParityHostLifecycle();
 registerAgentSessionLoopTestLifecycle();
@@ -79,8 +78,6 @@ async function createConversation() {
     convert(
       normalizeMessagesForLlmBoundary(messages, {
         sessionVersion: 4,
-        appendOnlyRuntimeContext: false,
-        inHistorySystemUpdates: false,
         includeTimestamp: false,
       }),
     );
@@ -97,8 +94,6 @@ async function createConversation() {
         includeBoundaryTimestamp: false,
         isRawModelRun,
         sessionVersion: 4,
-        appendOnlyRuntimeContext: false,
-        inHistorySystemUpdates: false,
         messages: session.messages,
         prompt: { effectivePrompt: text, effectiveTranscriptPrompt: text },
         replaceSessionMessages: (messages) => {
@@ -110,14 +105,15 @@ async function createConversation() {
       });
       expect(JSON.stringify(session.messages)).toBe(historyBefore);
       expect(prepared.systemPromptForHook).toBe(SYSTEM);
-      const cleanup = installRuntimeContextMessageForPrompt({
-        session,
-        message: prepared.runtimeContextMessageForCurrentTurn,
-      });
+      const cleanupQueue = prepared.runtimeContextMessageForCurrentTurn
+        ? session[agentSessionQueuePromptContext](prepared.runtimeContextMessageForCurrentTurn)
+        : () => {};
+      const cleanup = installTurnOnlyContext(session, prepared.turnOnlyContext);
       try {
         await session.prompt(prepared.promptForSession);
       } finally {
         cleanup();
+        cleanupQueue();
       }
       expect(session.agent.state.systemPrompt).toBe(SYSTEM);
       expect(JSON.stringify(session.messages)).not.toContain(GUIDANCE);

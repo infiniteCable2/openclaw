@@ -16,7 +16,7 @@ import { buildAssistantMediaContentDisposition } from "./assistant-media-content
 import { respondNotFound } from "./control-ui-http-utils.js";
 import { resolveByteResponse, writeByteHeaders } from "./http-byte-range.js";
 import { sendMethodNotAllowed } from "./http-common.js";
-import { getBearerToken } from "./http-header-value.js";
+import { selectGatewayHttpAuthorization } from "./http-header-value.js";
 import {
   getRemoteControlUiIngressContext,
   assertRemoteControlUiIngressCurrent,
@@ -76,7 +76,8 @@ export async function handleArtifactDownloadHttpRequest(
     assertCurrent();
     if (grant.nodeRecipient) {
       const { deviceId, sharedGatewaySessionGeneration } = grant.nodeRecipient;
-      const token = getBearerToken(req);
+      const auth = selectGatewayHttpAuthorization(req);
+      const token = auth.ok && !auth.dedicated ? auth.token : undefined;
       // This connection used ordinary native node authentication. Do not let a
       // shared Gateway bearer, operator token, or tunnel-bound token redeem it.
       if (

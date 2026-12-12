@@ -1,3 +1,5 @@
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
@@ -7,10 +9,14 @@ import type { InlineDirectives } from "./directive-handling.parse.js";
 import type { createModelSelectionState } from "./model-selection.js";
 import { assertReplyPreprocessingActive } from "./reply-preprocessing-abort.js";
 
-export type ReplyModelLevelResolver = () => Promise<{
+export type ReplyModelLevelResolver = (
+  preparedModelProfile?: PreparedCandidateModelProfile,
+) => Promise<{
   resolvedThinkLevel: ThinkLevel | undefined;
   resolvedReasoningLevel: ReasoningLevel;
   thinkingExplicit?: boolean;
+  preparedModelProfile?: PreparedCandidateModelProfile;
+  preparedThinkingCatalog?: ModelCatalogEntry[];
 }>;
 
 export function createReplyModelLevelResolver(params: {
@@ -28,7 +34,9 @@ export function createReplyModelLevelResolver(params: {
   assertSourceCurrent?: SessionSourceAssertion;
   modelState: Pick<
     Awaited<ReturnType<typeof createModelSelectionState>>,
-    "resolveDefaultThinkingLevel" | "resolveDefaultReasoningLevel"
+    | "resolveDefaultThinkingLevel"
+    | "resolveDefaultReasoningLevel"
+    | "resolvePreparedThinkingDefault"
   >;
 }): ReplyModelLevelResolver {
   const { selection, modelState, abortSignal } = params;

@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import type { MatrixConfig } from "../../types.js";
 import type { MatrixRoomInfo } from "./room-info.js";
 
 type DirectRoomTrackerFactory = typeof import("./direct.js").createDirectRoomTracker;
@@ -20,7 +21,7 @@ const hoisted = await vi.hoisted(async () => {
     monitorRetirementPromise: null as Promise<void> | null,
     startClientError: null as Error | null,
   };
-  const accountConfig = {
+  const accountConfig: MatrixConfig = {
     dm: {},
   };
   const ingress = {
@@ -289,7 +290,8 @@ vi.mock("../thread-bindings.js", () => ({
   createMatrixThreadBindingManager: hoisted.createThreadBindingManager,
 }));
 
-vi.mock("./allowlist.js", () => ({
+vi.mock("./allowlist.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./allowlist.js")>()),
   normalizeMatrixUserId: (value: string) => value,
 }));
 

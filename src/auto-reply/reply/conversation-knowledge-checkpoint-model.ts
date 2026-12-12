@@ -1,4 +1,3 @@
-import { createAssistantMessageEventStream, omitNullRequestHeaders } from "@openclaw/llm-core";
 import { createPreparedEmbeddedAgentSettingsManager } from "../../agents/agent-project-settings.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
 import {
@@ -10,7 +9,6 @@ import { completeWithPreparedSimpleCompletionModel } from "../../agents/simple-c
 import { acquireSimpleCompletionModelForAgent } from "../../agents/simple-completion-runtime.js";
 import { requiredWorkerHelperError } from "../../config/required-worker-profile.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { getCompactionProvider } from "../../plugins/compaction-provider.js";
 import {
   planConversationKnowledgeCheckpointSummary,
   prepareConversationKnowledgeCheckpointSummary,
@@ -40,31 +38,13 @@ export async function acquireConversationKnowledgeCheckpointModel(params: {
   if ("error" in primary) {
     throw new Error("Checkpoint primary model is unavailable");
   }
-  let summaryModel: typeof primary = primary;
   let disposed = false;
-  let primaryReleased = false;
-  let summaryReleased = true;
+  let released = false;
   const release = async () => {
     disposed = true;
-    const failures: unknown[] = [];
-    try {
-      if (!summaryReleased) {
-        await summaryModel[Symbol.asyncDispose]();
-        summaryReleased = true;
-      }
-    } catch (error) {
-      failures.push(error);
-    }
-    try {
-      if (!primaryReleased) {
-        await primary[Symbol.asyncDispose]();
-        primaryReleased = true;
-      }
-    } catch (error) {
-      failures.push(error);
-    }
-    if (failures.length) {
-      throw new AggregateError(failures, "Checkpoint model cleanup remains pending");
+    if (!released) {
+      await primary[Symbol.asyncDispose]();
+      released = true;
     }
   };
   params.retainCleanup?.(release);
@@ -84,55 +64,24 @@ export async function acquireConversationKnowledgeCheckpointModel(params: {
       cfg: config,
       contextTokenBudget,
     }).getCompactionSettings();
-    const override = config.agents?.defaults?.compaction?.model?.trim();
-    if (override) {
-      const selected = await acquireSimpleCompletionModelForAgent({
-        cfg: config,
-        agentId,
-        modelRef: override,
-        signal: params.signal,
-      });
-      if ("error" in selected) {
-        throw new Error("Checkpoint compaction model is unavailable");
-      }
-      summaryModel = selected;
-      summaryReleased = false;
-    }
-    params.assertCurrent();
-    params.signal.throwIfAborted();
-    const contextWindow = resolveCompactionContextTokenBudget({
-      config,
-      provider: summaryModel.model.provider,
-      modelId: summaryModel.model.id,
-      model: summaryModel.model,
-    });
-    const summarySettings = createPreparedEmbeddedAgentSettingsManager({
-      sessionId: params.sessionId,
-      cwd: resolveAgentWorkspaceDir(config, agentId),
-      agentDir: summaryModel.selection.agentDir,
-      cfg: config,
-      contextTokenBudget: contextWindow,
-    }).getCompactionSettings();
     const thinkingLevel = resolveEmbeddedCompactionThinkingLevel({
       config,
-      provider: summaryModel.model.provider,
-      modelId: summaryModel.model.id,
+      provider: primary.model.provider,
+      modelId: primary.model.id,
       catalog: [
         {
-          provider: summaryModel.model.provider,
-          id: summaryModel.model.id,
-          api: summaryModel.model.api,
-          reasoning: summaryModel.model.reasoning,
-          thinkingLevelMap: summaryModel.model.thinkingLevelMap,
-          params: summaryModel.model.params,
-          compat: projectModelThinkingCompat(summaryModel.model.compat),
+          provider: primary.model.provider,
+          id: primary.model.id,
+          api: primary.model.api,
+          reasoning: primary.model.reasoning,
+          thinkingLevelMap: primary.model.thinkingLevelMap,
+          params: primary.model.params,
+          compat: projectModelThinkingCompat(primary.model.compat),
         },
       ],
       agentId,
       agentRuntime: "openclaw",
     });
-    const providerId = config.agents?.defaults?.compaction?.provider?.trim();
-    const provider = providerId ? getCompactionProvider(providerId) : undefined;
     const budget = { contextTokenBudget, prompt: "" };
     const assertCurrent = () => {
       if (disposed) {
@@ -167,43 +116,22 @@ export async function acquireConversationKnowledgeCheckpointModel(params: {
           ...input,
           settings,
           budget,
-          provider,
           native: {
-            model: { ...summaryModel.model, contextWindow },
-            // The native prepared completion owns credentials; this adapter never copies them.
-            apiKey: "",
+            contextWindow: contextTokenBudget,
+            maxTokens: primary.model.maxTokens,
             signal: input.signal,
-            reserveTokens: summarySettings.reserveTokens,
-            summarizationInstructions: {
-              identifierPolicy: config.agents?.defaults?.compaction?.identifierPolicy,
-            },
-            streamFn: async (_model, context, options) => {
+            complete: async (messages, maxTokens, signal) => {
               check();
               const message = await completeWithPreparedSimpleCompletionModel({
-                model: summaryModel.model,
-                auth: summaryModel.auth,
+                model: primary.model,
+                auth: primary.auth,
                 cfg: config,
-                context,
+                context: { messages },
                 assertCurrent: check,
-                options: {
-                  signal: options?.signal
-                    ? AbortSignal.any([input.signal, options.signal])
-                    : input.signal,
-                  maxTokens: options?.maxTokens,
-                  temperature: options?.temperature,
-                  headers: omitNullRequestHeaders(options?.headers),
-                  reasoning: thinkingLevel,
-                },
+                options: { signal, maxTokens, reasoning: thinkingLevel },
               });
               check();
-              const stream = createAssistantMessageEventStream();
-              if (message.stopReason === "error" || message.stopReason === "aborted") {
-                stream.push({ type: "error", reason: message.stopReason, error: message });
-              } else {
-                stream.push({ type: "done", reason: message.stopReason, message });
-              }
-              stream.end();
-              return stream;
+              return message;
             },
           },
         });

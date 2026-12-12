@@ -21,6 +21,7 @@ import {
   SessionTranscriptReadFenceError,
 } from "./session-transcript-read-fence.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import { getTranscriptControlParent } from "./transcript-tree.js";
 import {
   scanSessionTranscriptNavigation,
   visitSessionTranscriptTreePathNodes,
@@ -146,7 +147,11 @@ export function readSessionTranscriptModelContextRanges(
               }
             })(),
             {
-              byId,
+              byId: {
+                has: (id) => byId.has(id),
+                set: (id, node) => byId.set(id, node),
+                controlParent: (id) => getTranscriptControlParent(byId.get(id)),
+              },
               addNode: (node) => nodes.push(node),
               resetDescendantIds: new Set(),
               invalidLeafControlIds: new Set(),

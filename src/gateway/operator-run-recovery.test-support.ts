@@ -80,6 +80,7 @@ export async function createOperatorRecoveryFixture(params: {
   agentId?: string;
   sessionKey?: string;
   sessionId?: string;
+  sandbox?: "required";
   parentSessionKey?: string | null;
   scopes?: string[];
   device?: PairedDevice;
@@ -217,6 +218,7 @@ export async function createOperatorRecoveryFixture(params: {
     storePath: path.join(params.stateDir, "agents", agentId, "sessions", "sessions.json"),
   };
   const entry: InternalSessionEntry = {
+    ...(params.sandbox ? { sandbox: params.sandbox } : {}),
     sessionId: target.sessionId,
     updatedAt: 1,
     lifecycleRevision: "original-lifecycle",

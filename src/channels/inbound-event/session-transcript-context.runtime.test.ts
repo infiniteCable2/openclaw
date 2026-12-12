@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { buildInboundUserContextPrefix } from "../../auto-reply/reply/inbound-meta.js";
+import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import {
   readRecentUserAssistantTextForSession,
@@ -79,7 +79,7 @@ describe("session transcript inbound context", () => {
       expect(empty.InboundHistory).toBeUndefined();
       const pending = await merged({ SessionTranscriptContext, InboundHistory: [...live] });
       expect(pending.InboundHistory).toEqual(live);
-      const prompt = buildInboundUserContextPrefix(pending);
+      const prompt = buildInboundUserContext(pending).text;
       expect(prompt).toContain("unseen side note");
       expect(prompt).not.toContain("deploy at noon");
       expect(prompt).not.toContain("remind at 11:50");

@@ -11,6 +11,7 @@ import {
 } from "../sessions/input-provenance.js";
 import { resolveUserMessages } from "../shared/user-messages.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
+import { getSubagentDepth } from "../sessions/session-key-utils.js";
 import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../shared/assistant-error-format.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
@@ -202,6 +203,17 @@ export function resolveReplyExpectation(params: {
       ? "result-required"
       : "required"
     : expectation;
+}
+
+export function isOptionalTopLevelSettleWake(
+  params: Parameters<typeof resolveReplyExpectation>[0],
+): boolean {
+  return (
+    params.inputProvenance?.kind === "inter_session" &&
+    params.inputProvenance.sourceTool === "subagent_settle" &&
+    getSubagentDepth(params.sessionKey) === 0 &&
+    resolveReplyExpectation(params) === "optional"
+  );
 }
 
 /** Background failures are recorded; only an admitted user's missing answer needs chat text. */

@@ -36,6 +36,7 @@ export async function appendSessionManagerActor(input: {
   append: SessionActorAppend;
   toolResult: boolean;
   message: { role: string; idempotencyKey?: unknown } | null;
+  preparedMessage?: object;
   assertCurrent(this: void): void;
   beforeFreshMessageCommit?: () => void;
   onCommitted?(committed: SessionActorAppendCommitted): void;
@@ -95,6 +96,7 @@ export async function appendSessionManagerActor(input: {
   let outcome: SessionActorOutcome<AppendValue>;
   try {
     const observer = {
+      preparedAppendMessage: input.preparedMessage,
       committed: (value: CommittedAppend) => {
         captured = value;
         if (value.receipt.transcript.append) {

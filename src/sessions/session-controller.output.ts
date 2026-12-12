@@ -1,9 +1,10 @@
+import { startReplyInput } from "./reply-operation-state.js";
 /** Output facts stay with one operation through steering and backend replacement. */
 export function createReplyOperationOutput(isCurrent: () => boolean) {
   let speechOutputOwner: object | undefined;
   let speechOutputOwnerBound = false;
   let acceptedSteeredInboundAudio = false;
-  let sourceReplyDelivered = false;
+  let sourceReply = startReplyInput();
   const sourceReplyListeners = new Set<() => void>();
   return {
     get speechOutputOwner() {
@@ -19,16 +20,19 @@ export function createReplyOperationOutput(isCurrent: () => boolean) {
     get acceptedSteeredInboundAudio() {
       return acceptedSteeredInboundAudio;
     },
+    get sourceReplyProgress() {
+      return sourceReply.progress;
+    },
     get sourceReplyDelivered() {
-      return sourceReplyDelivered;
+      return sourceReply.delivered;
     },
     markSteeredInputAccepted: ({ inboundAudio }: { inboundAudio: boolean }) => {
       acceptedSteeredInboundAudio ||= inboundAudio;
-      sourceReplyDelivered = false;
+      sourceReply = startReplyInput(sourceReply);
     },
     markSourceReplyDelivered: () => {
-      if (!sourceReplyDelivered) {
-        sourceReplyDelivered = true;
+      if (!sourceReply.delivered) {
+        sourceReply.delivered = true;
         sourceReplyListeners.forEach((listener) => listener());
       }
     },

@@ -3,6 +3,7 @@ import {
   type ConcreteConfigPathSegment,
 } from "../shared/dot-path.js";
 import type { EnvSubstitutionWarning } from "./env-substitution.js";
+import { copyOmlxModelDefaults } from "./omlx-model-defaults.js";
 import type { DeepReadonly } from "./readonly.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 import {
@@ -71,6 +72,7 @@ export function copyConfigResolutionFacts(source: unknown, target: unknown): voi
 export function cloneConfigWithResolutionFacts<T>(value: T): T {
   const cloned = structuredClone(value);
   copyConfigResolutionFacts(value, cloned);
+  copyOmlxModelDefaults(value, cloned);
   return cloned;
 }
 

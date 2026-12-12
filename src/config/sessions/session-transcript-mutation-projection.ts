@@ -10,7 +10,6 @@ export type TranscriptMutationAdvance = {
 };
 
 export type TranscriptMutationOptions = {
-  unchangedPrefix?: SessionTranscriptAuthority["unchangedPrefix"];
   contextChanged?: true;
   strictly?: boolean;
   steps?: number;
@@ -22,16 +21,27 @@ export type TranscriptMutationOptions = {
   /** The projection writer supplies sibling CTE postimages, which RETURNING cannot reread. */
   writeWindowMutation?: (update: TranscriptWindowUpdate) => SessionTranscriptAuthority | undefined;
   projectionReady?: boolean;
+  forwardSearchAppend?: boolean;
+  unchangedPrefix?: SessionTranscriptAuthority["unchangedPrefix"];
+  destructiveRewrite?: boolean;
 };
 
-export function projectTranscriptMutationPublication(
-  rowTranscript: SessionRowTranscriptProjection | undefined,
-  publicationAssistant: SessionTranscriptAuthority["lastAssistantMessage"],
-): Pick<
+export function projectTranscriptMutationPublication({
+  rowTranscript,
+  publicationAssistant,
+  forwardSearchAppend,
+  unchangedPrefix,
+}: TranscriptMutationOptions): Pick<
   SessionTranscriptAuthority,
-  "hasMessages" | "lastMessagePreview" | "lastAssistantMessage" | "terminalModel"
+  | "forwardSearchAppend"
+  | "hasMessages"
+  | "lastMessagePreview"
+  | "lastAssistantMessage"
+  | "terminalModel"
+  | "unchangedPrefix"
 > {
   return {
+    ...(forwardSearchAppend && { forwardSearchAppend: true as const }),
     ...(rowTranscript
       ? {
           hasMessages: rowTranscript.hasMessages,
@@ -40,6 +50,7 @@ export function projectTranscriptMutationPublication(
           terminalModel: rowTranscript.terminalModel,
         }
       : {}),
+    ...(unchangedPrefix && { unchangedPrefix }),
     ...(publicationAssistant !== undefined ? { lastAssistantMessage: publicationAssistant } : {}),
   };
 }

@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
 import { projectPluginMessageDeliveryFact } from "../../agents/embedded-agent-message-delivery.js";
 import { resolveAgentIdentity, resolveResponsePrefix } from "../../agents/identity.js";
+import { resolveManagedMediaRoot } from "../../agents/sandbox-paths.js";
 import { readStringArrayParam, readToolStringParam } from "../../agents/tools/common.js";
 import {
   copyReplyPayloadMetadata,
@@ -82,6 +83,7 @@ export async function buildMessagePayload(params: {
   actionParams: Record<string, unknown>;
   input: MessageActionInput;
   resolvedChannelData?: ReplyPayload["channelData"];
+  appendedReplyText?: string;
   channel?: ChannelId;
   target?: string;
   accountId?: string | null;
@@ -146,10 +148,13 @@ export async function buildMessagePayload(params: {
   const needsText = !(hasMediaHint || hasPresentation || hasInteractive || location || voiceText);
   let message =
     readToolStringParam(actionParams, "message", {
-      required: needsText && !params.resolvedChannelData,
+      required: needsText && !params.resolvedChannelData && !params.appendedReplyText,
       allowEmpty: true,
       trim: false,
     }) ?? "";
+  if (params.appendedReplyText) {
+    message = appendDistinctReplyText(message, caption);
+  }
   let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
   message = message.replace(/\\n/g, (match, offset: number) =>
     isInsideCode(offset, (codeRegions ??= findCodeRegions(message))) ? match : "\n",
@@ -214,6 +219,10 @@ export async function buildMessagePayload(params: {
   message = stripPlainTextToolCallBlocks(stripUnsupportedCitationControlMarkers(parsed.text), {
     resolveProtectedRanges: findCodeRegions,
   });
+  // Append verified text after processing authored directives, never as another directive.
+  if (params.appendedReplyText) {
+    message = appendDistinctReplyText(message, params.appendedReplyText);
+  }
   const updateActionMessage = () => {
     if (message || !hasPresentation) {
       actionParams.message = message;
@@ -454,10 +463,11 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           agentId,
           accountId,
           target: to,
-          currentSessionKey: input.sessionKey,
+          currentSessionKey: input.sourceReplySessionKey,
           resolvedTarget,
           replyToId: readToolStringParam(params, "replyTo"),
           threadId: resolvedThreadId,
+          assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
         })
       : null;
   if (outboundRoute) {
@@ -486,7 +496,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       channel,
       accountId,
       route: outboundRoute,
-      sourceSessionKey: input.sessionKey,
+      sourceSessionKey: input.sourceReplySessionKey,
     });
   };
   throwIfAborted(abortSignal);
@@ -559,23 +569,25 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   const usesGatewayAction =
     !requiresCoreDelivery &&
     Boolean(gateway) &&
-    (channelPlugin.actions?.resolveExecutionMode?.({ action }) === "gateway" ||
+    (channelPlugin.actions?.resolveExecutionMode?.({ action, args: params }) === "gateway" ||
       channelPlugin.outbound?.deliveryMode === "gateway");
   if (usesGatewayAction && !dryRun) {
     let stagedPayload = sendPayload.payload;
     const mediaUrls = sendPayload.mediaUrls;
     const workspaceRoots = input.workspaceMediaAccess?.localRoots ?? [];
-    if (mediaUrls?.length && workspaceRoots.length > 0) {
+    if (mediaUrls?.length && (workspaceRoots.length > 0 || input.requesterOrigin)) {
       const maxBytes = resolveOutboundMediaMaxBytes({ cfg, channel, accountId });
       const stagedMediaUrls = await Promise.all(
         mediaUrls.map(async (mediaUrl) => {
           const localPath = resolveLocalMediaPath(mediaUrl);
-          if (
-            !localPath ||
-            !workspaceRoots.some((root) =>
+          // The Gateway sees only the session key, so a turn's room policy is applied here.
+          const staged =
+            localPath &&
+            (workspaceRoots.some((root) =>
               isPathInside(path.resolve(root), path.resolve(localPath)),
-            )
-          ) {
+            ) ||
+              (input.requesterOrigin && !resolveManagedMediaRoot(localPath)));
+          if (!staged) {
             return mediaUrl;
           }
           return (await resolveOutboundAttachmentFromUrl(mediaUrl, maxBytes, { mediaAccess })).path;
@@ -718,7 +730,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
         accountId,
         agentId,
         currentAccountId: input.messageActionAuthorization?.requesterAccountId,
-        sessionKey: input.sourceReplySessionKey ?? input.sessionKey,
+        sessionKey: input.sourceReplySessionKey,
         sessionId: input.sessionId,
         toolContext: input.messageActionAuthorization?.toolContext,
         idempotencyKey: ctx.idempotencyKey,
@@ -741,4 +753,12 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     ctx,
     reply?.source === "explicit",
   );
+}
+
+function appendDistinctReplyText(message: string, addition: string): string {
+  const text = addition.trim();
+  if (!text || message.includes(text)) {
+    return message;
+  }
+  return message.trim() ? `${message}\n\n${addition}` : addition;
 }

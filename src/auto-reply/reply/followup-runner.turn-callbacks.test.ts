@@ -105,7 +105,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   vi.useRealTimers();
 });
 

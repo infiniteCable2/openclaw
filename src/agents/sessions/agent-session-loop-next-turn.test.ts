@@ -7,16 +7,12 @@ import {
 } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
-import { getAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { normalizeMessagesForLlmBoundary } from "../embedded-agent-runner/run/attempt-llm-boundary.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "../embedded-agent-runner/run/attempt-queue-message.js";
-import {
-  attachSteeringRuntimeContext,
-  setSteeringRuntimeContextRetention,
-} from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { attachSteeringRuntimeContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import type { AgentTool } from "../runtime/index.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import {
@@ -271,8 +267,7 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
       const timestamp = 1717570800000;
       const text = "Persistent synthetic context";
       const convert = session.agent.convertToLlm;
-      session.agent.convertToLlm = (messages) =>
-        convert(normalizeMessagesForLlmBoundary(messages, { appendOnlyRuntimeContext: true }));
+      session.agent.convertToLlm = (messages) => convert(normalizeMessagesForLlmBoundary(messages));
       let requested: Context["messages"] = [];
       streamMocks.streamSimple.mockImplementation((model, context) => {
         requested = structuredClone(context.messages);
@@ -287,7 +282,6 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
           timestamp,
         });
       } else {
-        setSteeringRuntimeContextRetention(session, true);
         const user = { role: "user" as const, content: "Queued user", timestamp };
         {
           using clock = vi.spyOn(Date, "now");

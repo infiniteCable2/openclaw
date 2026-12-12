@@ -5,7 +5,9 @@ import {
   getRequesterProfile,
 } from "../../auto-reply/requester-profile.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
+import { buildInboundSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionParticipantIdentity } from "../../config/sessions/session-participant-identity.js";
+import type { ChannelOperatorDenial } from "../../gateway/channel-operator-authority.js";
 import { decideChannelOwnerPrincipal } from "../../gateway/operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
@@ -268,13 +270,9 @@ function bindParticipantPrincipal(
     batch.every((input) => JSON.stringify(input?.verifiedPrincipal) === principalKey)
       ? principal
       : undefined;
-  const linked =
-    sender &&
-    requester &&
-    batch.every(
-      (input) =>
-        input?.requesterProfile?.id === requester.id && input.requesterProfile.isCurrent(),
-    );
+  const sameRequester =
+    sender && requester && batch.every((input) => input?.requesterProfile?.id === requester.id);
+  const linked = sameRequester && batch.every((input) => input?.requesterProfile?.isCurrent());
   if (linked && requester) {
     // Retain the remote provenance and record the attested human contribution too.
     for (const input of batch) {
@@ -287,7 +285,8 @@ function bindParticipantPrincipal(
       }
     }
   }
-  const prepared = batch.at(-1)?.operatorAuthority;
+  const links = batch.map((input) => input?.operatorAuthority);
+  const prepared = links.at(-1);
   const config = gateway.getRuntimeConfig();
   // The operator decision is fixed here, when the message is admitted. A listed owner is
   // the owner principal even when linked; another linked operator profile keeps its grant.
@@ -295,8 +294,8 @@ function bindParticipantPrincipal(
     sender && owner.isLive() && owner.resolveGatewayContext?.() === gateway
       ? (decideChannelOwnerPrincipal(config, sender) ??
         (linked &&
-        prepared &&
-        batch.every((input) => input?.operatorAuthority?.isCurrent(config))
+        prepared?.state === "linked" &&
+        links.every((link) => link?.state === "linked" && link.isCurrent(config))
           ? { ...prepared.operatorProfile, recoveryReference: prepared.recoveryReference }
           : undefined))
       : undefined;
@@ -306,10 +305,29 @@ function bindParticipantPrincipal(
       ...admitted,
       getRuntimeConfig: () => gateway.getRuntimeConfig(),
     });
-  if (linked && requester) {
+  if (operatorAuthority?.rolePolicy?.sandboxRequired) {
+    // Inbound metadata can create the row before dispatch. Carry the
+    // already-admitted requirement through that existing creation owner.
+    const creation = buildInboundSessionCreationStamp(built);
+    built.SessionCreation = {
+      ...(built.SessionCreation ?? {
+        via: creation.createdVia,
+        actor: creation.createdActor,
+      }),
+      sandbox: "required",
+    };
+  }
+  // A linked sender runs under its role or not at all; it never falls back to unlinked.
+  const operator =
+    operatorAuthority ??
+    links.find((link): link is ChannelOperatorDenial => link?.state === "denied") ??
+    (links.some((link) => link?.state === "linked")
+      ? ({ state: "denied", refusal: "access-ended" } as const)
+      : undefined);
+  if (requester && (linked || (sameRequester && operator && "refusal" in operator))) {
     bindRequesterProfile(built, {
       ...requester,
-      operatorAuthority,
+      operatorAuthority: operator,
       isCurrent: () =>
         owner.isLive() &&
         owner.resolveGatewayContext?.() === gateway &&
@@ -325,8 +343,7 @@ function bindParticipantPrincipal(
     (built.AccountId ?? DEFAULT_ACCOUNT_ID) !== ownerPrincipal.accountId ||
     built.OriginatingChannel !== ownerPrincipal.channelId ||
     batch.some(
-      (input) =>
-        JSON.stringify(input?.commandOwnerPrincipal) !== JSON.stringify(ownerPrincipal),
+      (input) => JSON.stringify(input?.commandOwnerPrincipal) !== JSON.stringify(ownerPrincipal),
     ) ||
     !authority.isCurrent(gateway.getRuntimeConfig())
   ) {

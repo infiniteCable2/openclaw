@@ -1,7 +1,6 @@
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { sanitizeUserFacingText } from "../../agents/embedded-agent-helpers/sanitize-user-facing-text.js";
 import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-facing-text.js";
-import { resolveAgentLanguage } from "../../agents/identity.js";
 import { settleProgressVisibilityCallbackResult } from "../../channels/progress-visibility.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
@@ -17,7 +16,6 @@ import { isAudioPayload } from "./agent-runner-helpers.js";
 import { buildReplyMediaContextParams } from "./agent-runner-media-context.js";
 import { createBlockReplyPipeline } from "./block-reply-pipeline.js";
 import { resolveEffectiveBlockStreamingConfig } from "./block-streaming.js";
-import { createDirectCompactionNoticeSender } from "./compaction-notice.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { createBlockReplyDeliveryHandler, type DirectBlockDelivery } from "./reply-delivery.js";
 import { createReplyMediaContext } from "./reply-media-paths.js";
@@ -283,7 +281,6 @@ export function prepareReplyRunPresentation(
     | "blockReplyChunking"
   >,
   cfg: OpenClawConfig,
-  pendingCompactionNotices: ReplyPayload[],
   blockReplyTimeoutMs: number,
 ) {
   const { followupRun, sessionCtx, sessionKey, opts, blockStreamingEnabled, blockReplyChunking } =
@@ -299,22 +296,6 @@ export function prepareReplyRunPresentation(
   const replyMediaContext = createReplyMediaContext(
     buildReplyMediaContextParams(followupRun, sessionKey, cfg),
   );
-  const compactionNoticeMessageId = sessionCtx.MessageSidFull ?? sessionCtx.MessageSid;
-  const sendDirectCompactionNotice = createDirectCompactionNoticeSender({
-    cfg,
-    language: resolveAgentLanguage(cfg, followupRun.run.agentId),
-    turn: params,
-    opts: {
-      ...opts,
-      onBlockReply:
-        opts?.onBlockReply ??
-        ((payload) => {
-          pendingCompactionNotices.push(payload);
-        }),
-    },
-    currentMessageId: compactionNoticeMessageId,
-    applyReplyToMode,
-  });
   const blockReplyPipeline =
     blockStreamingEnabled && (opts?.onPreparedBlockReply || opts?.onBlockReply)
       ? createBlockReplyPipeline({
@@ -336,6 +317,5 @@ export function prepareReplyRunPresentation(
     applyReplyToMode,
     replyMediaContext,
     blockReplyPipeline,
-    sendDirectCompactionNotice,
   };
 }

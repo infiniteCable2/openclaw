@@ -4,6 +4,7 @@ import type { AnyAgentTool } from "./agent-tools.types.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
 import { hasRestrictiveAllowPolicy, replaceWithEffectiveToolAllowlist } from "./tool-policy.js";
 import { githubPublishToolDefinition } from "./tools/github-publish-tool.js";
 
@@ -15,7 +16,7 @@ export function captureSessionEventSourcePolicy(
 ) {
   return {
     toolsAllow: [
-      ...tools.filter(turnAuthorized).map((tool) => tool.name),
+      ...tools.filter(turnAuthorized).flatMap(toolPolicyNames),
       ...(!tools.some((tool) => tool.name === "web_search") &&
       isConversationToolAllowed(capabilityProfile, "web_search")
         ? ["web_search"]

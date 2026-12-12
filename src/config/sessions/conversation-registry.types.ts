@@ -31,7 +31,7 @@ export type ConversationRecord = {
 export type ConversationReadQuery = {
   sourceSession?: { agentId: string; sessionKey: string; sessionId: string };
   channel?: string;
-  deliveryAddress?: { accountId: string; target: string; threadId?: string };
+  deliveryAddress?: { accountId: string; targets: readonly string[]; threadId?: string };
   conversationRef?: string;
   conversationRefs?: readonly string[];
   limit?: number;

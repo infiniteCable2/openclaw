@@ -1,8 +1,10 @@
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
+  normalizeOptionalStringifiedId,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveModelResponsePrefixContext } from "../../auto-reply/reply/response-prefix-template.js";
+import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { isScheduledMessageWriteAction } from "../../channels/plugins/message-action-dispatch.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { resolveCommandSecretRefsViaGateway } from "../../cli/command-secret-gateway.js";
@@ -16,7 +18,6 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import * as turnCapability from "../../gateway/message-action-turn-capability.js";
-import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
 import { isImplicitCurrentSourceSend } from "../../infra/outbound/current-source-reply-target.js";
 import {
   resolveMessageBroadcastAccountPlan,
@@ -39,6 +40,9 @@ import { resolveSessionAgentId } from "../agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js";
 import { resolveMessageToolSourceReplyFinal } from "../embedded-agent-message-tool-source-reply.js";
+import { isMessageToolConversationCreateActionName } from "../embedded-agent-messaging.js";
+import { writePrivateTempFile } from "../sessions/tools/private-temp-file.js";
+import { isToolResultError } from "../tool-result-error.js";
 import { captureAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { type AnyAgentTool, jsonResult, readToolStringParam } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
@@ -64,9 +68,7 @@ import {
   resolveMessageToolScheduledAccountScope,
   supportsMessageToolPromptReactions,
 } from "./message-tool-discovery.js";
-import {
-  resolveMessageToolSandboxMediaAccess,
-} from "./message-tool-execution-context.js";
+import { resolveMessageToolSandboxMediaAccess } from "./message-tool-execution-context.js";
 import type { MessageToolOptions } from "./message-tool-execution.types.js";
 import { createMessageToolExplicitTargetGuard } from "./message-tool-explicit-target.js";
 import { createMessageToolGateway } from "./message-tool-gateway.js";
@@ -76,6 +78,7 @@ import {
   normalizeMessageToolIdempotencyKeyPart,
 } from "./message-tool-idempotency.js";
 import {
+  prepareMessageActionAccount,
   projectScheduledMessageActionPartialResult,
   shouldRevalidateCompletedMessageAction,
 } from "./message-tool-scheduled-execution.js";
@@ -239,10 +242,26 @@ function* createMessageToolSteps(
       const action = readToolStringParam(params, "action", {
         required: true,
       }) as ChannelMessageActionName;
+      const fileOutput = params.output === "file";
+      if (
+        params.output !== undefined &&
+        (!fileOutput || (action !== "read" && action !== "channel-list"))
+      ) {
+        throw new Error('output must be "file" and is supported only for read and channel-list.');
+      }
+      const outputOwner =
+        resolvedAgentId && options?.sessionId
+          ? { agentId: resolvedAgentId, sessionId: options.sessionId }
+          : undefined;
+      if (fileOutput && !outputOwner) {
+        throw new Error("File output requires an owning agent session.");
+      }
+      delete params.output;
       const {
         authorization: trustedTurnContext,
         currentPromptReaction,
         sourceReplyOperation,
+        sourceReplyProgress,
         config: rawConfig,
         scheduledRead,
         assertDashboardReadCurrent,
@@ -272,24 +291,16 @@ function* createMessageToolSteps(
           ? decisions.executionIdentityToken
           : undefined;
       const deliveryRunId = options?.runId ?? executionIdentityToken?.runId;
-      const scheduledWrite = isScheduledMessageWriteAction(action)
-        ? messageActionAuthorization.scheduled
-        : undefined;
-      const scheduledPolicy = (scheduledRead ?? scheduledWrite)?.policy;
-      const scheduledAccountId =
-        scheduledPolicy?.mode === "account" ? scheduledPolicy.ownerAccountId : undefined;
+      const scopedGrant =
+        scheduledRead ??
+        (isScheduledMessageWriteAction(action) ? messageActionAuthorization.scheduled : undefined);
       if (normalizeOptionalString(options?.messageActionTurnCapability) && !trustedTurnContext) {
         decisions.recordTurnCapabilityInactive();
         throw new Error("message action turn capability is no longer active");
       }
       const scheduled = messageActionAuthorization.scheduled;
       const assertActionCurrent = composeSessionSourceAssertion(
-        [
-          assertCaller,
-          (scheduledRead ?? scheduledWrite)
-            ? (scheduled?.assertSourceCurrent ?? scheduled?.assertCurrent)
-            : scheduled?.assertCurrent,
-        ],
+        [assertCaller, scopedGrant?.assertSourceCurrent ?? scheduled?.assertCurrent],
         (assertSources) => {
           turnAuthority.assertCurrent();
           assertSources();
@@ -450,16 +461,18 @@ function* createMessageToolSteps(
           checkResolvedAccount: false,
         }),
       );
-      if (action === "broadcast" && requestedChannel && requestedChannel !== "all") {
-        // Authorize and execute the same canonical provider. Otherwise an unavailable
-        // hint can fall back to the current provider only after account authorization.
-        const selection = await resolveMessageChannelSelection({
-          cfg: rawConfig,
-          channel: requestedChannel,
-          fallbackChannel: effectiveCurrentChannel.currentChannelProvider,
-        });
-        params.channel = selection.channel;
-      }
+      const scheduledAccountId = await prepareMessageActionAccount({
+        grant: scopedGrant,
+        cfg: rawConfig,
+        params,
+        action,
+        requestedChannel,
+        requestedAccountId,
+        hasChannelTurnContext,
+        sessionKey: options?.runSessionKey,
+        toolContext: effectiveCurrentChannel,
+        agentId: resolvedAgentId,
+      });
       const scope = resolveMessageSecretScope({
         channel: params.channel,
         target: params.target,
@@ -619,6 +632,7 @@ function* createMessageToolSteps(
                   executionIdentityToken,
                   agentId: resolvedAgentId,
                   workspaceMediaAccess: sandboxWorkspaceMediaAccess,
+                  requesterOrigin: getGatewayToolCallerIdentity()?.requesterOrigin,
                   sandboxRoot: options?.sandboxRoot,
                   sandboxContainerWorkdir: options?.sandboxContainerWorkdir,
                   sourceReplyDeliveryMode: sourceReplySinkDeliveryMode,
@@ -723,23 +737,51 @@ function* createMessageToolSteps(
             result,
             currentSourceReply,
           );
+          const creationReplyTransport =
+            result.kind === "action" &&
+            isMessageToolConversationCreateActionName(result.action) &&
+            messageDelivery?.primaryPlatformMessageId
+              ? getChannelPlugin(result.channel)?.threading?.resolveReplyTransport?.({
+                  cfg,
+                  accountId: result.accountId ?? accountId,
+                  sessionKey: options?.agentSessionKey,
+                  currentMessageId: normalizeOptionalStringifiedId(toolContext?.currentMessageId),
+                  to: toolContext?.currentMessagingTarget ?? toolContext?.currentChannelId,
+                })
+              : undefined;
+          const adoptedThreadId = stringifyRouteThreadId(creationReplyTransport?.threadId);
           groupThread.record(result, sourceReply, currentSourceReply, sourceReplyFinal);
-          if (
-            messageDelivery?.status === "settled" &&
-            !messageDelivery.partialDelivery &&
-            sourceReplyFinal !== false &&
-            !result.dryRun &&
-            currentSourceReply
-          ) {
-            messageDelivery.sourceReplyDelivered = true;
-            // A later stall cannot erase this answer; recovery and its notice read it.
-            sourceReplyOperation?.markSourceReplyDelivered();
-          }
+          embeddedMessageDelivery.recordSourceReplySettlement({
+            result,
+            delivery: messageDelivery,
+            requestedText:
+              typeof actionParams.message === "string" ? actionParams.message : undefined,
+            currentSourceReply:
+              currentSourceReply ||
+              (adoptedThreadId !== undefined &&
+                messageDelivery?.deliveredTargets?.length === 1 &&
+                messageDelivery.deliveredTargets[0] === adoptedThreadId),
+            final: sourceReplyFinal,
+            operation: sourceReplyOperation,
+            progress: sourceReplyProgress,
+          });
           if (action === "poll-vote" && pollVoteEchoRoute && pollEchoSessionKey) {
             const details = toolResult?.details as { pollVotedOption?: unknown } | undefined;
             recordPollVote(pollEchoSessionKey, pollVoteEchoRoute, details?.pollVotedOption);
           }
           const response = toolResult ?? jsonResult(result.payload);
+          if (fileOutput && !result.dryRun && !isToolResultError(response)) {
+            const content = JSON.stringify(response.details ?? result.payload);
+            const path = await writePrivateTempFile("message-read", content, {
+              owner: outputOwner,
+              ...(options?.sandboxRoot || options?.sandboxFsBridge
+                ? { sandbox: { root: options.sandboxRoot, bridge: options.sandboxFsBridge } }
+                : {}),
+              assertCurrent: assertCaller,
+              signal,
+            });
+            return jsonResult({ path, bytes: Buffer.byteLength(content) });
+          }
           const notice =
             result.kind === "send" && !result.dryRun ? result.normalization?.notice : undefined;
           return embeddedMessageDelivery.attachEmbeddedMessageDeliveryFact(

@@ -166,6 +166,7 @@ async function appendOwnedActorTranscriptMessage(
       toolUsageRecorder,
       toolResult: false,
       message: prepared.persistedMessage,
+      preparedMessage: prepared.persistedMessage,
       assertCurrent,
       append: {
         kind: "message",

@@ -1,4 +1,4 @@
-import { prepareSystemPrompt } from "@openclaw/ai/internal/shared";
+import { prepareSystemPrompt, providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import type {
   ImageContent,
   Message,
@@ -18,10 +18,11 @@ import {
   getInternalToolTurnCompletion,
   setInternalBeforeRequest,
 } from "./internal-hooks.js";
+import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
 import { PendingMessageQueue } from "./pending-message-queue.js";
 import { resolveAgentReasoningOption } from "./reasoning.js";
 import { type AgentCoreStreamRuntimeDeps, resolveAgentCoreStreamFn } from "./runtime-deps.js";
-import { ToolInterruptions } from "./tool-interruption.js";
+import { ToolInterruptions, type ToolInterruptionResult } from "./tool-interruption.js";
 import { createToolRepeatState, type ToolRepeatState } from "./tool-repeat-guard.js";
 import {
   appendInterruptedTurnMessage,
@@ -75,6 +76,7 @@ type MutableAgentState = Omit<
 
 /** Options for constructing an {@link Agent}. */
 export interface AgentOptions {
+  repetitionGuard?: AgentLoopConfig["repetitionGuard"];
   /** Initial transcript, tools, model, and prompt state. */
   initialState?: Partial<
     Omit<AgentState, "pendingToolCalls" | "isStreaming" | "streamingMessage" | "errorMessage">
@@ -149,6 +151,7 @@ export class Agent {
   public transformContext?: NonNullable<AgentOptions["transformContext"]>;
   public runtime?: AgentCoreStreamRuntimeDeps;
   public streamFn: StreamFn;
+  public repetitionGuard?: AgentLoopConfig["repetitionGuard"];
   public getApiKey?: NonNullable<AgentOptions["getApiKey"]>;
   public onPayload?: AgentOptions["onPayload"];
   public onResponse?: AgentOptions["onResponse"];
@@ -205,9 +208,11 @@ export class Agent {
     this.transformContext = options.transformContext;
     this.runtime = options.runtime;
     this.streamFn = resolveAgentCoreStreamFn(options.runtime, options.streamFn);
+    this.repetitionGuard = options.repetitionGuard;
     this.getApiKey = options.getApiKey;
     this.onPayload = options.onPayload;
     this.onResponse = options.onResponse;
+    providerToolResultObserver.copy(options, this);
     this.beforeToolCall = options.beforeToolCall;
     this.resolveDeferredTool = options.resolveDeferredTool;
     this.afterToolCall = options.afterToolCall;
@@ -217,6 +222,12 @@ export class Agent {
     this.steeringQueue = new PendingMessageQueue(options.steeringMode ?? "one-at-a-time");
     this.followUpQueue = new PendingMessageQueue(options.followUpMode ?? "one-at-a-time");
     this.waitForPendingInput = options.waitForPendingInput;
+    // New input ends running waits now instead of after them; the work they wait on keeps running.
+    this.steeringQueue.subscribe(() => {
+      if (this.steeringQueue.hasPending((message) => !isOpenClawSystemUpdateMessage(message))) {
+        this.toolInterruptions.interrupt();
+      }
+    });
     this.sessionId = options.sessionId;
     this.thinkingBudgets = options.thinkingBudgets;
     this.transport = options.transport ?? "auto";
@@ -270,7 +281,8 @@ export class Agent {
 
   /**
    * Queue a message for the active run. After its first tool starts, an assistant
-   * message's unstarted sequential tail can be skipped. Parallel batches always run.
+   * message's unstarted tail can be skipped. Waiting input runs a later parallel
+   * batch sequentially; an already launched parallel batch always runs.
    */
   steer(message: AgentMessage): void {
     this.admitSteeringMessage(message)();
@@ -335,8 +347,11 @@ export class Agent {
   }
 
   /** Request safe call cancellation without ending the active run. */
-  interruptTools() {
-    return this.toolInterruptions.interrupt();
+  interruptTools(): ToolInterruptionResult {
+    const { blocked } = this.toolInterruptions.status();
+    return blocked.length > 0
+      ? { status: "blocked", tools: blocked }
+      : this.toolInterruptions.interrupt();
   }
 
   /**
@@ -502,6 +517,7 @@ export class Agent {
       drainSteeringMessages,
       {
         peek: () => this.steeringQueue.peek(),
+        hasPendingInput: () => this.steeringQueue.hasUndeliveredInput(),
         subscribe: (listener) => this.steeringQueue.subscribe(listener),
         drainContext: () => [
           ...this.steeringQueue.drainContext(),
@@ -516,6 +532,7 @@ export class Agent {
     const config: AgentLoopConfig = {
       toolInterruptions: this.toolInterruptions,
       model: this.mutableState.model,
+      repetitionGuard: this.repetitionGuard,
       thinkingLevel: this.mutableState.thinkingLevel,
       reasoning: resolveAgentReasoningOption(
         this.mutableState.model,
@@ -555,6 +572,7 @@ export class Agent {
         this.steeringQueue.consumeCancellation(message) ||
         this.followUpQueue.consumeCancellation(message),
     };
+    providerToolResultObserver.copy(this, config);
     const beforeRequest = getInternalBeforeRequest(this);
     if (beforeRequest) {
       setInternalBeforeRequest(config, async (signal) => {

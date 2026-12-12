@@ -53,7 +53,7 @@ export function retainUserTurnTranscriptContinuity(params: {
       admission.sessionId !== source.sessionId ||
       admission.storePath !== physical.canonicalPath ||
       admission.generation !== fact.value.unchangedPrefix.previousGeneration ||
-      admission.rawSeq >= fact.value.unchangedPrefix.beforeRawSeq
+      admission.rawSeq >= fact.value.unchangedPrefix.firstChangedSeq
     ) {
       return;
     }

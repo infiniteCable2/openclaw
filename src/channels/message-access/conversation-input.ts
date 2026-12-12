@@ -95,6 +95,9 @@ export function admitChannelConversationInput(
   }
   const assertOwnerCurrent = captureCommandOwnerAssertion(authorityContext);
   const operatorAuthority = preparedRequester?.operatorAuthority;
+  if (operatorAuthority && "refusal" in operatorAuthority) {
+    throw new ConversationInputAdmissionError();
+  }
   return createConversationInputAdmission({
     scope: params.input,
     source: {

@@ -9,11 +9,13 @@ import {
 import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/reply/reply-dispatcher.types.js";
 import type * as replyRunSettle from "../auto-reply/reply/reply-run-finalization-lease.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { markDiagnosticRunProgress } from "../logging/diagnostic-run-activity.js";
 import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   initialReplyOperationState,
+  replyOperationWaitReasons,
   transitionReplyOperation,
   type ReplyOperationEvent,
   type ReplyOperationResult,
@@ -29,7 +31,7 @@ import {
   type ReplyBackendCancelReason,
   type ReplyOperation,
   sessionControllerOperationState,
-  type SessionControllerOperation,
+  type LiveSessionControllerOperation,
 } from "./session-controller.contracts.js";
 import { createReplyOperationExecutionCustody } from "./session-controller.execution-custody.js";
 import {
@@ -174,18 +176,19 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
 
   const apply = (event: ReplyOperationEvent) => {
     const transition = transitionReplyOperation(state, event);
+    const changedProgress =
+      (state.phase === "waiting_for_global_lane") !==
+        (transition.state.phase === "waiting_for_global_lane") ||
+      state.result !== transition.state.result;
     state = transition.state;
+    if (installed && changedProgress) {
+      notifyGatewayWorkMetricsChanged(owner.aliases);
+    }
     notifyBackendReady();
     for (const effect of transition.effects) {
       if (effect === "activity") {
         recordActivity();
       } else {
-        const reasons = {
-          "maintenance-wait": "deferred_maintenance:waiting",
-          "maintenance-ready": "deferred_maintenance:wait_ended",
-          "lane-wait": "global_lane:waiting",
-          "lane-ready": "global_lane:wait_ended",
-        };
         phaseWait?.close();
         phaseWait = undefined;
         if (effect === "maintenance-wait" || effect === "lane-wait") {
@@ -195,9 +198,9 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
             isCurrent: () => owner.active === operation && !state.result && state.phase === phase,
           });
         } else {
-          watchdog.progress("semantic", reasons[effect]);
+          watchdog.progress("semantic", replyOperationWaitReasons[effect]);
         }
-        markProgress(reasons[effect]);
+        markProgress(replyOperationWaitReasons[effect]);
       }
     }
   };
@@ -345,12 +348,15 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     return true;
   };
 
-  const operation: SessionControllerOperation = {
+  const operation: LiveSessionControllerOperation = {
     get speechOutputOwner() {
       return output.speechOutputOwner;
     },
     bindSpeechOutputOwner: output.bindSpeechOutputOwner,
     [sessionControllerOperationState]: {
+      get sourceReplyProgress() {
+        return output.sourceReplyProgress;
+      },
       get phase() {
         return state.phase;
       },
@@ -396,6 +402,9 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     },
     get requesterPrincipalKey() {
       return toolAuthority.requesterPrincipalKey;
+    },
+    get questionAnswerPrincipalKey() {
+      return toolAuthority.questionAnswerPrincipalKey;
     },
     get personalToolParticipants() {
       return toolAuthority.personalToolParticipants;
@@ -509,6 +518,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       }
       updateFollowupAdmissionSessionId(operation);
       updateSuccessorAdmissionSessionId(operation, currentSessionId);
+      notifyGatewayWorkMetricsChanged(owner.aliases);
       markProgress("reply_operation:session_updated");
     },
     updateSessionKey(nextSessionKey, agentId, mailboxClaim) {
@@ -635,8 +645,8 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         setResult({ kind: "failed", code, cause });
       }
     },
-    abort: (reason) => abortIfAbortable(() => reason ?? createAgentRunDirectAbortError()),
-    abortByUser: () => abortIfAbortable(() => createAgentRunDirectAbortError(true)),
+    abort: (reason) => abortIfAbortable(() => reason),
+    abortByUser: () => abortIfAbortable(() => createAgentRunDirectAbortError("user-stop")),
     abortForRestart: () => abortIfAbortable(createAgentRunRestartAbortError),
     abortForStall() {
       if (!isReplyOperationAbortable(operation)) {

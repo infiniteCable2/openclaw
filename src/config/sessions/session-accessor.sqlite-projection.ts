@@ -491,6 +491,7 @@ export async function applySessionEntryLifecycleMutation(
       beforeCount: committed.beforeCount,
       removedEntries: committed.removedSessionKeys.length,
       removedSessionKeys: committed.removedSessionKeys,
+      publicShareRevokedKeys: committed.publicShareRevokedKeys,
       ...maintenance,
       archivedTranscriptDirectories,
       afterCount,

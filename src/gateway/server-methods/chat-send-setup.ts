@@ -1,5 +1,4 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import type { SessionGoalOperation } from "../../config/sessions/goals-operations.js";
 import type { ProviderReviewAcknowledgment } from "../../sessions/provider-review.js";
 import { isHumanAddressedChatMessage } from "./chat-human-mentions.js";
 import { respondChatSendAdmissionError } from "./chat-send-admission-errors.js";
@@ -21,7 +20,20 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 
 /** Normalize, prepare, and exclusively admit one new chat.send request. */
 export async function prepareAndAdmitChatSend(
-  {
+  handler: GatewayRequestHandlerOptions,
+  onAdmissionOwned?: () => Promise<boolean>,
+  options?: {
+    sessionCreate?: boolean;
+    trustedSystemInput?: boolean;
+    activeSteer?: { runId: string; profileId: string };
+    isDirectExternalUser?: boolean;
+    goalContinuation?: true;
+    providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
+  },
+  diagnostics?: ChatSendDiagnostics,
+  releaseSessionStorage?: () => void,
+) {
+  const {
     params,
     respond,
     context,
@@ -29,28 +41,7 @@ export async function prepareAndAdmitChatSend(
     signal,
     hasCurrentClientAuthority,
     sessionMutationAuthorization,
-  }: Pick<
-    GatewayRequestHandlerOptions,
-    | "params"
-    | "respond"
-    | "context"
-    | "client"
-    | "signal"
-    | "hasCurrentClientAuthority"
-    | "sessionMutationAuthorization"
-  >,
-  onAdmissionOwned?: () => Promise<boolean>,
-  options?: {
-    sessionCreate?: boolean;
-    trustedSystemInput?: boolean;
-    activeSteer?: { runId: string; profileId: string };
-    isDirectExternalUser?: boolean;
-    goalResume?: SessionGoalOperation & { action: "resume" };
-    providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
-  },
-  diagnostics?: ChatSendDiagnostics,
-  releaseSessionStorage?: () => void,
-) {
+  } = handler;
   const phase = diagnostics?.scope("admission");
   const assertCurrent = sessionMutationAuthorization?.assertCurrent;
   const withCurrent = sessionMutationAuthorization?.withCurrent;
@@ -62,7 +53,7 @@ export async function prepareAndAdmitChatSend(
     ...(params.useTalkSettings === true ? { talkSettings: context.getRuntimeConfig().talk } : {}),
     ...(options?.activeSteer ? { activeSteer: options.activeSteer } : {}),
     ...(options?.trustedSystemInput ? { trustedSystemInput: true } : {}),
-    ...(options?.goalResume ? { goalResume: options.goalResume } : {}),
+    ...(options?.goalContinuation ? { goalContinuation: true } : {}),
     ...(options?.providerReviewAcknowledgment
       ? { providerReviewAcknowledgment: options.providerReviewAcknowledgment }
       : {}),
@@ -80,7 +71,7 @@ export async function prepareAndAdmitChatSend(
     );
     return undefined;
   }
-  if (normalization instanceof Promise || normalizedRequest.value.goalOperation) {
+  if (normalization instanceof Promise || normalizedRequest.value.goalContinuation) {
     try {
       assertCurrent?.();
     } catch (error) {
@@ -176,17 +167,20 @@ export async function prepareAndAdmitChatSend(
     return undefined;
   }
   phase?.mark("runAdmission");
-  const admitted = await admitChatSend({
-    ...preparation,
-    session,
-    sessionCreate: options?.sessionCreate,
-    onAdmissionOwned,
-    hasCurrentClientAuthority,
-    sessionMutationAuthorization,
-    withPreparedCurrent: sessionMutationAuthorization?.withPreparedCurrent,
-    followRegistration: sessionMutationAuthorization?.followRegistration,
-    diagnostics,
-  });
+  const admitted = await admitChatSend(
+    {
+      ...preparation,
+      session,
+      sessionCreate: options?.sessionCreate,
+      onAdmissionOwned,
+      hasCurrentClientAuthority,
+      sessionMutationAuthorization,
+      withPreparedCurrent: sessionMutationAuthorization?.withPreparedCurrent,
+      followRegistration: sessionMutationAuthorization?.followRegistration,
+      diagnostics,
+    },
+    handler,
+  );
   if (!admitted.ok) {
     return undefined;
   }

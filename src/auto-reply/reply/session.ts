@@ -47,6 +47,7 @@ import {
   forgetActiveSessionForShutdown,
   noteActiveSessionForShutdown,
 } from "../../gateway/active-sessions-shutdown-tracker.js";
+import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
 import {
   captureSessionMemoryTranscript,
   type SessionMemoryTranscript,
@@ -410,10 +411,19 @@ async function initSessionStateAttemptLocked(
     entry,
     resetTriggered: resetCommand.matchedResetTriggerLower !== undefined,
   });
-  const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
-  assertReplySessionInitializationAllowed(sessionKey, entry, {
-    providerReviewAcknowledgment: params.providerReviewAcknowledgment,
+  // The creation owner installs the admitted isolation requirement only on a
+  // new row. A concurrent existing target keeps its own sandbox contract.
+  const creationSandbox =
+    !entry && params.operatorAuthority?.rolePolicy?.sandboxRequired ? "required" : undefined;
+  admitOperatorSessionTarget(params.operatorAuthority, {
+    agentId,
+    sessionKey,
+    entry,
+    sandbox: entry?.sandbox ?? creationSandbox,
+    creationSandbox: ctx.SessionCreation?.sandbox,
   });
+  const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
+  assertReplySessionInitializationAllowed(sessionKey, entry, params, resetTriggered);
   // Locked model selection is coupled to the current native session id. Reject before
   // lifecycle cleanup so a reset cannot detach the durable harness binding.
   const lockedModelSelection = isModelSelectionLocked(entry);
@@ -556,10 +566,9 @@ async function initSessionStateAttemptLocked(
   const abortedLastRun = baseEntry?.abortedLastRun ?? false;
   // Durable resets retain their transcript identity for cursor continuity; ACP
   // resets still rotate the local session id that owns provider conversation state.
+  const retainedTranscript = baseEntry ?? (isAcpSessionKey(sessionKey) ? undefined : entry);
   let sessionId =
-    initialContext?.targetSessionId ??
-    baseEntry?.sessionId ??
-    (isAcpSessionKey(sessionKey) ? crypto.randomUUID() : (entry?.sessionId ?? crypto.randomUUID()));
+    initialContext?.targetSessionId ?? retainedTranscript?.sessionId ?? crypto.randomUUID();
   // Explicit and implicit resets preserve user selections; automatic fallback
   // overrides are filtered by resolveResetPreservedSelection.
   const preservedState: Partial<SessionEntry> | undefined = baseEntry
@@ -638,7 +647,9 @@ async function initSessionStateAttemptLocked(
     ...baseEntry,
     ...preservedState,
     ...creation.patch,
+    ...(creationSandbox ? { sandbox: creationSandbox } : {}),
     sessionId,
+    previousSessionId: retainedTranscript?.previousSessionId,
     lifecycleRevision: isNewSession ? crypto.randomUUID() : baseEntry?.lifecycleRevision,
     updatedAt: retainPendingResetMarker
       ? 0
@@ -914,6 +925,11 @@ async function initSessionStateAttemptLocked(
     sessionKey,
     sessionStore,
   });
+  // Every reader of this turn uses this one runtime identity: a direct message in the
+  // main session gets its peer-scoped key, so policy and browser tabs do not leak across DMs.
+  const runtimePolicySessionKey =
+    resolveRuntimePolicySessionKey({ agentId, cfg, ctx: sessionCtxForState, sessionKey }) ??
+    sessionKey;
   if (previousSessionEntry?.sessionId) {
     emitSessionAutoResetHook({
       ...sessionTarget,
@@ -934,15 +950,6 @@ async function initSessionStateAttemptLocked(
         });
       },
     });
-    // Direct-message browser tabs use a peer-scoped runtime identity even when
-    // their transcript aliases main; cleanup must carry both exact keys.
-    const runtimePolicySessionKey =
-      resolveRuntimePolicySessionKey({
-        agentId,
-        cfg,
-        ctx: sessionCtxForState,
-        sessionKey,
-      }) ?? sessionKey;
     void runWithGatewayIndependentRootWorkContinuation(async () => {
       await cleanupBrowserSessionsForLifecycleEnd({
         cfg,
@@ -987,7 +994,7 @@ async function initSessionStateAttemptLocked(
     if (sessionId) {
       // Track the new session so the shutdown finalizer fires a typed
       // session_end with reason="shutdown"/"restart" if the gateway stops
-      // while this session is still active (see #57790).
+      // while this session is still active.
       noteActiveSessionForShutdown({
         ...sessionTarget,
         sessionId,
@@ -1015,6 +1022,7 @@ async function initSessionStateAttemptLocked(
       previousSessionMemory,
       previousSessionResetMessages,
       sessionKey,
+      runtimePolicySessionKey,
       sessionId,
       isNewSession: isFirstSessionTurn,
       resetTriggered,
@@ -1029,4 +1037,3 @@ async function initSessionStateAttemptLocked(
     },
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

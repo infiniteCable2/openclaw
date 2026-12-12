@@ -1,7 +1,10 @@
 import path from "node:path";
 import { isCanonicalDottedDecimalIPv4, isLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
-import type { ModelProviderLocalServiceConfig } from "../config/types.models.js";
+import type {
+  ModelProviderConfig,
+  ModelProviderLocalServiceConfig,
+} from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
 
@@ -10,7 +13,7 @@ export type ProviderLocalServiceTarget = {
   providerId: string;
   baseUrl: string;
   headers?: HeadersInit;
-  service?: ModelProviderLocalServiceConfig;
+  service?: ModelProviderLocalServiceConfig & { providerName?: string };
   reconcile?: ProviderLocalServiceReconciler | undefined;
   /** Reports readiness waits only; reconciliation and request work stay outside. */
   onReadinessWait?: (waiting: boolean) => void;
@@ -25,6 +28,13 @@ export type ProviderLocalServiceLease = {
   /** Worker-provided readiness identity, revoked by its existing service owner. */
   admission?: { readonly generation: string; readonly signal: AbortSignal };
 };
+
+export function configuredLocalService(
+  provider: Pick<ModelProviderConfig, "localService" | "name">,
+): ProviderLocalServiceTarget["service"] {
+  const service = provider.localService;
+  return service && provider.name ? { ...service, providerName: provider.name } : service;
+}
 
 /** Host-injected acquisition hook that cannot supply process configuration. */
 export type AcquireConfiguredProviderLocalService = (
@@ -43,7 +53,7 @@ export function resolveConfiguredProviderLocalServiceTarget(
   if (!isConfiguredProviderBaseUrl(target.baseUrl, readConfiguredProviderBaseUrl(provider))) {
     throw new Error(`Local endpoint must match models.providers.${target.providerId}.baseUrl`);
   }
-  return { ...target, service: provider.localService };
+  return { ...target, service: configuredLocalService(provider) };
 }
 
 export function validateLocalServiceConfig(

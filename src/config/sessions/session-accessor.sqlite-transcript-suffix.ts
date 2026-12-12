@@ -1,4 +1,3 @@
-import { isMainThread } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   executeSqliteQuerySync,
@@ -233,7 +232,9 @@ function prepareIncrementalTranscriptSuffixMutation(
         selectActiveTranscriptIdentityRows(database)
           .select(["active.active_position", "identity.event_id"])
           .where("identity.session_id", "=", resolved.sessionId)
-          .where("identity.event_id", "=", anchorId),
+          .where("identity.event_id", "=", anchorId)
+          // A deleted anchor would cascade away rows counted as the retained prefix.
+          .where("identity.seq", "<", startSeq),
       )
     : undefined;
   const knownRelativeIds = new Set(anchorId ? [anchorId] : []);
@@ -401,10 +402,6 @@ export function replaceSqliteTranscriptSuffixInTransaction(
   const projectionIsHealthy =
     plan.incremental?.projectionWasHealthy ??
     !sessionTranscriptIndexNeedsReconcile(database.db, resolved.sessionId);
-  const previousGeneration =
-    !isMainThread && projectionIsHealthy && plan.startSeq > 0
-      ? readTranscriptGenerationInTransaction(database, resolved.sessionId)
-      : undefined;
   const suffixIdentityKeys = new Map(
     plan.incremental?.suffixIdentityKeys ??
       executeSqliteQuerySync(
@@ -548,6 +545,7 @@ export function replaceSqliteTranscriptSuffixInTransaction(
 
   // Destructive suffix rewrites may reuse removed sequence positions. Rotate the raw and visible
   // cursor generation in the same transaction so a resumed reader cannot silently skip replacements.
+  const previousGeneration = readTranscriptGenerationInTransaction(database, resolved.sessionId);
   const generation = rotateTranscriptGenerationInTransaction(database, resolved.sessionId);
   priorWorkspace?.commit(generation, {
     previous: plan.expectedRows.map((row) => ({
@@ -581,6 +579,12 @@ export function replaceSqliteTranscriptSuffixInTransaction(
   touchTranscriptMutationInTransaction(database, resolved.sessionId, {
     contextChanged: true,
     projectionReady: projectionIsHealthy,
+    unchangedPrefix: previousGeneration
+      ? { previousGeneration, firstChangedSeq: plan.startSeq }
+      : undefined,
+    // Removing existing suffix rows is destructive even when a prefix survives; a pure
+    // append (no expected rows) keeps the recall revision.
+    destructiveRewrite: plan.expectedRows.length > 0,
   });
   if (previousGeneration) {
     // This writer proved the untouched prefix in the same transaction as the generation change.
