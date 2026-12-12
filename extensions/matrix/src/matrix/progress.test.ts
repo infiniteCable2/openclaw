@@ -3,6 +3,10 @@ import type { CoreConfig } from "../types.js";
 import {
   PROGRESS_EVENT,
   readProgressSubscription,
+  type ProgressRequest,
+  type CancelResult,
+  PROGRESS_EVENT_V2,
+  readProgressV2,
   type Subscription,
   type ProgressContent,
   type LiveProgress,
@@ -40,8 +44,9 @@ function setup(pause?: Promise<void>) {
       },
     },
   };
-  let receive!: (peer: MatrixNodePeer, sub: Subscription) => void;
+  let receive!: (peer: MatrixNodePeer, sub: ProgressRequest) => void;
   const sent: LiveProgress[] = [];
+  const results: CancelResult[] = [];
   const controller = new AbortController();
   const policy = { allowed: true, direct: true, key: peer.deviceKey };
   const hub = registerProgress(owner, {
@@ -63,6 +68,10 @@ function setup(pause?: Promise<void>) {
         receive = fn;
         return () => {};
       },
+      async sendCancelResult(_peer, m, check) {
+        check();
+        results.push(m);
+      },
       async sendProgress(_peer, message, check) {
         check();
         sent.push(message);
@@ -72,6 +81,7 @@ function setup(pause?: Promise<void>) {
   });
   return {
     receive,
+    results,
     hub,
     policy,
     sent,
@@ -282,10 +292,258 @@ describe("private Matrix progress", () => {
         throw new Error("secret");
       }),
     ).rejects.toThrow();
-    expect(turn.snapshot().steps).toHaveLength(24);
+    expect(turn.snapshot().steps).toHaveLength(64);
+    expect(turn.snapshot().omitted_count).toBe(17);
     expect(turn.snapshot().steps.at(-1)).toMatchObject({ kind: "stt", state: "failed" });
     turn.callbacks.onAgentRunTerminalOutcome("aborted");
     turn.callbacks.onToolStart({ toolCallId: "x" });
     expect(live.at(-1)?.state).toBe("cancelled");
+  });
+});
+
+const v2 = { ...subscription, v: 2 } as const;
+function cancel(turn_id: string) {
+  return {
+    ...v2,
+    kind: "cancel",
+    turn_id,
+    request_event_id: request.eventId,
+    thread_id: request.threadId,
+    cancel_id: "c".repeat(32),
+  } as const;
+}
+async function subscribed() {
+  vi.useFakeTimers();
+  const test = setup();
+  test.receive(peer, v2);
+  await vi.advanceTimersByTimeAsync(1);
+  return test;
+}
+describe("private Matrix progress v2", () => {
+  it("accepts only exact v2 envelopes", () => {
+    const m = cancel("d".repeat(32));
+    expect(readProgressV2(m)).toEqual(m);
+    expect(readProgressV2(v2)).toEqual(v2);
+    for (const bad of [
+      { ...m, v: 1 },
+      { ...m, cancel_id: "UPPER" },
+      { ...m, thread_id: "!" },
+      { ...m, extension: true },
+      { ...m, turn_id: "bad" },
+      { ...m, request_event_id: "room" },
+    ]) {
+      expect(readProgressV2(bad)).toBeUndefined();
+    }
+  });
+  it("tracks parallel calls sharing one item through a receipt race and a renewal", async () => {
+    const { receive, begin, hub } = await subscribed();
+    const turn = begin()!;
+    const cb = turn.callbacks;
+    for (const toolCallId of ["a", "b", "c"]) {
+      cb.onToolStart({ toolCallId, itemId: "parent", name: "web_fetch", args: { url: "SECRET" } });
+    }
+    const end = (toolCallId: string, status: string) =>
+      cb.onItemEvent({ kind: "tool", toolCallId, status, phase: "end" });
+    end("a", "completed");
+    const comment = turn.attachment({ text: "ok", isCommentary: true }, "block")!;
+    receive(peer, v2);
+    const first = await comment.prepare(request.roomId, request.threadId);
+    expect(first?.[PROGRESS_EVENT_V2]?.steps.map((p) => p.state)).toEqual([
+      "completed",
+      "running",
+      "running",
+    ]);
+    end("c", "blocked");
+    comment.accepted("$comment");
+    end("b", "completed");
+    const answer = await turn
+      .attachment({ audioAsVoice: true, mediaUrl: "voice.ogg" }, "final")
+      ?.prepare(request.roomId, request.threadId);
+    expect(answer?.[PROGRESS_EVENT_V2]).toMatchObject({
+      after_event_id: "$comment",
+      phase: 2,
+      steps: [
+        { id: "s2", tool: "web_fetch", state: "completed" },
+        { id: "s3", tool: "web_fetch", state: "blocked" },
+      ],
+    });
+    expect(answer?.[PROGRESS_EVENT]?.steps[1]?.state).toBe("rejected");
+    expect(JSON.stringify(answer)).not.toContain("SECRET");
+    expect(JSON.stringify(answer?.[PROGRESS_EVENT])).not.toContain("web_fetch");
+    hub.dispose();
+  });
+  it("never revives a revoked grant on upload", async () => {
+    const { receive, begin, hub } = await subscribed();
+    const turn = begin()!;
+    turn.start("render")("completed");
+    const video = turn.attachment({ mediaUrl: "video.mp4" }, "final")!;
+    receive(peer, { ...v2, kind: "unsubscribe" });
+    expect(await video.prepare(request.roomId, request.threadId)).toBeUndefined();
+    hub.dispose();
+  });
+  it("keeps 64 durable steps independent of delivery and reports overflow", async () => {
+    const { begin, hub } = await subscribed();
+    const turn = begin()!;
+    for (let i = 0; i < 67; i++) {
+      turn.start("tool")("completed");
+    }
+    const file = turn.attachment({ mediaUrl: "image.jpg" }, "final")!;
+    file.sending();
+    const answer = await file.prepare(request.roomId, request.threadId);
+    expect(answer?.[PROGRESS_EVENT_V2]?.steps).toHaveLength(64);
+    expect(answer?.[PROGRESS_EVENT_V2]?.omitted_count).toBe(3);
+    expect(answer?.[PROGRESS_EVENT]?.steps).toHaveLength(24);
+    expect(JSON.stringify(answer)).not.toContain("delivery");
+    hub.dispose();
+  });
+  it("waits briefly for a final result, marks unconfirmed work and redacts details", async () => {
+    const { begin, hub } = await subscribed();
+    const turn = begin()!;
+    const cb = turn.callbacks;
+    cb.onToolStart({ name: "exec", toolCallId: "a", args: { command: "git status" } });
+    cb.onToolStart({ name: "exec", toolCallId: "b", args: { command: "git status; echo SECRET" } });
+    const pending = turn
+      .attachment({ text: "done" }, "final")!
+      .prepare(request.roomId, request.threadId);
+    await vi.advanceTimersByTimeAsync(55);
+    cb.onCommandOutput({ phase: "end", toolCallId: "a", exitCode: 0 });
+    await vi.advanceTimersByTimeAsync(150);
+    const answer = await pending;
+    expect(answer?.[PROGRESS_EVENT_V2]?.steps).toMatchObject([
+      { state: "completed", detail: "git status", language: "shell", exit_code: 0 },
+      { state: "unknown" },
+    ]);
+    expect(JSON.stringify(answer)).not.toContain("SECRET");
+    expect(JSON.stringify(answer?.[PROGRESS_EVENT])).not.toContain("git status");
+    hub.dispose();
+  });
+  it("binds stop to one authorized running turn and waits for terminal confirmation", async () => {
+    const { begin, hub, sent, results, receive } = await subscribed();
+    const a = begin()!,
+      b = begin()!;
+    const first = a.bindCancellation(true, undefined, async () => true);
+    const second = b.bindCancellation(true, undefined, async () => true);
+    a.callbacks.onPreparedAgentRunStart({ runId: "a" });
+    b.callbacks.onAgentRunStart("b");
+    await vi.advanceTimersByTimeAsync(260);
+    expect(sent[0]?.cancellable).toBe(true);
+    const m = cancel(sent[0]!.turn_id);
+    receive(peer, { ...m, thread_id: "$other" });
+    receive(peer, { ...m, request_event_id: "$wrong" });
+    receive({ ...peer, deviceKey: "wrong" }, m);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(first.aborted).toBe(false);
+    expect(results.map((x) => x.status)).toEqual(["denied", "denied"]);
+    receive(peer, m);
+    receive(peer, m);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(first.aborted).toBe(true);
+    expect(a.isEnded()).toBe(false);
+    expect(results.at(-1)?.status).toBe("requested");
+    a.callbacks.onAgentRunTerminalOutcome("aborted");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sent.at(-1)?.state).toBe("cancelled");
+    receive(peer, m);
+    receive(peer, cancel(sent[1]!.turn_id));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(results.slice(-2).map((x) => x.status)).toEqual(["cancelled", "denied"]);
+    expect(second.aborted).toBe(false);
+    hub.dispose();
+  });
+  it.each([
+    "no-grant",
+    "revoked-command",
+    "queued",
+    "expired",
+    "revoked",
+    "finished",
+    "changed-key",
+    "new-run",
+  ])("refuses cancellation after %s", async (reason) => {
+    const { begin, hub, sent, receive, policy } = await subscribed();
+    const turn = begin()!;
+    const signal = turn.bindCancellation(
+      reason !== "no-grant",
+      undefined,
+      async () => reason !== "revoked-command",
+    );
+    if (reason === "queued") {
+      turn.callbacks.onQueuedFollowupAdmitted();
+    }
+    turn.callbacks.onAgentRunStart("a");
+    await vi.advanceTimersByTimeAsync(260);
+    if (reason === "expired") {
+      await vi.advanceTimersByTimeAsync(61000);
+    }
+    if (reason === "revoked") {
+      policy.allowed = false;
+    }
+    if (reason === "changed-key") {
+      policy.key = "new";
+    }
+    if (reason === "finished") {
+      turn.finish("completed");
+    }
+    if (reason === "new-run") {
+      turn.callbacks.onAgentRunStart("another");
+    }
+    receive(peer, cancel(sent[0]!.turn_id));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(false);
+    hub.dispose();
+  });
+});
+
+describe("progress receipts", () => {
+  it.each(["AB", "BA", "ABC", "ACB", "BAC", "BCA", "CAB", "CBA"])(
+    "keeps start order when finishing %s",
+    async (order) => {
+      const { begin, hub } = await subscribed();
+      const turn = begin()!;
+      const ids = Array.from(order).toSorted();
+      for (const id of ids) {
+        turn.callbacks.onItemEvent({
+          kind: "tool",
+          toolCallId: id,
+          itemId: "i" + id,
+          name: "web_fetch",
+          phase: "start",
+        });
+        turn.callbacks.onToolStart({ name: "web_fetch", toolCallId: id, phase: "update" });
+      }
+      const done = new Set<string>();
+      for (const id of order) {
+        turn.callbacks.onItemEvent({ toolCallId: id, phase: "end", status: "completed" });
+        done.add(id);
+        expect(turn.snapshot().steps.map((s) => s.state)).toEqual(
+          ids.map((key) => (done.has(key) ? "completed" : "running")),
+        );
+      }
+      const data = await turn
+        .attachment({ text: "ok" }, "final")!
+        .prepare(request.roomId, request.threadId);
+      expect(data?.[PROGRESS_EVENT_V2]?.steps.map((step) => step.id)).toEqual(
+        ids.map((_, i) => "s" + (i + 1)),
+      );
+      hub.dispose();
+    },
+  );
+  it("keeps late terminal evidence live without mutating an already encrypted summary", async () => {
+    const { begin, hub, sent } = await subscribed();
+    const turn = begin()!;
+    turn.callbacks.onToolStart({ name: "exec", toolCallId: "exec" });
+    const file = turn.attachment({ mediaUrl: "voice.ogg", audioAsVoice: true }, "final")!;
+    const plan = file.prepare(request.roomId, request.threadId);
+    await vi.advanceTimersByTimeAsync(201);
+    const frozen = await plan;
+    turn.callbacks.onCommandOutput({ phase: "end", toolCallId: "exec", exitCode: 1 });
+    file.accepted("$voice");
+    turn.finish("completed");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(frozen?.[PROGRESS_EVENT_V2]?.steps[0]?.state).toBe("unknown");
+    expect(sent.at(-1)?.steps[0]).toMatchObject({ state: "failed", exit_code: 1 });
+    expect(sent.at(-1)?.rev).toBeGreaterThan(frozen![PROGRESS_EVENT_V2]!.rev);
+    expect(turn.attachment({ text: "mirror" }, "final")).toBeUndefined();
+    hub.dispose();
   });
 });

@@ -17,7 +17,10 @@ import {
   PROGRESS_EVENT,
   readProgressSubscription,
   type LiveProgress,
-  type Subscription,
+  PROGRESS_EVENT_V2,
+  readProgressV2,
+  type ProgressRequest,
+  type CancelResult,
 } from "../progress-wire.js";
 import { withMatrixSendCurrentness } from "./send-currentness.js";
 
@@ -86,7 +89,11 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
   async function send(
     eventType: string,
     peer: MatrixNodePeer,
-    message: MatrixNodeCarrierMessage | MatrixAssistantCapabilityResponse | LiveProgress,
+    message:
+      | MatrixNodeCarrierMessage
+      | MatrixAssistantCapabilityResponse
+      | LiveProgress
+      | CancelResult,
     assertCurrent: () => void,
   ): Promise<void> {
     await withMatrixSendCurrentness(owner, assertCurrent, async () => {
@@ -212,18 +219,28 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
       }
       return send(MATRIX_OPERATOR_CARRIER_EVENT, peer, message, assertCurrent);
     },
-    subscribeProgress(listener: (peer: MatrixNodePeer, message: Subscription) => void) {
-      const remove = subscribe(
+    subscribeProgress(listener: (peer: MatrixNodePeer, message: ProgressRequest) => void) {
+      const remove = subscribe<ProgressRequest>(
         (payload) =>
-          readVerifiedMatrixDeviceEvent(payload, PROGRESS_EVENT, readProgressSubscription),
+          readVerifiedMatrixDeviceEvent(payload, PROGRESS_EVENT, (content) =>
+            readProgressSubscription(content),
+          ) ?? readVerifiedMatrixDeviceEvent(payload, PROGRESS_EVENT_V2, readProgressV2),
         listener,
       );
       return () => {
         remove();
       };
     },
+    sendCancelResult(peer: MatrixNodePeer, message: CancelResult, assertCurrent: () => void) {
+      return send(PROGRESS_EVENT_V2, peer, message, assertCurrent);
+    },
     sendProgress(peer: MatrixNodePeer, message: LiveProgress, assertCurrent: () => void) {
-      return send(PROGRESS_EVENT, peer, message, assertCurrent);
+      return send(
+        message.v === 2 ? PROGRESS_EVENT_V2 : PROGRESS_EVENT,
+        peer,
+        message,
+        assertCurrent,
+      );
     },
     subscribeAssistantCapability(
       listener: (peer: MatrixNodePeer, message: MatrixAssistantCapabilityRequest) => void,

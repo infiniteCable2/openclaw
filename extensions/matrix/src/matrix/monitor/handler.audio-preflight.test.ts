@@ -276,6 +276,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
             fn(peer, { v: 1, kind: "subscribe", room_id: roomId, subscription_id: "a".repeat(32) });
             return () => {};
           },
+          sendCancelResult: vi.fn(),
           async sendProgress(_peer, state, check) {
             check();
             sent.push(state);
@@ -307,6 +308,102 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
       }
     },
   );
+  it("passes the verified turn stop through the handler to the running reply only", async () => {
+    const { registerProgress } = await import("../progress.js");
+    const roomId = "!room:example.org";
+    const peer = { userId: "@frank:matrix.example.org", deviceId: "device", deviceKey: "key" };
+    const cfg = {
+      channels: {
+        matrix: {
+          homeserver: "https://example.org",
+          userId: "@bot:example.org",
+          rtc: { enabled: true, admissions: [{ roomId, userId: peer.userId, agentId: "ops" }] },
+        },
+      },
+    };
+    const subscription = {
+      v: 2,
+      kind: "subscribe",
+      room_id: roomId,
+      subscription_id: "a".repeat(32),
+    } as const;
+    let receive!: Parameters<
+      Parameters<typeof registerProgress>[1]["client"]["subscribeProgress"]
+    >[0];
+    const results: string[] = [];
+    const snapshots: import("../progress-wire.js").LiveProgress[] = [];
+    let confirmed = false;
+    const f = setup(false, {
+      accountId: "default",
+      streaming: "off",
+      allowFrom: [peer.userId],
+      client: { getVerifiedMessageDeviceId: async () => peer.deviceId },
+      dispatchInboundMessage: async ({ replyOptions }) => {
+        const start = replyOptions?.onPreparedAgentRunStart;
+        const terminal = replyOptions?.onAgentRunTerminalOutcome;
+        const signal = replyOptions?.abortSignal;
+        if (
+          typeof start !== "function" ||
+          typeof terminal !== "function" ||
+          !(signal instanceof AbortSignal)
+        ) {
+          throw new Error("Missing progress hooks");
+        }
+        start({ runId: "run-one", transcriptStart: null });
+        await vi.waitFor(() => expect(snapshots.at(-1)?.cancellable).toBe(true), { timeout: 2000 });
+        const snapshot = snapshots.at(-1)!;
+        receive(peer, {
+          ...subscription,
+          kind: "cancel",
+          request_event_id: snapshot.request_event_id,
+          turn_id: snapshot.turn_id,
+          thread_id: snapshot.thread_id,
+          cancel_id: "b".repeat(32),
+        });
+        await vi.waitFor(() => expect(signal.aborted).toBe(true));
+        terminal("aborted");
+        confirmed = true;
+        return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+      },
+    });
+    const hub = registerProgress(f.owner, {
+      accountId: "default",
+      currentConfig: () => cfg,
+      signal: new AbortController().signal,
+      resolveRoute: async () => ({ discloseAgentId: true }),
+      preparePrivateAudience: async () => ({ assertCurrent() {} }),
+      client: {
+        isEncryptedDirectRoom: () => true,
+        verifiedPeer: async () => peer,
+        subscribeProgress(fn) {
+          receive = fn;
+          return () => {};
+        },
+        async sendProgress(_peer, m, check) {
+          check();
+          snapshots.push(m);
+        },
+        async sendCancelResult(_peer, m, check) {
+          check();
+          results.push(m.status);
+        },
+      },
+    });
+    try {
+      receive(peer, subscription);
+      await vi.waitFor(() =>
+        expect(
+          hub.has({ roomId, agentId: "ops", senderId: peer.userId, accountId: "default" }),
+        ).toBe(true),
+      );
+      await f.text("$request", "hello");
+      expect(confirmed).toBe(true);
+      expect(results).toEqual(["requested"]);
+      await vi.waitFor(() => expect(snapshots.at(-1)?.state).toBe("cancelled"));
+    } finally {
+      hub.dispose();
+    }
+  });
   it.each([false, true])(
     "retains native voice-note and speech intent through preflight (voice=%s)",
     async (voice) => {

@@ -19,6 +19,7 @@ import { isPollEventType } from "../poll-types.js";
 import { beginMatrixProgress, type MatrixProgressTurn } from "../progress.js";
 import type { LocationMessageEventContent } from "../sdk.js";
 import { RelationType } from "../send/types.js";
+import { resolveMatrixMonitorCommandAccess } from "./access-state.js";
 import { normalizeMatrixUserId } from "./allowlist.js";
 import { createMatrixEventContextResolver } from "./event-context.js";
 import { resolveMatrixInboundContext } from "./handler-context.js";
@@ -547,6 +548,27 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
                 : undefined,
               ...draftController.buildPreviewToolProgressReplyOptions(),
               ...progress?.callbacks,
+              ...(progress
+                ? {
+                    abortSignal: progress.bindCancellation(
+                      resolvedIngressResult.commandAuthorized === true,
+                      lifecycle.abortSignal,
+                      async () => {
+                        const access = await resolveMatrixMonitorCommandAccess(
+                          resolvedIngressResult.accessState,
+                          {
+                            allowTextCommands: core.channel.commands.shouldHandleTextCommands({
+                              cfg,
+                              surface: "matrix",
+                            }),
+                            hasControlCommand: true,
+                          },
+                        );
+                        return access.authorized === true && !access.shouldBlockControlCommand;
+                      },
+                    ),
+                  }
+                : {}),
               // Explicitly configured rooms classify as channels even when used as private chats.
               // The opt-in follows the routed agent, not Matrix's DM classification.
               commentaryPayloadsEnabled:

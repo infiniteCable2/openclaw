@@ -13,6 +13,7 @@ export type MatrixAssistantCapabilityResponse = Omit<MatrixAssistantCapabilityRe
   agent_id?: string;
   ordered_input_v1?: true;
   progress_v1?: true;
+  progress_v2?: true;
 };
 
 export function readMatrixAssistantCapabilityRequest(
