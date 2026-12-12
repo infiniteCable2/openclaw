@@ -7,6 +7,8 @@ import { resolveEnabledMatrixRtcAccount } from "./node-carrier-admission.js";
 import {
   PROGRESS_EVENT,
   PROGRESS_EVENT_V2,
+  PROGRESS_EVENT_V3,
+  type ProgressVersion,
   projectProgress,
   type ProgressContent,
   type Cancel,
@@ -14,8 +16,27 @@ import {
 } from "./progress-wire.js";
 import type { MatrixNodeCarrierFacade, MatrixNodePeer } from "./sdk/matrix-node-carrier.js";
 
-function withinBudget(data: ProgressContent) {
-  return Buffer.byteLength(JSON.stringify(data), "utf8") <= 20 * 1024;
+// Prefer recent steps over losing the entire update when a detailed phase
+// exceeds the encrypted transport budget. Count every omitted step.
+function fitProgress<T extends ProgressContent>(data: T): T | undefined {
+  const budget = 20 * 1024;
+  let bytes = Buffer.byteLength(JSON.stringify(data), "utf8");
+  if (bytes <= budget) {
+    return data;
+  }
+  let skip = 0;
+  while (skip < data.steps.length && bytes > budget - 8) {
+    bytes -= Buffer.byteLength(JSON.stringify(data.steps[skip]), "utf8");
+    skip++;
+  }
+  if (skip === data.steps.length) {
+    return;
+  }
+  return {
+    ...data,
+    steps: data.steps.slice(skip),
+    omitted_count: (data.omitted_count ?? 0) + skip,
+  };
 }
 
 type Binding = { roomId: string; senderId: string; agentId: string; accountId: string };
@@ -27,7 +48,7 @@ type Request = Binding & {
 };
 type Control = { available(): boolean; cancel(check: () => void): Promise<CancelStatus> };
 type Subscriber = {
-  v: 1 | 2;
+  v: ProgressVersion;
   ready?: Promise<void>;
   cancellations: Map<string, string>;
   peer: MatrixNodePeer;
@@ -156,10 +177,11 @@ export function registerProgress(owner: object, params: Access) {
           ...projectProgress(current.data, s.v),
           kind: "snapshot" as const,
           subscription_id: s.id,
-          ...(s.v === 2 ? { cancellable: current.control?.available() === true } : {}),
+          ...(s.v !== 1 ? { cancellable: current.control?.available() === true } : {}),
         };
-        if (s.v === 1 || withinBudget(live)) {
-          await client.sendProgress(s.peer, live, assertCurrent);
+        const message = s.v === 1 ? live : fitProgress(live);
+        if (message) {
+          await client.sendProgress(s.peer, message, assertCurrent);
         }
       } finally {
         s.pending.delete(id);
@@ -185,7 +207,7 @@ export function registerProgress(owner: object, params: Access) {
   const clean = setInterval(sweep, 30000);
   clean.unref();
   async function stop(s: Subscriber, m: Cancel) {
-    if (!active(s) || s.v !== 2 || !s.confirmed || s.id !== m.subscription_id) {
+    if (!active(s) || s.v !== m.v || !s.confirmed || s.id !== m.subscription_id) {
       return;
     }
     const c = latest.get(m.turn_id);
@@ -443,7 +465,7 @@ export type MatrixProgressTurn = ReturnType<typeof createProgressTurn>;
 export function createProgressTurn(
   request: Request,
   publish: (data: ProgressContent, control?: Control) => void,
-  authorize: () => Promise<((() => void) & { version?: 1 | 2 }) | undefined>,
+  authorize: () => Promise<((() => void) & { version?: ProgressVersion }) | undefined>,
   current: () => boolean = () => true,
 ) {
   const turn_id = randomBytes(16).toString("hex");
@@ -573,14 +595,20 @@ export function createProgressTurn(
         const data = project({ ...s, steps, rev: s.rev + 1 });
         const v1 = projectProgress(data, 1);
         const summary =
-          check.version === 2
+          check.version === 2 || check.version === 3
             ? { ...projectProgress(data, 2), kind: "summary" as const }
             : undefined;
-        const v2 = summary && withinBudget(summary) ? summary : undefined;
-        delivered = v2 ?? { ...s, steps: s.steps.slice(-24), omitted_count: 0 };
+        const v2 = summary && fitProgress(summary);
+        const extended =
+          check.version === 3
+            ? { ...projectProgress(data, 3), kind: "summary" as const }
+            : undefined;
+        const v3 = extended && fitProgress(extended);
+        delivered = v3 ?? v2 ?? { ...s, steps: s.steps.slice(-24), omitted_count: 0 };
         return {
           [PROGRESS_EVENT]: { ...v1, kind: "summary" },
           ...(v2 ? { [PROGRESS_EVENT_V2]: v2 } : {}),
+          ...(v3 ? { [PROGRESS_EVENT_V3]: v3 } : {}),
         };
       },
       accepted(eventId: string) {

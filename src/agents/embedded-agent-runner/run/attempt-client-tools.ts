@@ -1,6 +1,7 @@
 import { getAgentToolAssistantTurnId } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import { emitTrustedDiagnosticEvent } from "../../../infra/diagnostic-events.js";
 import {
+  classifyAgentToolSource,
   getPluginToolMeta,
   getPluginToolSideEffectOwnerKey,
 } from "../../../plugins/tool-metadata.js";
@@ -196,6 +197,18 @@ export function prepareEmbeddedAttemptClientTools(params: {
       params.getToolAbortSignal?.(),
     );
     const allCustomTools = [...customTools, ...clientToolDefs];
+    // Use this attempt's current surface only. Ambiguous names, clients and MCP
+    // must not inherit the presentation contract of another tool.
+    const activityTools = new Map<string, AgentTool>();
+    const seen = new Set(clientToolDefs.map((t) => t.name));
+    for (const tool of effectiveTools) {
+      if (seen.has(tool.name) || classifyAgentToolSource(tool).source !== "openclaw") {
+        activityTools.delete(tool.name);
+      } else {
+        activityTools.set(tool.name, tool);
+      }
+      seen.add(tool.name);
+    }
     const toolUsageIdsByName = isToolUsageRecordingEnabled(params.attempt)
       ? bindToolUsageIds(
           params.toolSearchCatalogRef?.current || params.deferredDirectoryToolsCallable
@@ -206,6 +219,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
       : undefined;
     const sessionToolAllowlist = toSessionToolAllowlist(collectRegisteredToolNames(allCustomTools));
     return {
+      activityTools,
       allCustomTools,
       builtinToolNames,
       coreBuiltinToolNames,
@@ -256,6 +270,10 @@ export function prepareEmbeddedAttemptClientTools(params: {
         for (const [name, id] of next.toolUsageIdsByName ?? []) {
           current.toolUsageIdsByName.set(name, id);
         }
+      }
+      current.activityTools.clear();
+      for (const [name, tool] of next.activityTools) {
+        current.activityTools.set(name, tool);
       }
       current.sideEffectToolOwners.clear();
       for (const [name, owner] of next.sideEffectToolOwners) {

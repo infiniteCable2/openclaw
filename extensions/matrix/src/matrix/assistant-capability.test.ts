@@ -76,6 +76,7 @@ describe("Matrix Assistant capability", () => {
         ordered_input_v1: true,
         progress_v1: true,
         progress_v2: true,
+        progress_v3: true,
       },
       expect.any(Function),
     );

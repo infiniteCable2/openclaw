@@ -374,6 +374,7 @@ function prepareStream(
     replaySafeToolNames: agentSession.replaySafeToolNames,
     codeModeExecToolNames: agentSession.codeModeExecToolNames,
     sourceReplyCapableToolNames: agentSession.sourceReplyCapableToolNames,
+    activityTools: agentSession.activityTools,
     sideEffectToolOwners: agentSession.sideEffectToolOwners,
     toolUsageRecorder: attempt.toolUsageRecorder,
     toolUsageIdsByName: agentSession.toolUsageIdsByName,

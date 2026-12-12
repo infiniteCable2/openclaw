@@ -1,7 +1,7 @@
 import { asOptionalObjectRecord, asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { copyReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { getInternalToolResultProvenance } from "../../packages/agent-core/src/internal-hooks.js";
+import { copyReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { projectAgentToolActivity } from "../infra/agent-activity-events.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
@@ -95,6 +95,7 @@ import {
 } from "./tool-error-summary.js";
 import { resolveFileMutationToolName } from "./tool-mutation-names.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
+import { activityOrigin, publicFailure } from "./tool-public-activity.js";
 import { isToolResultError, readToolResultDetails } from "./tool-result-error.js";
 import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
 import { successfulToolUsage } from "./tool-usage.js";
@@ -452,6 +453,18 @@ export async function prepareToolExecutionEnd(
       execDetails?.status !== "approval-pending" &&
       execDetails?.status !== "approval-unavailable");
   const itemData = {
+    ...(isToolError
+      ? {
+          [activityOrigin]: {
+            details: {
+              ...(errorMessage ? { redacted: true } : {}),
+              error_kind: publicFailure(
+                readToolResultDetails(sanitizedResult)?.status ?? terminalErrorStatus,
+              ),
+            },
+          },
+        }
+      : {}),
     ...projectAgentToolActivity({
       toolCallId,
       name: toolName,

@@ -1,6 +1,7 @@
 import type { DiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
+import type { ActivityTool } from "../../tool-public-activity.js";
 import type { ToolSearchCatalogRef } from "../../tool-search-types.js";
 import type { ToolSearchCatalogToolExecutor } from "../../tool-search.js";
 import type { EmbeddedAgentQueueHandle } from "../runs.js";
@@ -13,7 +14,7 @@ import type { EmbeddedRunAttemptParams, StreamRunState } from "./types.js";
 export type PrepareEmbeddedAttemptStreamInput = {
   attempt: EmbeddedRunAttemptInternalParams;
   toolSearchCatalogRef?: ToolSearchCatalogRef;
-  agentSession: Pick<
+  agentSession: { activityTools?: ReadonlyMap<string, ActivityTool> } & Pick<
     Awaited<ReturnType<typeof prepareEmbeddedAttemptAgentSession>>,
     | "activeSession"
     | "hookRunner"
@@ -28,8 +29,8 @@ export type PrepareEmbeddedAttemptStreamInput = {
     | "sideEffectToolOwners"
     | "trustedLocalMediaToolNames"
   > & {
-    toolUsageIdsByName?: ReadonlyMap<string, string>;
-  };
+      toolUsageIdsByName?: ReadonlyMap<string, string>;
+    };
   applyPermissionMode?: (
     mode: NonNullable<EmbeddedRunAttemptParams["permissionMode"]> | null,
     revokeApprovals: () => void,

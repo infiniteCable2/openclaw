@@ -1,3 +1,5 @@
+import { isToolCallDispatcherName } from "../agents/tool-display-call.js";
+import { publicFailure, type ToolActivityDetails } from "../agents/tool-public-activity.js";
 import type { GetReplyOptions } from "./get-reply-options.types.js";
 
 export type ActivityState =
@@ -26,14 +28,12 @@ export type ActivityKind =
   | "tts"
   | "render"
   | "delivery";
-type Step = {
+type Step = ToolActivityDetails & {
   id: string;
   kind: ActivityKind;
   state: ActivityState;
   duration_ms?: number;
   exit_code?: number;
-  tool?: string;
-  action?: string;
   detail?: string;
   language?: string;
 };
@@ -45,7 +45,14 @@ export type ActivitySnapshot = {
   steps: Step[];
   omitted_count?: number;
 };
-type RecordStep = { toolKey?: string; step: Step; start: number; transient: boolean };
+type RecordStep = {
+  dispatcher?: boolean;
+  hasProjection?: boolean;
+  toolKey?: string;
+  step: Step;
+  start: number;
+  transient: boolean;
+};
 type Item = Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0];
 const categories = new Map<string, ActivityKind>([
   ["web_search", "web.search"],
@@ -62,47 +69,6 @@ const categories = new Map<string, ActivityKind>([
   ["ask_user", "question"],
   ["ask_user_question", "question"],
 ]);
-// Only constants may cross this boundary. Neither item titles nor arbitrary
-// commands, URLs, paths, output, or user-supplied tool names are public.
-const actions = new Map([
-  ["web_search", "Websuche"],
-  ["web_fetch", "Webseite öffnen"],
-  ["firecrawl_search", "Websuche"],
-  ["firecrawl_scrape", "Webseite lesen"],
-  ["exec", "Befehl ausführen"],
-  ["shell", "Befehl ausführen"],
-  ["bash", "Befehl ausführen"],
-  ["test", "Tests ausführen"],
-  ["apply_patch", "Änderung anwenden"],
-  ["edit", "Datei bearbeiten"],
-  ["write", "Datei schreiben"],
-  ["read", "Datei lesen"],
-  ["ask_user", "Rückfrage"],
-  ["ask_user_question", "Rückfrage"],
-]);
-const publicCommands = new Set([
-  "pwd",
-  "git status",
-  "git diff --stat",
-  "node --version",
-  "pnpm test",
-  "npm test",
-]);
-function describe(name?: string, args?: Record<string, unknown>): Partial<Step> {
-  const action = name && actions.get(name);
-  if (!action) {
-    return {};
-  }
-  const command = args?.command;
-  if (
-    (name === "exec" || name === "bash" || name === "shell") &&
-    typeof command === "string" &&
-    publicCommands.has(command)
-  ) {
-    return { tool: name, action, detail: command, language: "shell" };
-  }
-  return { tool: name, action };
-}
 function active(state: ActivityState) {
   return state === "waiting" || state === "running";
 }
@@ -146,6 +112,9 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
     queued = false;
   let omitted = 0;
   const records = new Set<RecordStep>();
+  // A dispatcher delegates exactly one call. Retire only that parent's keys,
+  // so its delayed progress/completion cannot recreate or hide the target.
+  const delegated = new Map<string, RecordStep>();
   const hidden = new Set<string>();
   let suppressItems = false;
   const byKey = new Map<string, RecordStep>();
@@ -286,6 +255,31 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
     if (!first) {
       return;
     }
+    const child = delegated.get(first);
+    if (child) {
+      if (
+        records.has(child) &&
+        p.phase === "end" &&
+        !p.hideFromChannelProgress &&
+        !p.suppressChannelProgress
+      ) {
+        const outcome = status(p.status);
+        if (
+          outcome &&
+          !active(outcome) &&
+          (active(child.step.state) ||
+            (child.step.state === "completed" && outcome !== "completed"))
+        ) {
+          child.step.state = outcome;
+          child.step.duration_ms = Math.min(86400000, Math.max(0, Date.now() - child.start));
+          if (outcome !== "completed" && outcome !== "cancelled") {
+            child.step.error_kind = p.origin?.details.error_kind ?? publicFailure(p.status);
+          }
+          emit();
+        }
+      }
+      return;
+    }
     if (
       p.hideFromChannelProgress ||
       p.suppressChannelProgress ||
@@ -332,17 +326,57 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
       }
       return;
     }
+    const parentKey = p.origin?.parentToolCallId && "tool:" + p.origin.parentToolCallId;
+    const parent = parentKey ? byKey.get(parentKey) : undefined;
+    if (
+      parent?.dispatcher &&
+      p.phase === "start" &&
+      p.toolCallId &&
+      !byKey.has(first) &&
+      active(parent.step.state)
+    ) {
+      for (const [alias, owner] of byKey) {
+        if (owner === parent) {
+          byKey.delete(alias);
+          delegated.set(alias, parent);
+        }
+      }
+      while (delegated.size > 256) {
+        delegated.delete(delegated.keys().next().value!);
+      }
+      parent.dispatcher = false;
+      parent.hasProjection = false;
+      parent.toolKey = first;
+      parent.step = { id: parent.step.id, kind: "tool", state: "running" };
+      byKey.set(first, parent);
+    }
     const kind =
       categories.get(p.name ?? "") ??
       (p.kind === "question" ? "question" : p.toolCallId || p.kind === "tool" ? "tool" : "work");
     const known = status(p.status);
+    const details: ToolActivityDetails = { ...p.origin?.details };
+    if (known === "failed" || known === "blocked" || known === "rejected") {
+      details.error_kind ??= publicFailure(p.status);
+    }
+    if (args && !byKey.get(first)?.hasProjection && Object.keys(args).length) {
+      details.redacted = true;
+    }
     put(
       keys,
       kind,
       known ?? (p.phase === "end" ? "unknown" : kind === "question" ? "waiting" : "running"),
       p.suppressDurableProgress,
-      describe(p.name, args),
+      details,
     );
+    const row = byKey.get(first);
+    if (row && p.phase !== "end") {
+      if (p.origin) {
+        row.hasProjection = true;
+      }
+      if (isToolCallDispatcherName(p.name)) {
+        row.dispatcher = true;
+      }
+    }
   }
   function start(kind: ActivityKind) {
     const key = "local:" + serial;
@@ -470,6 +504,9 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
         p.exitCode !== 0 || result === "failed" || row.step.state === "failed"
           ? "failed"
           : "completed";
+      if (row.step.state === "failed") {
+        row.step.error_kind ??= "failed";
+      }
       row.step.duration_ms ??= Math.min(86400000, Math.max(0, Date.now() - row.start));
       emit();
     },

@@ -25,6 +25,7 @@ import type { AgentEvent } from "./runtime/index.js";
 import { inferToolMetaFromArgsCore, isCommandBearingToolCall } from "./tool-display.js";
 import { buildToolMutationState } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
+import { activityOrigin, projectToolStart, type ActivityTool } from "./tool-public-activity.js";
 import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
 import {
   cancelAskUserPromptDelivery,
@@ -236,6 +237,7 @@ export function handleToolExecutionStart(
     args: unknown;
     replaySafe?: boolean;
     hideFromChannelProgress?: boolean;
+    activityTool?: ActivityTool;
     lifecycleProvenance?: "nested";
     parentToolCallId?: string;
   },
@@ -398,7 +400,15 @@ export function handleToolExecutionStart(
     const shouldEmitToolEvents = ctx.shouldEmitToolResult();
     const hideFromChannelProgress =
       evt.hideFromChannelProgress === true || readAutomationDisplayState(runId) !== "ordinary";
+    const nativeTool =
+      evt.lifecycleProvenance === "nested"
+        ? evt.activityTool
+        : ctx.params.activityTools?.get(rawToolName);
     const itemData = {
+      [activityOrigin]: {
+        parentToolCallId: evt.parentToolCallId,
+        details: projectToolStart(nativeTool, args),
+      },
       ...projectAgentToolActivity({
         toolCallId,
         name: toolName,

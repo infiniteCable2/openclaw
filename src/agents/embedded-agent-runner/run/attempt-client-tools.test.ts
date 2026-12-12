@@ -173,6 +173,21 @@ function clientTurn(tool: ReturnType<typeof wrapToolDefinition>, value: number) 
 }
 
 describe("prepareEmbeddedAttemptClientTools", () => {
+  it("uses only the current native activity surface, including after refresh", () => {
+    const permitted = pluginTool("lookup", "local");
+    const remote = pluginTool("remote", "bundle-mcp");
+    const effectiveTools = [permitted, remote];
+    const result = prepare({
+      effectiveTools,
+      uncompactedEffectiveTools: effectiveTools,
+      clientTools: [clientTool("client")],
+    });
+    const retained = result.activityTools;
+    expect([...retained.keys()]).toEqual(["lookup"]);
+    effectiveTools.splice(0, 1);
+    result.refreshTools();
+    expect(retained.size).toBe(0);
+  });
   it("counts same-named MCP and client catalog entries as separate callable tools", () => {
     const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
     const catalogRef = createToolSearchCatalogRef();

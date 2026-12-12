@@ -1,12 +1,17 @@
 import type { ActivitySnapshot } from "openclaw/plugin-sdk/channel-outbound";
 export const PROGRESS_EVENT = "io.openclaw.progress.v1";
 export const PROGRESS_EVENT_V2 = "io.openclaw.progress.v2";
+export const PROGRESS_EVENT_V3 = "io.openclaw.progress.v3";
+export type ProgressVersion = 1 | 2 | 3;
+export function progressEvent(v: ProgressVersion) {
+  return v === 3 ? PROGRESS_EVENT_V3 : v === 2 ? PROGRESS_EVENT_V2 : PROGRESS_EVENT;
+}
 type Base = {
   room_id: string;
   subscription_id: string;
 };
 export type Cancel = Base & {
-  v: 2;
+  v: 2 | 3;
   kind: "cancel";
   turn_id: string;
   request_event_id: string;
@@ -17,11 +22,11 @@ export type CancelStatus = "requested" | "cancelled" | "finished" | "denied" | "
 export type CancelResult = Omit<Cancel, "kind"> & { kind: "cancel_result"; status: CancelStatus };
 export type ProgressRequest = Subscription | Cancel;
 export type Subscription = Base & {
-  v: 1 | 2;
+  v: ProgressVersion;
   kind: "subscribe" | "unsubscribe";
 };
 export type ProgressContent = ActivitySnapshot & {
-  v: 1 | 2;
+  v: ProgressVersion;
   room_id: string;
   request_event_id: string;
   thread_id?: string;
@@ -35,7 +40,7 @@ export type LiveProgress = ProgressContent & {
 };
 export function readProgressSubscription(
   content: Record<string, unknown>,
-  version: 1 | 2 = 1,
+  version: ProgressVersion = 1,
 ): Subscription | undefined {
   if (
     !content ||
@@ -63,13 +68,22 @@ function isHex(value: unknown): value is string {
 function eventId(value: unknown): value is string {
   return typeof value === "string" && /^\$[^\s\p{Cc}]{1,511}$/u.test(value);
 }
-export function readProgressV2(content: Record<string, unknown>): ProgressRequest | undefined {
+export function readProgressV2(content: Record<string, unknown>) {
+  return readProgressRequest(content, 2);
+}
+export function readProgressV3(content: Record<string, unknown>) {
+  return readProgressRequest(content, 3);
+}
+function readProgressRequest(
+  content: Record<string, unknown>,
+  version: 2 | 3,
+): ProgressRequest | undefined {
   if (content?.kind !== "cancel") {
-    return readProgressSubscription(content, 2);
+    return readProgressSubscription(content, version);
   }
   const { v, room_id, subscription_id, turn_id, request_event_id, thread_id, cancel_id } = content;
   if (
-    v !== 2 ||
+    v !== version ||
     Object.keys(content).length !== (thread_id === undefined ? 7 : 8) ||
     typeof room_id !== "string" ||
     !/^![^\s\p{Cc}]{1,511}$/u.test(room_id) ||
@@ -82,7 +96,7 @@ export function readProgressV2(content: Record<string, unknown>): ProgressReques
     return;
   }
   return {
-    v,
+    v: version,
     kind: "cancel",
     room_id,
     subscription_id,
@@ -93,15 +107,30 @@ export function readProgressV2(content: Record<string, unknown>): ProgressReques
   };
 }
 
-export function projectProgress(data: ProgressContent, v: 1 | 2): ProgressContent {
+export function projectProgress(data: ProgressContent, v: ProgressVersion): ProgressContent {
   const { omitted_count = 0, steps, ...base } = data;
   const limit = v === 1 ? 24 : 64;
   const visible = steps.slice(-limit);
-  if (v === 2) {
+  if (v !== 1) {
     return {
       ...base,
       v,
-      steps: visible,
+      steps:
+        v === 3
+          ? visible
+          : visible.map(
+              ({ id, kind, state, duration_ms, exit_code, tool, action, detail, language }) => ({
+                id,
+                kind,
+                state,
+                duration_ms,
+                exit_code,
+                tool,
+                action,
+                detail,
+                language,
+              }),
+            ),
       omitted_count: omitted_count + steps.length - visible.length,
     };
   }

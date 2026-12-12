@@ -13,6 +13,7 @@ import type {
 } from "../../../packages/agent-core/src/types.js";
 import { readSnakeCaseParamRaw } from "../../param-key.js";
 import { ToolAuthorizationError, ToolInputError } from "../tool-input-error.js";
+import type { PublicActivityPolicy } from "../tool-public-activity.js";
 
 export { ToolAuthorizationError, ToolInputError };
 export { asNonArrayRecord as asToolParamsRecord } from "@openclaw/normalization-core/record-coerce";
@@ -22,6 +23,7 @@ export type AgentToolWithMeta<TParameters extends TSchema, TResult> = AgentTool<
   TParameters,
   TResult
 > & {
+  publicActivity?: PublicActivityPolicy;
   displaySummary?: string;
   /**
    * Catalog placement when Tool Search or Code Mode is active.

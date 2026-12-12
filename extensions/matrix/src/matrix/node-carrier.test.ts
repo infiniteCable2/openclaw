@@ -176,9 +176,18 @@ describe("Matrix Node carrier", () => {
         listener({ ...event, message: { ...event.message, type: "io.openclaw.progress.v2" } });
       }
     }
+    const v3 = { ...subscription, v: 3 };
+    for (const listener of listeners) {
+      for (const verified of [false, true]) {
+        const event = envelope(v3, verified);
+        listener({ ...event, message: { ...event.message, type: "io.openclaw.progress.v2" } });
+        listener({ ...event, message: { ...event.message, type: "io.openclaw.progress.v3" } });
+      }
+    }
     expect(progress.mock.calls).toEqual([
       [peer, subscription],
       [peer, v2],
+      [peer, v3],
     ]);
     stop();
     const unsubscribe = facade.subscribeOperator(receive);

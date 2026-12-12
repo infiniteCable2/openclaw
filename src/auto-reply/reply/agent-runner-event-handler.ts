@@ -4,6 +4,7 @@ import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-
 import { isMessagingToolSendAction } from "../../agents/embedded-agent-messaging.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { resolveAgentLanguage } from "../../agents/identity.js";
+import { readActivityOrigin } from "../../agents/tool-public-activity.js";
 import { normalizeAgentPlanSteps } from "../../channels/streaming.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
@@ -207,6 +208,7 @@ export function createAgentRunEventHandler(params: {
       evt.stream === "item" &&
       (!suppressProgressAfterMessageToolDelivery || completedMessageToolDelivery)
     ) {
+      const origin = readActivityOrigin(evt.data);
       const itemSummary = readStringValue(evt.data.summary);
       const itemProgressText = readStringValue(evt.data.progressText);
       const itemMeta = readStringValue(evt.data.meta);
@@ -216,6 +218,7 @@ export function createAgentRunEventHandler(params: {
       const itemApprovalSlug = readStringValue(evt.data.approvalSlug);
       await params.turn.opts?.onItemEvent?.({
         itemId: readStringValue(evt.data.itemId),
+        ...(origin ? { origin } : {}),
         kind: readStringValue(evt.data.kind),
         title: readStringValue(evt.data.title),
         phase: itemPhase,

@@ -391,6 +391,7 @@ export type GetReplyOptions = {
   }) => Promise<ProgressCallbackResult> | ProgressCallbackResult;
   /** Called when a concrete work item starts, updates, or completes. */
   onItemEvent?: (payload: {
+    origin?: import("../agents/tool-public-activity.js").ActivityOrigin;
     waitKind?: "retry" | "slot" | "response";
     itemId?: string;
     toolCallId?: string;

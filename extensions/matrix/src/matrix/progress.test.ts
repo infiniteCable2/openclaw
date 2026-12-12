@@ -7,6 +7,9 @@ import {
   type CancelResult,
   PROGRESS_EVENT_V2,
   readProgressV2,
+  readProgressV3,
+  PROGRESS_EVENT_V3,
+  progressEvent,
   type Subscription,
   type ProgressContent,
   type LiveProgress,
@@ -340,6 +343,14 @@ describe("private Matrix progress v2", () => {
     const turn = begin()!;
     const cb = turn.callbacks;
     for (const toolCallId of ["a", "b", "c"]) {
+      cb.onItemEvent({
+        kind: "tool",
+        toolCallId,
+        itemId: "parent",
+        name: "web_fetch",
+        phase: "start",
+        origin: { details: { tool: "web_fetch", redacted: true } },
+      });
       cb.onToolStart({ toolCallId, itemId: "parent", name: "web_fetch", args: { url: "SECRET" } });
     }
     const end = (toolCallId: string, status: string) =>
@@ -410,11 +421,11 @@ describe("private Matrix progress v2", () => {
     await vi.advanceTimersByTimeAsync(150);
     const answer = await pending;
     expect(answer?.[PROGRESS_EVENT_V2]?.steps).toMatchObject([
-      { state: "completed", detail: "git status", language: "shell", exit_code: 0 },
+      { state: "completed", exit_code: 0 },
       { state: "unknown" },
     ]);
     expect(JSON.stringify(answer)).not.toContain("SECRET");
-    expect(JSON.stringify(answer?.[PROGRESS_EVENT])).not.toContain("git status");
+    expect(JSON.stringify(answer)).not.toContain("git status");
     hub.dispose();
   });
   it("binds stop to one authorized running turn and waits for terminal confirmation", async () => {
@@ -544,6 +555,134 @@ describe("progress receipts", () => {
     expect(sent.at(-1)?.steps[0]).toMatchObject({ state: "failed", exit_code: 1 });
     expect(sent.at(-1)?.rev).toBeGreaterThan(frozen![PROGRESS_EVENT_V2]!.rev);
     expect(turn.attachment({ text: "mirror" }, "final")).toBeUndefined();
+    hub.dispose();
+  });
+});
+describe("private Matrix progress v3", () => {
+  const v3 = { ...subscription, v: 3 } as const;
+  it("binds the request and cancellation to the negotiated version", () => {
+    const stop = { ...cancel("d".repeat(32)), v: 3 };
+    expect(readProgressV3(v3)).toEqual(v3);
+    expect(readProgressV3(stop)).toEqual(stop);
+    expect(readProgressV2(stop)).toBeUndefined();
+    expect(readProgressV3(cancel("d".repeat(32)))).toBeUndefined();
+    expect(readProgressV3({ ...stop, extra: 1 })).toBeUndefined();
+    expect(progressEvent(3)).toBe(PROGRESS_EVENT_V3);
+  });
+  it("keeps a single stable step for a failed dispatch and narrows every legacy projection", async () => {
+    vi.useFakeTimers();
+    const { receive, begin, sent, hub } = setup();
+    receive(peer, v3);
+    await vi.advanceTimersByTimeAsync(1);
+    const turn = begin()!;
+    const cb = turn.callbacks;
+    cb.onToolStart({
+      toolCallId: "wrap",
+      name: "dispatch_action",
+      phase: "start",
+      args: { target: "SECRET" },
+    });
+    cb.onItemEvent({
+      kind: "tool",
+      phase: "start",
+      name: "lamp_control",
+      toolCallId: "child",
+      origin: {
+        parentToolCallId: "wrap",
+        details: {
+          tool: "lamp_control",
+          action: "Lampe",
+          params: { enabled: true },
+          redacted: true,
+        },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(501);
+    const live = sent.at(-1)!;
+    expect(live.v).toBe(3);
+    expect(live.steps).toEqual([
+      {
+        id: "s1",
+        kind: "tool",
+        state: "running",
+        tool: "lamp_control",
+        action: "Lampe",
+        params: { enabled: true },
+        redacted: true,
+      },
+    ]);
+    for (const id of ["child", "wrap"]) {
+      cb.onItemEvent({ kind: "tool", toolCallId: id, status: "failed", phase: "end" });
+    }
+    const answer = await turn
+      .attachment({ text: "done" }, "final")!
+      .prepare(request.roomId, request.threadId);
+    expect(answer?.[PROGRESS_EVENT_V3]?.steps).toMatchObject([
+      {
+        id: "s1",
+        state: "failed",
+        error_kind: "failed",
+        params: { enabled: true },
+        redacted: true,
+      },
+    ]);
+    expect(answer?.[PROGRESS_EVENT_V2]?.steps).toMatchObject([
+      { id: "s1", state: "failed", tool: "lamp_control", action: "Lampe" },
+    ]);
+    for (const key of [PROGRESS_EVENT, PROGRESS_EVENT_V2] as const) {
+      expect(JSON.stringify(answer?.[key])).not.toMatch(/redacted|params|error_kind/u);
+    }
+    expect(JSON.stringify([sent, answer])).not.toContain("SECRET");
+    hub.dispose();
+  });
+
+  it("never downgrades stop authority across subscription versions", async () => {
+    vi.useFakeTimers();
+    const { receive, begin, sent, results, hub } = setup();
+    receive(peer, v3);
+    await vi.advanceTimersByTimeAsync(1);
+    const turn = begin()!;
+    const signal = turn.bindCancellation(true, undefined, async () => true);
+    turn.callbacks.onPreparedAgentRunStart({ runId: "v3" });
+    await vi.advanceTimersByTimeAsync(260);
+    const stop = cancel(sent[0]!.turn_id);
+    receive(peer, stop);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(false);
+    expect(results).toHaveLength(0);
+    receive(peer, { ...stop, v: 3 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(true);
+    expect(results[0]).toMatchObject({ v: 3, status: "requested" });
+    hub.dispose();
+  });
+  it("keeps live and durable updates under the byte limit with explicit omissions", async () => {
+    vi.useFakeTimers();
+    const { receive, begin, sent, hub } = setup();
+    receive(peer, v3);
+    await vi.advanceTimersByTimeAsync(1);
+    const turn = begin()!;
+    const params = Object.fromEntries(["a", "b", "c", "d"].map((k) => [k.repeat(32), -10000]));
+    for (let i = 0; i < 64; i++) {
+      const toolCallId = String(i);
+      turn.callbacks.onItemEvent({
+        kind: "tool",
+        toolCallId,
+        phase: "start",
+        origin: { details: { tool: "t".repeat(32), action: "Ä".repeat(64), params } },
+      });
+      turn.callbacks.onItemEvent({ kind: "tool", toolCallId, phase: "end", status: "completed" });
+    }
+    await vi.advanceTimersByTimeAsync(501);
+    const answer = await turn
+      .attachment({ text: "done" }, "final")!
+      .prepare(request.roomId, request.threadId);
+    for (const frame of [sent.at(-1)!, answer![PROGRESS_EVENT_V3]!]) {
+      expect(Buffer.byteLength(JSON.stringify(frame))).toBeLessThanOrEqual(20 * 1024);
+      expect(frame.omitted_count).toBeGreaterThan(0);
+      expect(frame.steps.length + frame.omitted_count!).toBe(64);
+      expect(frame.steps.at(-1)?.id).toBe("s64");
+    }
     hub.dispose();
   });
 });

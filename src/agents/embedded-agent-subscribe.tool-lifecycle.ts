@@ -15,6 +15,7 @@ import {
   markToolExecutionNotStarted,
   type ToolEffectReceipt,
 } from "./tool-effect-receipt.js";
+import type { ActivityTool } from "./tool-public-activity.js";
 
 type ToolTerminal = {
   result: unknown;
@@ -27,6 +28,7 @@ type ToolTerminal = {
 type EmbeddedToolLifecycleParams<T> = {
   toolName: string;
   toolCallId: string;
+  activityTool?: ActivityTool;
   parentToolCallId?: string;
   toolUsageId?: string;
   args: unknown;
@@ -53,7 +55,7 @@ export function createEmbeddedToolLifecycleRunner(
       lifecycleProvenance: "nested",
     } as const;
     recordEmbeddedToolTrajectoryEvent(ctx, startEvent, undefined);
-    await handleToolExecutionStart(ctx, startEvent);
+    await handleToolExecutionStart(ctx, { ...startEvent, activityTool: toolParams.activityTool });
     let executionStarted = false;
     const finishToolLifecycle = async (isError: boolean, result: unknown): Promise<void> => {
       const wasExecuted = executionStarted;

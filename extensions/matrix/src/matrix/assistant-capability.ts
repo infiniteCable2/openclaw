@@ -154,7 +154,9 @@ export function registerMatrixAssistantCapability(params: {
             ? {
                 agent_id: agentId,
                 ordered_input_v1: true,
-                ...(params.progress ? { progress_v1: true, progress_v2: true } : {}),
+                ...(params.progress
+                  ? { progress_v1: true, progress_v2: true, progress_v3: true }
+                  : {}),
               }
             : {}),
         },

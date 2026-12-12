@@ -86,6 +86,7 @@ export function createSubscribedToolSearchExecutor(params: {
     }
     return await raceWithAbortSignal(
       subscription.runToolLifecycle({
+        activityTool: toolParams.source === "openclaw" ? toolParams.tool : undefined,
         toolName: toolParams.toolName,
         toolUsageId:
           (toolParams.source === "openclaw" || toolParams.source === "mcp") &&

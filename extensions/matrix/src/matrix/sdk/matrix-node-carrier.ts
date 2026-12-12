@@ -19,6 +19,9 @@ import {
   type LiveProgress,
   PROGRESS_EVENT_V2,
   readProgressV2,
+  readProgressV3,
+  progressEvent,
+  PROGRESS_EVENT_V3,
   type ProgressRequest,
   type CancelResult,
 } from "../progress-wire.js";
@@ -224,7 +227,9 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
         (payload) =>
           readVerifiedMatrixDeviceEvent(payload, PROGRESS_EVENT, (content) =>
             readProgressSubscription(content),
-          ) ?? readVerifiedMatrixDeviceEvent(payload, PROGRESS_EVENT_V2, readProgressV2),
+          ) ??
+          readVerifiedMatrixDeviceEvent(payload, PROGRESS_EVENT_V2, readProgressV2) ??
+          readVerifiedMatrixDeviceEvent(payload, PROGRESS_EVENT_V3, readProgressV3),
         listener,
       );
       return () => {
@@ -232,15 +237,10 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
       };
     },
     sendCancelResult(peer: MatrixNodePeer, message: CancelResult, assertCurrent: () => void) {
-      return send(PROGRESS_EVENT_V2, peer, message, assertCurrent);
+      return send(progressEvent(message.v), peer, message, assertCurrent);
     },
     sendProgress(peer: MatrixNodePeer, message: LiveProgress, assertCurrent: () => void) {
-      return send(
-        message.v === 2 ? PROGRESS_EVENT_V2 : PROGRESS_EVENT,
-        peer,
-        message,
-        assertCurrent,
-      );
+      return send(progressEvent(message.v), peer, message, assertCurrent);
     },
     subscribeAssistantCapability(
       listener: (peer: MatrixNodePeer, message: MatrixAssistantCapabilityRequest) => void,

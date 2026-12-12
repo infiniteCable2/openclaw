@@ -14,6 +14,7 @@ export type MatrixAssistantCapabilityResponse = Omit<MatrixAssistantCapabilityRe
   ordered_input_v1?: true;
   progress_v1?: true;
   progress_v2?: true;
+  progress_v3?: true;
 };
 
 export function readMatrixAssistantCapabilityRequest(

@@ -10,6 +10,7 @@ import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types
 import type { PreparedProviderFailoverOwner } from "./failover/provider-patterns.js";
 import type { AgentMessage } from "./runtime/index.js";
 import type { AgentSession } from "./sessions/index.js";
+import type { ActivityTool } from "./tool-public-activity.js";
 import type { ToolSearchCatalogRef } from "./tool-search-types.js";
 import type { RunToolUsageRecorder } from "./tool-usage-recorder.js";
 import type { NormalizedUsage } from "./usage.js";
@@ -136,6 +137,7 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   /** Exact names of tools whose author declared `canDeliverSourceReply`. */
   sourceReplyCapableToolNames?: ReadonlySet<string>;
   /** Canonical owner keys for unique plugin tools that can change durable state. */
+  activityTools?: ReadonlyMap<string, ActivityTool>;
   sideEffectToolOwners?: ReadonlyMap<string, string>;
   /**
    * Exact raw names allowed to emit local media paths for this run.
