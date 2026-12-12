@@ -28,6 +28,7 @@ import {
   type SessionSourceAssertion,
   type SessionSourcePredicate,
 } from "../../config/sessions/session-source-authority.js";
+import { SessionTranscriptReadFenceError } from "../../config/sessions/session-transcript-read-fence-error.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -43,7 +44,11 @@ import {
   prepareConversationKnowledgeCheckpointSources,
   type PreparedRootKnowledgeRange,
 } from "./conversation-knowledge-checkpoint-source.js";
-
+import {
+  beginRootMaterialization,
+  matchPreparedPackets,
+  restoreRootPackets,
+} from "./conversation-knowledge-preparation-cache.js";
 const log = createSubsystemLogger("conversation-knowledge");
 
 /** The absent recipient has no read grant; its native creation capability owns this disclosure. */
@@ -135,11 +140,11 @@ export async function prepareConversationKnowledgeInitialContext(params: {
       throw new AggregateError(failures, "Initial projection cleanup remains pending");
     }
   };
+  let materialization: Awaited<ReturnType<typeof beginRootMaterialization>> | undefined;
   try {
     check();
     if (!("kind" in databaseClaim) || databaseClaim.kind !== "worker" || !databaseClaim.reader) {
-      await release();
-      return undefined;
+      throw new SessionTranscriptReadFenceError("Initial projection root is unavailable");
     }
     const reader = databaseClaim.reader;
     // The requested locator may be a logical sessions.json marker. Only the
@@ -166,6 +171,8 @@ export async function prepareConversationKnowledgeInitialContext(params: {
       candidate !== rejectedFrame &&
       (candidate.coversRootSnapshot(creation.rootVersion) ||
         candidate.coversCompletedSeedSuffix(creation, params.signal));
+    const lookupStarted = performance.now();
+    let sharedWait = false;
     let frame: ReturnType<typeof acquirePreparedConversationKnowledgeInitialFrame>;
     try {
       frame = acquirePreparedConversationKnowledgeInitialFrame(selection);
@@ -185,12 +192,20 @@ export async function prepareConversationKnowledgeInitialContext(params: {
     }
     if (!frame && creation.rootVersion?.generation && creation.rootVersion.rawSeq !== null) {
       try {
-        frame = await waitForPreparedConversationKnowledgeInitialFrame(
+        const pending = waitForPreparedConversationKnowledgeInitialFrame(
           selection,
           coversCreation,
           params.signal,
           creation.rootVersion,
         );
+        sharedWait = pending !== undefined;
+        if (sharedWait && log.isEnabled("debug")) {
+          log.debug("Related-history initial frame requested", {
+            recipientHash: redactIdentifier(branch.sessionId),
+            rejectedSnapshot: Boolean(rejectedFrame),
+          });
+        }
+        frame = await pending;
         if (frame) {
           const acquired = frame;
           cleanups.push(() => acquired.release());
@@ -215,6 +230,8 @@ export async function prepareConversationKnowledgeInitialContext(params: {
           kind: prepared.context.kind,
           rootSnapshotSeq: prepared.context.sourceVersion.rawSeq,
           packetCount: prepared.context.projection.packets.length,
+          preparation: sharedWait ? "shared-after-wait" : "shared",
+          elapsedMs: Math.round(performance.now() - lookupStarted),
         });
       }
       return {
@@ -223,6 +240,14 @@ export async function prepareConversationKnowledgeInitialContext(params: {
         assertEntry: (entry) => creation.assertEntry(entry),
         release,
       };
+    }
+    if (log.isEnabled("debug")) {
+      log.debug("Related-history independent preparation started", {
+        recipientHash: redactIdentifier(branch.sessionId),
+        rejectedSnapshot: Boolean(rejectedFrame),
+        sharedWait,
+        lookupMs: Math.round(performance.now() - lookupStarted),
+      });
     }
     const readRoot = () =>
       reader.withRead(
@@ -244,8 +269,7 @@ export async function prepareConversationKnowledgeInitialContext(params: {
     const beforeRoot = await readRoot();
     check();
     if (!beforeRoot.entry || !beforeRoot.version?.generation) {
-      await release();
-      return undefined;
+      throw new SessionTranscriptReadFenceError("Initial projection root is unavailable");
     }
     const sources = await prepareConversationKnowledgeCheckpointSources({
       branch,
@@ -302,6 +326,24 @@ export async function prepareConversationKnowledgeInitialContext(params: {
           : [];
       }),
     );
+    const scope = {
+      branch,
+      reader,
+      signal: params.signal,
+      check,
+      audienceKey: sources.audienceKey,
+    };
+    if (cachedPackets.size < references.length) {
+      materialization = await beginRootMaterialization(scope);
+      const candidates = materialization.cached
+        ? matchPreparedPackets(references, materialization.cached)
+        : await restoreRootPackets(scope, references);
+      for (const [id, packet] of candidates) {
+        if (!cachedPackets.has(id)) {
+          cachedPackets.set(id, packet);
+        }
+      }
+    }
     const verified = new Map<string, PreparedRootKnowledgeRange>();
     const toVerify = references.filter((reference) => {
       const id = conversationKnowledgeContributionId(reference);
@@ -318,18 +360,20 @@ export async function prepareConversationKnowledgeInitialContext(params: {
     }
     const claims: PreparedInitialSessionContextSourceClaim[] = [];
     const packets: PreparedProjectedInitialSessionContext["projection"]["packets"][number][] = [];
+    const complete = [];
     for (const reference of references) {
       check();
-      const prior = cached.get(conversationKnowledgeContributionId(reference));
-      const valid = cachedPackets.has(conversationKnowledgeContributionId(reference))
-        ? verified.get(conversationKnowledgeContributionId(reference))
-        : undefined;
+      const id = conversationKnowledgeContributionId(reference);
+      const valid = verified.get(id);
       const fresh = valid ? undefined : await sources.read(reference);
-      const packet = valid ? prior!.packet : fresh?.packet;
+      const packet = valid ? cachedPackets.get(id) : fresh?.packet;
       const claim = valid?.claim ?? fresh?.claim;
-      if (!packet || !claim) {
-        continue;
+      if (!packet?.part.complete || !claim) {
+        throw new SessionTranscriptReadFenceError(
+          "Initial projection requires every selected source range",
+        );
       }
+      complete.push({ reference, packet });
       const sourceClaim = claims.push(claim) - 1;
       packets.push({
         receipt: reference,
@@ -340,13 +384,18 @@ export async function prepareConversationKnowledgeInitialContext(params: {
         sourceClaim,
       });
     }
-    if (!packets.length && !checkpoint) {
-      await release();
-      return undefined;
-    }
     const root = await readRoot();
     check();
-    if (!root.entry || !root.version?.generation) {
+    if (
+      !root.entry ||
+      !root.version?.generation ||
+      !isDeepStrictEqual(root.version, beforeRoot.version)
+    ) {
+      throw new SessionTranscriptReadFenceError(
+        "Initial projection root changed during preparation",
+      );
+    }
+    if (!packets.length && !checkpoint) {
       await release();
       return undefined;
     }
@@ -409,12 +458,18 @@ export async function prepareConversationKnowledgeInitialContext(params: {
       },
     );
     source();
+    materialization?.finish(complete);
     if (log.isEnabled("debug")) {
       log.debug("Related-history initial context selected", {
         recipientHash: redactIdentifier(branch.sessionId),
         kind: context.kind,
         rootSnapshotSeq: context.sourceVersion.rawSeq,
         packetCount: context.projection.packets.length,
+        preparation: "independent",
+        elapsedMs: Math.round(performance.now() - lookupStarted),
+        selectedCount: references.length,
+        unavailableCount: references.length - packets.length,
+        verifiedCacheCount: verified.size,
       });
     }
     return {
@@ -433,5 +488,7 @@ export async function prepareConversationKnowledgeInitialContext(params: {
       });
     }
     throw error;
+  } finally {
+    materialization?.finish();
   }
 }

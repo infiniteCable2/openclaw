@@ -234,6 +234,7 @@ it("reports branch integrity separately from exact channel profile links and lea
             errorCode: "channel-identity-unlinked",
             details: {
               references: 2,
+              sourceSessions: 1,
               identityGroups: 1,
               referencesPerGroup: [2],
             },
@@ -247,6 +248,46 @@ it("reports branch integrity separately from exact channel profile links and lea
       linkUserChannelIdentity(profile.id, identity, { env });
       expect(await check()).toEqual(
         before.filter((finding) => finding.errorCode !== "channel-identity-unlinked"),
+      );
+      const unconfirmed = {
+        ...receipt,
+        privateAudience: {
+          participant: { ...participant, id: "@unknown:example.test" },
+          admission: first,
+        },
+      };
+      replaceRoot([rootEvents[0]!, custom("unconfirmed", null, unconfirmed)]);
+      const mismatched = await check();
+      expect(mismatched).toContainEqual(
+        expect.objectContaining({
+          errorCode: "source-identity-unconfirmed",
+          severity: "warning",
+          details: { count: 1, sourceSessions: 1 },
+        }),
+      );
+      expect(JSON.stringify(mismatched)).not.toContain("@unknown");
+      const retired = {
+        ...unconfirmed,
+        retirement: {
+          reason: "historical-private-range-unverified",
+          generation: first.generation,
+          repairPlanSha256: "a".repeat(64),
+        },
+      };
+      replaceRoot([
+        rootEvents[0]!,
+        custom("retired", null, retired),
+        custom("repeat", "retired", unconfirmed),
+      ]);
+      const after = await check();
+      expect(after).toContainEqual(
+        expect.objectContaining({
+          errorCode: "root-selection",
+          details: { selectedReferences: 0, retirementReports: 1, validCheckpointHeads: 0 },
+        }),
+      );
+      expect(after.map((finding) => finding.errorCode)).not.toContain(
+        "source-identity-unconfirmed",
       );
       expect(database.db.isOpen).toBe(true);
     },

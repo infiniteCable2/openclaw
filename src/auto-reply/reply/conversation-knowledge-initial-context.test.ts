@@ -81,6 +81,7 @@ const rootEntry = {
 };
 const rootVersion = { generation: "root-generation", rawSeq: 7, updatedAt: 2 };
 const rootReader: SessionEntryCohortReader = {
+  identity: { key: "native", canonicalPath: branch.storePath },
   sessionKey: branch.root.sessionKey,
   logicalAgentId: branch.agentId,
   database: { agentId: branch.agentId, path: branch.storePath, env: {} },
@@ -103,7 +104,7 @@ const rootReader: SessionEntryCohortReader = {
         },
         entries: [{ sessionKey: branch.root.sessionKey, entry: rootEntry }],
         lifecycleTimestamps: {},
-        transcript: { anchors: [], contextVersion: rootVersion },
+        transcript: { anchors: [], contextVersion: { ...rootVersion } },
       },
       check,
     );
@@ -610,4 +611,87 @@ it("refuses replaced runtime configuration before exposing prepared history", as
   expect(boundary.releaseSources).toHaveBeenCalledOnce();
   expect(boundary.releaseCreation).toHaveBeenCalledOnce();
   expect(boundary.releaseAdmission).toHaveBeenCalledOnce();
+});
+
+it("rejects the entire initial projection if a selected source is missing or incomplete", async () => {
+  for (const unavailable of [
+    undefined,
+    { ...second, packet: { ...second.packet, part: { ...second.packet.part, complete: false } } },
+  ]) {
+    sources.read.mockResolvedValueOnce(first).mockResolvedValueOnce(unavailable);
+    await expect(prepareConversationKnowledgeInitialContext(params())).rejects.toThrow(
+      "every selected source range",
+    );
+  }
+  expect(boundary.releaseAdmission).toHaveBeenCalledTimes(2);
+});
+it("shares brokerless reads but acquires current independent claims for the waiter", async () => {
+  const ready = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  sources.read.mockImplementationOnce(async () => {
+    ready.resolve();
+    await gate.promise;
+    return first;
+  });
+  const leader = prepareConversationKnowledgeInitialContext(params());
+  await ready.promise;
+  const waiter = prepareConversationKnowledgeInitialContext(params());
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  gate.resolve();
+  const result = await Promise.all([leader, waiter]);
+  try {
+    expect(sources.read).toHaveBeenCalledTimes(2);
+    expect(sources.verifyAll).toHaveBeenCalledOnce();
+    expect(result.map((item) => item?.context.kind)).toEqual([
+      "root-projection",
+      "root-projection",
+    ]);
+  } finally {
+    await Promise.all(result.map((item) => item?.release()));
+  }
+});
+
+it("does not label the original selection with a newer root watermark", async () => {
+  sources.read.mockImplementationOnce(async () => {
+    rootVersion.rawSeq++;
+    return first;
+  });
+  try {
+    await expect(prepareConversationKnowledgeInitialContext(params())).rejects.toThrow(
+      "root changed during preparation",
+    );
+  } finally {
+    rootVersion.rawSeq--;
+  }
+});
+it("checks a waiter's own permissions even after another creation succeeds", async () => {
+  const ready = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  sources.read.mockImplementationOnce(async () => {
+    ready.resolve();
+    await gate.promise;
+    return first;
+  });
+  const leader = prepareConversationKnowledgeInitialContext(params());
+  await ready.promise;
+  let revoked = false;
+  const waiter = prepareConversationKnowledgeInitialContext({
+    ...params(),
+    assertCurrent() {
+      if (revoked) {
+        throw new Error("Waiter revoked");
+      }
+    },
+  });
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  revoked = true;
+  gate.resolve();
+  await expect(waiter).rejects.toThrow("Waiter revoked");
+  const result = await leader;
+  expect(result?.context.kind).toBe("root-projection");
+  await result?.release();
 });

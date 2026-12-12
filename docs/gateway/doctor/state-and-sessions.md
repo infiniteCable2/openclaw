@@ -196,6 +196,12 @@ memory sources to rebuild the PostgreSQL index and may re-embed them. See
   <Accordion title="4. State integrity checks (session persistence, routing, and safety)">
     The state directory is the operational brainstem. If it vanishes, you lose sessions, credentials, logs, and config unless you have backups elsewhere.
 
+    For agents in `branches` mode, Doctor reports the root selection before audience and checkpoint filtering, valid retirement reports, and intact checkpoint chains. A candidate count describes stored references across audiences. Each private recipient can have a different working set. Archive metadata alone cannot verify the original ranges. Doctor leaves cold files unopened and reports them separately from missing sources.
+
+    When a remote participant cannot be confirmed from the source or a channel identity lacks a usable profile link, check the affected session and reference counts. Verify the account and sender independently before changing a link. Doctor never links identities, trusts a new device, or restores retired reports.
+
+    To investigate slow starts, enable Gateway debug logging during a reproduction. Look for `Related-history root preparation pass` and compare `sourceReads` with `selectedCount`. A pass with zero reads can still spend time validating cached ranges. `Related-history initial context selected` distinguishes a shared frame, a lookup through the shared waiter, and independent preparation. Doctor cannot inspect the running Gateway's in-memory frames.
+
     Doctor checks:
 
     - **State dir missing**: warns about catastrophic state loss, prompts to recreate the directory, and reminds you that it cannot recover missing data.

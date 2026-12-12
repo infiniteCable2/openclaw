@@ -318,9 +318,17 @@ describe("healthy Matrix startup root preparation", () => {
     });
     try {
       await prepareMatrixStartupConversationRoots(f.params);
+      expect(f.prepare).not.toHaveBeenCalled();
+      cfg.channels!.matrix!.groups = {
+        [roomId]: { enabled: true, users: ["@other:example.test"] },
+      };
+      await prepareMatrixStartupConversationRoots(f.params);
+      expect(f.prepare).not.toHaveBeenCalled();
+      cfg.channels!.matrix!.groups = { [roomId]: { enabled: true, users: [person] } };
+      await prepareMatrixStartupConversationRoots(f.params);
       expect(f.prepare).toHaveBeenCalledOnce();
       expect(f.prepare.mock.calls[0]![0].scope.conversation.kind).toBe("channel");
-      cfg.channels!.matrix!.groups = { "!other:example.test": { enabled: true } };
+      cfg.channels!.matrix!.groups = { "!other:example.test": { enabled: true, users: [person] } };
       await prepareMatrixStartupConversationRoots(f.params);
       expect(f.prepare).toHaveBeenCalledOnce();
     } finally {
@@ -519,8 +527,9 @@ describe("healthy Matrix startup root preparation", () => {
       const next = structuredClone(f.cfg);
       setRuntimeConfigSnapshot(next);
       expect(() => prepared.assertCurrent()).not.toThrow();
-      // Equal values do not turn an explicit scoped getter into the native owner.
-      f.params.getRuntimeConfig = () => f.cfg;
+      // An equivalent publication can retain the original object. Use a distinct scoped value.
+      const scoped = structuredClone(f.cfg);
+      f.params.getRuntimeConfig = () => scoped;
       expect(() => prepared.assertCurrent()).toThrow("configuration changed");
       f.params.getRuntimeConfig = () => getRuntimeConfigSnapshot() ?? f.cfg;
       next.channels.matrix.dm.allowFrom = ["@other:example.test"];

@@ -1035,6 +1035,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/auto-reply/reply/conversation-knowledge-legacy-quiescence.scenario.test.ts",
   "src/auto-reply/reply/conversation-knowledge-cold-history.scenario.test.ts",
   "src/auto-reply/reply/conversation-knowledge-private-replay.scenario.test.ts",
+  "src/auto-reply/reply/conversation-knowledge-preparation-cache.scenario.test.ts",
   "src/auto-reply/reply/conversation-knowledge-recipient-rebind.scenario.test.ts",
   "src/auto-reply/reply/conversation-knowledge-publication-recovery.scenario.test.ts",
   "src/auto-reply/reply/conversation-knowledge-ready-batch.scenario.test.ts",

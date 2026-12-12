@@ -809,6 +809,22 @@ for updated binaries. Older readers ignore it and can reopen and update the
 same database safely; their association update invalidates context captured by
 a newer writer so it cannot be replayed after re-upgrade.
 
+Branch preparation stores disposable private text in the agent database's
+`cache_entries` table under `conversation-root-packets-v1`. The key hashes the
+agent, root incarnation and participant. Each compressed entry associates exact
+reference digests with complete projected text and transcript versions. Treat
+the database and backups as sensitive. Compression and checksums provide no
+encryption. A change to the projection or serialization contract requires a
+new scope. Older binaries ignore this scope. No schema migration is required.
+
+The shared owner writes after successful publication, at most once per minute
+per active owner. A database holds at most eight such entries of up to 16 MiB
+each. Reads ignore entries after 24 hours. The next write removes expired
+entries. The cache carries no grants or checkpoint authority. Preparation
+selects current references after checkpoint coverage and retirement, verifies
+personal access and source ranges again and reads missing originals. An
+unavailable required range prevents creation with a partial projection.
+
 Retained conversation progress snapshots use the agent database's `cache_entries`
 table with scope `conversation-progress` and the delivery operation ID as the key.
 The Tasks-backed detached presenter is removed, but its stored snapshots and

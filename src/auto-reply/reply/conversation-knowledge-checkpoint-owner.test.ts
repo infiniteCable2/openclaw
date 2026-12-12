@@ -1029,3 +1029,20 @@ describe("shared root projection preparation", () => {
     expect(boundary.release).toHaveBeenCalledTimes(2);
   });
 });
+
+it("retries failed model admission without rebuilding a published frame until fresh work arrives", async () => {
+  register();
+  boundary.frame.mockImplementation(async () => nativeFrame());
+  boundary.acquire
+    .mockRejectedValueOnce(new Error("provider unavailable"))
+    .mockRejectedValueOnce(new Error("provider unavailable"));
+  await expect(quantum()).rejects.toThrow("provider unavailable");
+  await expect(boundary.owner!.prepare(new AbortController().signal, false, true)).rejects.toThrow(
+    "provider unavailable",
+  );
+  expect(boundary.load).toHaveBeenCalledOnce();
+  expect(boundary.frame).toHaveBeenCalledOnce();
+  await quantum();
+  expect(boundary.frame).toHaveBeenCalledTimes(2);
+  expect(boundary.acquire).toHaveBeenCalledTimes(3);
+});

@@ -55,7 +55,11 @@ export function createConversationKnowledgePrefetchOwner(params: {
   /** Recipient delivery waits on runtime settlement; shared source preparation does not. */
   watchRecipientRuntime?: boolean;
   /** The hint avoids repeating source reads for recipient-only availability changes. */
-  prepare(signal: AbortSignal, prepareSources?: boolean): Promise<void | boolean>;
+  prepare(
+    signal: AbortSignal,
+    prepareSources?: boolean,
+    retryOnly?: boolean,
+  ): Promise<void | boolean>;
   /** Native background capacity owner; slow summarization must not occupy source read-ahead. */
   workLaneOwner?: string;
   /** Join retained asynchronous cleanup before releasing native database custody. */
@@ -76,6 +80,7 @@ export function createConversationKnowledgePrefetchOwner(params: {
   let unsubscribeRecipient = () => {};
   let unsubscribeSource = () => {};
   let requested = false;
+  let retryOnly = false;
   let sourcesRequested = false;
   let preparationPauses = 0;
   let activePreparation: AbortController | undefined;
@@ -226,6 +231,7 @@ export function createConversationKnowledgePrefetchOwner(params: {
     // This owns one future wakeup, not accepted work that wait()/close() must join.
     retryTimer = setTimeout(() => {
       retryTimer = undefined;
+      retryOnly = !requested;
       debugWork("request", { cause: "retry", sourcesRequested });
       requested = true;
       schedule();
@@ -268,9 +274,12 @@ export function createConversationKnowledgePrefetchOwner(params: {
                 activePreparation = quantum;
                 let more: void | boolean;
                 try {
+                  const isRetry = retryOnly;
+                  retryOnly = false;
                   more = await params.prepare(
                     AbortSignal.any([signal, quantum.signal]),
                     preparingSources,
+                    isRetry,
                   );
                 } finally {
                   yielded = quantum.signal.aborted;
@@ -346,6 +355,7 @@ export function createConversationKnowledgePrefetchOwner(params: {
     }
     // Committed-root publishers only mark work; even authority checks run off their stack.
     cancelRetry();
+    retryOnly = false;
     requested = true;
     sourcesRequested ||= kind === "source";
     debugWork("request", { cause, kind, sourcesRequested, coalesced: completion !== undefined });

@@ -77,6 +77,14 @@ const findingsByCode = {
     "warning",
     "Active root checkpoints include invalid records or broken coverage chains.",
   ],
+  "source-cold-archive": [
+    "info",
+    "Selected references point to cold archive metadata. Doctor did not open the archives or verify their ranges.",
+  ],
+  "source-identity-unconfirmed": [
+    "warning",
+    "The current source cannot attest the saved channel participant for cross-channel attribution.",
+  ],
   "source-not-checked": [
     "info",
     "Some contribution ranges could not be checked in the current source projection.",
@@ -88,14 +96,45 @@ const findingsByCode = {
 } as const;
 
 type FindingCode = keyof typeof findingsByCode;
-type SubjectGroup = { identity: UserChannelIdentity; references: number };
+type SubjectGroup = { identity: UserChannelIdentity; references: number; sessions: Set<string> };
 type BranchScan = {
   counts: Map<FindingCode, number>;
-  missingSourceSessions: Set<string>;
-  unattributedSourceSessions: Set<string>;
+  affectedSessions: Map<FindingCode, Set<string>>;
+  inventory?: {
+    selectedReferences: number;
+    retirementReports: number;
+    validCheckpointHeads: number;
+  };
   historicalWithoutPrivateRange: number;
   subjects: Map<string, SubjectGroup>;
 };
+
+function summarizeIdentityGroups(
+  subjects: ReadonlyMap<string, SubjectGroup>,
+  links:
+    | ReadonlyMap<string, ReturnType<typeof inspectUserChannelIdentityLinkInDatabase>>
+    | undefined,
+  status: "unavailable" | "unusable" | "unlinked",
+) {
+  const sessions = new Set<string>();
+  const referencesPerGroup: number[] = [];
+  let references = 0;
+  for (const [subject, group] of subjects) {
+    if ((links?.get(subject) ?? "unavailable") === status) {
+      references += group.references;
+      referencesPerGroup.push(group.references);
+      for (const id of group.sessions) {
+        sessions.add(id);
+      }
+    }
+  }
+  return {
+    references,
+    sourceSessions: sessions.size,
+    identityGroups: referencesPerGroup.length,
+    referencesPerGroup: referencesPerGroup.toSorted((a, b) => b - a),
+  };
+}
 
 function readSource(
   database: OpenClawAgentReadOnlyDatabase,
@@ -133,6 +172,7 @@ function readSource(
     );
   return {
     retained: Boolean(retained),
+    cold: Boolean(cold),
     current:
       entry?.sessionId === source.sessionId && entry.lifecycleRevision === source.lifecycleRevision
         ? entry
@@ -152,13 +192,19 @@ function scanAgent(
 ): BranchScan {
   const scan: BranchScan = {
     counts: new Map(),
-    missingSourceSessions: new Set(),
-    unattributedSourceSessions: new Set(),
+    affectedSessions: new Map(),
     historicalWithoutPrivateRange: 0,
     subjects: new Map(),
   };
-  const { counts, missingSourceSessions, subjects } = scan;
-  const count = (code: FindingCode) => counts.set(code, (counts.get(code) ?? 0) + 1);
+  const { counts, affectedSessions, subjects } = scan;
+  const count = (code: FindingCode, sessionId?: string) => {
+    counts.set(code, (counts.get(code) ?? 0) + 1);
+    if (sessionId) {
+      const sessions = affectedSessions.get(code) ?? new Set<string>();
+      sessions.add(sessionId);
+      affectedSessions.set(code, sessions);
+    }
+  };
   const db = getSessionKysely(database.db);
   const rootPresent = executeSqliteQueryTakeFirstSync(
     database.db,
@@ -250,6 +296,8 @@ function scanAgent(
       ],
     )
     .orderBy("event.seq");
+  let retirementReports = 0;
+  let validCheckpointHeads = 0;
   const events: Record<string, unknown>[] = [];
   const checkpoints: ConversationKnowledgeCheckpoint[] = [];
   const heads = new Map<string, ConversationKnowledgeCheckpoint>();
@@ -268,15 +316,19 @@ function scanAgent(
         checkpoints.push(checkpoint);
         heads.set(checkpoint.audienceKey, checkpoint);
       }
-    } else if (
-      event?.type === "custom_message" &&
-      (event.customType === CONVERSATION_KNOWLEDGE_REPORT
-        ? readConversationKnowledgeReceipt(event.details)
-        : readConversationUtteranceObservation(event.details))
-    ) {
-      events.push(event);
     } else {
-      count("reference-invalid");
+      const report =
+        event?.customType === CONVERSATION_KNOWLEDGE_REPORT
+          ? readConversationKnowledgeReceipt(event.details)
+          : readConversationUtteranceObservation(event?.details);
+      if (event?.type !== "custom_message" || !report) {
+        count("reference-invalid");
+        continue;
+      }
+      if (report.retirement) {
+        retirementReports++;
+      }
+      events.push(event);
     }
   }
   for (const checkpoint of heads.values()) {
@@ -286,19 +338,22 @@ function scanAgent(
         records: checkpoints,
         assertCurrent: () => signal?.throwIfAborted(),
       });
+      validCheckpointHeads++;
     } catch {
       signal?.throwIfAborted();
       count("checkpoint-invalid");
     }
   }
   const sources = new Map<string, ReturnType<typeof readSource> | undefined>();
-  for (const reference of selectConversationKnowledgeReceipts(
+  const selected = selectConversationKnowledgeReceipts(
     events,
     sessionId,
     rootKey,
     "branches",
     lifecycleRevision,
-  )) {
+  );
+  scan.inventory = { selectedReferences: selected.length, retirementReports, validCheckpointHeads };
+  for (const reference of selected) {
     signal?.throwIfAborted();
     const source = reference.source;
     if (source.agentId !== agentId) {
@@ -320,8 +375,7 @@ function scanAgent(
       continue;
     }
     if (!facts.retained) {
-      missingSourceSessions.add(source.sessionId);
-      count("source-missing");
+      count("source-missing", source.sessionId);
       continue;
     }
     if (!facts.current) {
@@ -336,16 +390,26 @@ function scanAgent(
       !reference.readRange &&
       conversationKnowledgeLegacySourceNeedsPrivateProof(facts.current)
     ) {
-      count("source-audience-unavailable");
-      scan.unattributedSourceSessions.add(key);
+      count("source-audience-unavailable", source.sessionId);
     }
     const participant = reference.privateAudience?.participant;
     const identity = participant && resolveSessionChannelParticipant(facts.current, participant);
     if (identity) {
       const subject = JSON.stringify(identity);
-      const group = subjects.get(subject) ?? { identity, references: 0 };
+      const group = subjects.get(subject) ?? {
+        identity,
+        references: 0,
+        sessions: new Set<string>(),
+      };
+      group.sessions.add(source.sessionId);
       group.references++;
       subjects.set(subject, group);
+    } else if (participant?.type === "remote") {
+      count("source-identity-unconfirmed", source.sessionId);
+    }
+    if (facts.cold) {
+      count("source-cold-archive", source.sessionId);
+      continue;
     }
     if (!facts.anchorsReadable) {
       count("source-not-checked");
@@ -410,15 +474,28 @@ export async function detectConversationBranchFindings(params: {
           );
           if (read.found) {
             scans.set(agentId, read.value);
+            const inventory = read.value.inventory;
+            if (
+              inventory &&
+              (inventory.selectedReferences ||
+                inventory.retirementReports ||
+                inventory.validCheckpointHeads)
+            ) {
+              findings.push({
+                checkId: CHECK_ID,
+                severity: "info",
+                target: agentId,
+                errorCode: "root-selection",
+                message: `Root candidates before audience and checkpoint filtering: ${inventory.selectedReferences}. Valid retirement reports: ${inventory.retirementReports}. Intact audience checkpoint chains: ${inventory.validCheckpointHeads}.`,
+                details: inventory,
+              });
+            }
             for (const [code, count] of read.value.counts) {
               const [severity, message] = findingsByCode[code];
               const details: Record<string, number> = { count };
               let summary = `${message} Count: ${count}.`;
-              if (code === "source-missing" || code === "source-audience-unavailable") {
-                const sourceSessions =
-                  code === "source-missing"
-                    ? read.value.missingSourceSessions.size
-                    : read.value.unattributedSourceSessions.size;
+              const sourceSessions = read.value.affectedSessions.get(code)?.size;
+              if (sourceSessions) {
                 details.sourceSessions = sourceSessions;
                 summary = `${message} References: ${count}. Source sessions: ${sourceSessions}.`;
               }
@@ -497,50 +574,41 @@ export async function detectConversationBranchFindings(params: {
         if (scan.subjects.size === 0) {
           continue;
         }
-        const unavailable = [...scan.subjects.keys()].filter(
-          (subject) => !links || links.get(subject) === "unavailable",
-        );
-        if (unavailable.length > 0) {
+        const unavailable = summarizeIdentityGroups(scan.subjects, links, "unavailable");
+        if (unavailable.identityGroups) {
           findings.push({
             checkId: CHECK_ID,
             severity: "info",
             target: agentId,
             errorCode: "identity-check-unavailable",
-            message: "Canonical channel profile links could not be verified.",
-            details: { identityGroups: unavailable.length },
+            message: `Canonical channel profile links could not be verified for ${unavailable.references} references across ${unavailable.sourceSessions} source sessions.`,
+            details: unavailable,
           });
         }
-        const unusable = [...scan.subjects].filter(
-          ([subject]) => links?.get(subject) === "unusable",
-        );
-        if (unusable.length > 0) {
+        const unusable = summarizeIdentityGroups(scan.subjects, links, "unusable");
+        if (unusable.identityGroups) {
           findings.push({
             checkId: CHECK_ID,
             severity: "warning",
             target: agentId,
             errorCode: "channel-identity-link-unusable",
-            message:
-              "Stored channel identity links point to profiles that cannot be used for attribution.",
+            message: `Stored channel identity links point to unusable profiles for ${unusable.references} references across ${unusable.sourceSessions} source sessions.`,
             fixHint:
               "Inspect the stored profile links through user profile administration before changing them.",
-            details: { identityGroups: unusable.length },
+            details: unusable,
           });
         }
-        const counts = [...scan.subjects]
-          .filter(([subject]) => links?.get(subject) === "unlinked")
-          .map(([, group]) => group.references)
-          .toSorted((a, b) => b - a);
-        if (counts.length > 0) {
-          const references = counts.reduce((sum, count) => sum + count, 0);
+        const unlinked = summarizeIdentityGroups(scan.subjects, links, "unlinked");
+        if (unlinked.identityGroups) {
           findings.push({
             checkId: CHECK_ID,
             severity: "info",
             target: agentId,
             errorCode: "channel-identity-unlinked",
-            message: `${references} private contribution references across ${counts.length} channel identities have no canonical profile link for cross-channel attribution.`,
+            message: `${unlinked.references} private contribution references from ${unlinked.sourceSessions} source sessions across ${unlinked.identityGroups} channel identities have no canonical profile link for cross-channel attribution.`,
             fixHint:
               "If cross-channel attribution is intended, verify the channel account and sender independently and link the verified identity through user profile administration. Rerun Doctor to confirm.",
-            details: { references, identityGroups: counts.length, referencesPerGroup: counts },
+            details: unlinked,
           });
         }
       }

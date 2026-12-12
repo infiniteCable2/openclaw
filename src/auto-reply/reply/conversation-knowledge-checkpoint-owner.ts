@@ -23,6 +23,7 @@ import {
 import { conversationKnowledgeContributionId } from "../../config/sessions/conversation-knowledge-identity.js";
 import { ConversationKnowledgeRootContinuation } from "../../config/sessions/conversation-knowledge-root-cache.js";
 import type { ConversationKnowledgeBranch } from "../../config/sessions/conversation-knowledge-store.js";
+import { renderConversationKnowledgePacketText } from "../../config/sessions/conversation-knowledge.js";
 import { loadSessionEntryForAdmission } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import type { PreparedConversationKnowledgeInitialFrame } from "../../config/sessions/session-initial-context-frame.js";
 import type { SessionParticipantIdentity } from "../../config/sessions/session-participant-identity.js";
@@ -40,6 +41,12 @@ import type {
 import type { PreparedCheckpointContribution } from "./conversation-knowledge-checkpoint-summary.js";
 import { createConversationKnowledgeCheckpointTail } from "./conversation-knowledge-checkpoint-tail.js";
 import { createConversationKnowledgePrefetchOwner } from "./conversation-knowledge-prefetch-owner.js";
+import {
+  beginRootMaterialization,
+  matchPreparedPackets,
+  restoreRootPackets,
+  saveRootPackets,
+} from "./conversation-knowledge-preparation-cache.js";
 import { createConversationKnowledgeSourceCache } from "./conversation-knowledge-source-cache.js";
 
 type InitialFrameMatch = (
@@ -165,6 +172,9 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
     }
     throw new Error("Checkpoint root has no current private broker");
   };
+  let restorePending = true;
+  let lastSavedAt = 0;
+  let modelRetry: { broker: Registration; config: OpenClawConfig } | undefined;
   let currentBroker: Registration | undefined;
   // The caller installs its first proof before native scheduling begins.
   const first = { ...initial };
@@ -192,8 +202,9 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
       dispose();
       sourceCache.clear();
     },
-    async prepare(parentSignal) {
-      frames.beginPreparation();
+    async prepare(parentSignal, _prepareSources, retryOnly) {
+      const preparationStarted = performance.now();
+
       await settle();
       parentSignal.throwIfAborted();
       const selected = selectBroker();
@@ -254,7 +265,43 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
         pendingCleanup.delete(cleanup);
       };
       pendingCleanup.add(cleanup);
+      let materialization: Awaited<ReturnType<typeof beginRootMaterialization>> | undefined;
       try {
+        const acquireModel = async () => {
+          if (!model) {
+            const { acquireConversationKnowledgeCheckpointModel } =
+              await import("./conversation-knowledge-checkpoint-model.js");
+            check();
+            if (retained) {
+              modelRetry = { broker, config };
+            }
+            model = await acquireConversationKnowledgeCheckpointModel({
+              config,
+              agentId: broker.branch.agentId,
+              sessionId: broker.branch.root.sessionId,
+              signal,
+              assertCurrent: check,
+              retainCleanup(release) {
+                releaseModel = release;
+              },
+            });
+          }
+          modelRetry = undefined;
+          planning = { config, value: model.planning };
+          return model;
+        };
+
+        // Retry only the failed model admission until it recovers. Explicit
+        // changes always refresh the root independently of model availability.
+        if (
+          retryOnly &&
+          modelRetry?.broker === broker &&
+          configSnapshotsMatch(modelRetry.config, config)
+        ) {
+          await acquireModel();
+        }
+        modelRetry = undefined;
+        frames.beginPreparation();
         held = await loadSessionEntryForAdmission(
           { ...broker.branch, env: broker.env },
           { signal: authorityLifetime.signal, assertCurrent: assertAuthority },
@@ -402,34 +449,53 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
           // Frame preparation still owns source custody across its awaited reads.
           return await retainFrame(new Map());
         }
-        const acquireModel = async () => {
-          if (!model) {
-            const { acquireConversationKnowledgeCheckpointModel } =
-              await import("./conversation-knowledge-checkpoint-model.js");
-            check();
-            model = await acquireConversationKnowledgeCheckpointModel({
-              config,
-              agentId: broker.branch.agentId,
-              sessionId: broker.branch.root.sessionId,
-              signal,
-              assertCurrent: check,
-              retainCleanup(release) {
-                releaseModel = release;
-              },
-            });
-          }
-          planning = { config, value: model.planning };
-          return model;
-        };
         const maxTailBytes = Math.min(
           4 * 1024 * 1024,
           planning && configSnapshotsMatch(planning.config, config)
             ? planning.value.budget.contextTokenBudget * 32
             : Number.POSITIVE_INFINITY,
         );
+        const scope = {
+          branch: broker.branch,
+          reader: held.databaseClaim.reader,
+          audienceKey,
+          signal,
+          check,
+        };
+        const restored = new Map<string, PreparedRootKnowledgeContribution>();
+        if (!frameTail.size) {
+          materialization = await beginRootMaterialization(scope);
+          const candidates = materialization.cached
+            ? matchPreparedPackets(remaining, materialization.cached)
+            : restorePending
+              ? await restoreRootPackets(scope, remaining)
+              : undefined;
+          if (candidates?.size) {
+            const available = remaining.filter((ref) =>
+              candidates.has(conversationKnowledgeContributionId(ref)),
+            );
+            await sources.verifyAll(
+              available,
+              (reference) => {
+                const contributionId = conversationKnowledgeContributionId(reference);
+                const packet = candidates.get(contributionId)!;
+                restored.set(contributionId, {
+                  reference,
+                  packet,
+                  contributionId,
+                  complete: true,
+                  text: renderConversationKnowledgePacketText(reference, packet.part.text),
+                });
+              },
+              candidates,
+            );
+          }
+          restorePending = false;
+        }
         const contributions: PreparedCheckpointContribution[] = [];
         const selectedContributions = new Map<string, PreparedRootKnowledgeContribution>();
         let unavailableContributions = 0;
+        let sourceReads = 0;
         for (const [index, reference] of remaining.entries()) {
           if (index > 0 && index % 8 === 0) {
             // Cached sources can otherwise keep this quantum entirely in microtasks.
@@ -438,8 +504,13 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
           }
           const id = conversationKnowledgeContributionId(reference);
           let cached = tail.lookup(reference, frameTail, id);
+          const verified = restored.get(id);
+          if (!cached && verified) {
+            cached = tail.put(verified, index, maxTailBytes);
+          }
           if (!cached) {
             const ahead = tail.unpreparedSuccessors(remaining, index, frameTail);
+            sourceReads++;
             const value = await sources.read(reference, false, ahead);
             if (!value) {
               // An unverified original cannot enter coverage, but must not
@@ -466,7 +537,27 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
         if (tail.revision !== loggedProjectionRevision) {
           notify();
         }
-        if (await retainFrame(selectedContributions)) {
+        const repair = await retainFrame(selectedContributions);
+        materialization?.finish(retained ? selectedContributions.values() : undefined);
+        // Persist after publication. A missed suffix is hydrated normally at restart.
+        if (retained && sourceReads && (!lastSavedAt || Date.now() - lastSavedAt >= 60_000)) {
+          lastSavedAt = Date.now();
+          await saveRootPackets(scope, selectedContributions.values());
+        }
+        if (log.isEnabled("debug")) {
+          log.debug("Related-history root preparation pass", {
+            rootHash: redactIdentifier(JSON.stringify([broker.branch.agentId, broker.branch.root])),
+            elapsedMs: Math.round(performance.now() - preparationStarted),
+            selectedCount: remaining.length,
+            sourceReads,
+            restoredCount: restored.size,
+            unavailableContributions,
+            hasCheckpoint: Boolean(previous),
+            publishedFrame: retained,
+            repair,
+          });
+        }
+        if (repair) {
           // Only a disproven, still-current cache value schedules one repair
           // quantum. Unavailable originals wait for native source notifications.
           return true;
@@ -586,6 +677,7 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
         }
         throw error;
       } finally {
+        materialization?.finish();
         try {
           await cleanup();
         } finally {
