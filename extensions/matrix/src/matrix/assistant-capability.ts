@@ -19,6 +19,7 @@ export async function resolveMatrixAssistantCapabilityRoute(params: {
   senderId: string;
   agentId: string;
   expectedSessionKey?: string;
+  threadId?: string;
   audience: { assertCurrent(): void };
 }) {
   const { cfg, accountId, roomId, senderId, agentId, audience } = params;
@@ -32,6 +33,7 @@ export async function resolveMatrixAssistantCapabilityRoute(params: {
     roomId,
     senderId,
     isDirectMessage: true,
+    threadId: params.threadId,
     dmSessionScope: account.dm?.sessionScope,
     resolveAgentRoute: params.runtime.channel.routing.resolveAgentRoute,
   });
@@ -95,6 +97,7 @@ export function registerMatrixAssistantCapability(params: {
   accountId: string;
   currentConfig(): CoreConfig;
   signal: AbortSignal;
+  progress?: boolean;
   resolveRoute(
     roomId: string,
     userId: string,
@@ -147,7 +150,13 @@ export function registerMatrixAssistantCapability(params: {
           ...request,
           kind: "response",
           assistant: true,
-          ...(route.discloseAgentId ? { agent_id: agentId, ordered_input_v1: true } : {}),
+          ...(route.discloseAgentId
+            ? {
+                agent_id: agentId,
+                ordered_input_v1: true,
+                ...(params.progress ? { progress_v1: true } : {}),
+              }
+            : {}),
         },
         assertCurrent,
       );

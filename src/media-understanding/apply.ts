@@ -46,6 +46,7 @@ const EMPTY_VOICE_NOTE_PLACEHOLDER =
 const SELF_SERVE_CONTEXT_FIELDS = ["Body", "BodyForAgent", "agentText"] as const;
 
 export async function applyMediaUnderstanding(params: {
+  onMediaActivity?: (kind: "stt") => (outcome: "completed" | "failed") => void;
   ctx: MsgContext;
   cfg: OpenClawConfig;
   agentId?: string;
@@ -109,9 +110,20 @@ export async function applyMediaUnderstanding(params: {
           activeModel: params.activeModel,
           execution: params.execution,
         };
+        const settle =
+          capability === "audio" &&
+          media.some((m) => m.kind === "audio" && !m.transcribed) &&
+          cfg.tools?.media?.audio?.enabled !== false
+            ? params.onMediaActivity?.("stt")
+            : undefined;
         try {
-          return await runCapability(request);
+          const result = await runCapability(request);
+          settle?.(
+            result.outputs.some((o) => o.kind === "audio.transcription") ? "completed" : "failed",
+          );
+          return result;
         } catch (err) {
+          settle?.("failed");
           if (shouldLogVerbose()) {
             logVerbose(`Media understanding task failed: ${String(err)}`);
           }

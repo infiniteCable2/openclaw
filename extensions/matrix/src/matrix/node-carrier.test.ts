@@ -154,6 +154,22 @@ describe("Matrix Node carrier", () => {
       {},
     );
     const receive = vi.fn();
+    const progress = vi.fn();
+    const stop = facade.subscribeProgress(progress);
+    const subscription = {
+      v: 1,
+      room_id: address.room_id,
+      subscription_id: "a".repeat(32),
+      kind: "subscribe",
+    };
+    for (const listener of listeners) {
+      for (const verified of [false, true]) {
+        const event = envelope(subscription, verified);
+        listener({ ...event, message: { ...event.message, type: "io.openclaw.progress.v1" } });
+      }
+    }
+    expect(progress.mock.calls).toEqual([[peer, subscription]]);
+    stop();
     const unsubscribe = facade.subscribeOperator(receive);
     for (const listener of listeners) {
       listener(envelope(open));

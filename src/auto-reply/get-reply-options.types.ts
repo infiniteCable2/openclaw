@@ -252,6 +252,7 @@ export type GetReplyOptions = {
    * Notifies when an agent run starts. Return "reply-dispatch" synchronously to accept
    * completion ownership offered in options; all other legacy callback results are ignored.
    */
+  onMediaActivity?: (kind: "stt" | "tts") => (outcome: "completed" | "failed") => void;
   onAgentRunStart?: (
     runId: string,
     executionIdentityToken?: ExecutionIdentityAdmissionToken,
@@ -378,6 +379,9 @@ export type GetReplyOptions = {
   ) => Promise<ProgressCallbackResult> | ProgressCallbackResult;
   /** Called when a tool phase starts/updates, before summary payloads are emitted. */
   onToolStart?: (payload: {
+    hideFromChannelProgress?: boolean;
+    suppressChannelProgress?: boolean;
+    suppressDurableProgress?: true;
     itemId?: string;
     toolCallId?: string;
     name?: string;
@@ -387,6 +391,7 @@ export type GetReplyOptions = {
   }) => Promise<ProgressCallbackResult> | ProgressCallbackResult;
   /** Called when a concrete work item starts, updates, or completes. */
   onItemEvent?: (payload: {
+    waitKind?: "retry" | "slot" | "response";
     itemId?: string;
     toolCallId?: string;
     kind?: string;

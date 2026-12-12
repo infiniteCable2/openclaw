@@ -13,6 +13,12 @@ import {
   readMatrixOperatorCarrierMessage,
   type MatrixNodeCarrierMessage,
 } from "../node-carrier-wire.js";
+import {
+  PROGRESS_EVENT,
+  readProgressSubscription,
+  type LiveProgress,
+  type Subscription,
+} from "../progress-wire.js";
 import { withMatrixSendCurrentness } from "./send-currentness.js";
 
 export type MatrixNodePeer = {
@@ -80,7 +86,7 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
   async function send(
     eventType: string,
     peer: MatrixNodePeer,
-    message: MatrixNodeCarrierMessage | MatrixAssistantCapabilityResponse,
+    message: MatrixNodeCarrierMessage | MatrixAssistantCapabilityResponse | LiveProgress,
     assertCurrent: () => void,
   ): Promise<void> {
     await withMatrixSendCurrentness(owner, assertCurrent, async () => {
@@ -125,10 +131,14 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
 
   return {
     async hasSinglePersonalRecipient(roomId: string, peer: MatrixNodePeer) {
-      if (!this.isEncryptedDirectRoom(roomId, peer.userId)) return false;
+      if (!this.isEncryptedDirectRoom(roomId, peer.userId)) {
+        return false;
+      }
       const crypto = client.getCrypto();
       const self = client.getUserId();
-      if (!crypto || !self) return false;
+      if (!crypto || !self) {
+        return false;
+      }
       const inventory = await crypto.getUserDeviceInfo([self, peer.userId], true);
       const personal = [...(inventory.get(peer.userId)?.values() ?? [])];
       const own = [...(inventory.get(self)?.values() ?? [])];
@@ -146,10 +156,18 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
     },
     async verifiedPeer(userId: string, deviceId: string): Promise<MatrixNodePeer | undefined> {
       const crypto = client.getCrypto();
-      if (!crypto) return undefined;
-      const device = (await crypto.getUserDeviceInfo([userId], true)).get(userId)?.get(deviceId);
-      if (!device || device.dehydrated || device.userId !== userId || device.deviceId !== deviceId)
+      if (!crypto) {
         return undefined;
+      }
+      const device = (await crypto.getUserDeviceInfo([userId], true)).get(userId)?.get(deviceId);
+      if (
+        !device ||
+        device.dehydrated ||
+        device.userId !== userId ||
+        device.deviceId !== deviceId
+      ) {
+        return undefined;
+      }
       const key = device.getIdentityKey();
       const status = await crypto.getDeviceVerificationStatus(userId, deviceId);
       return key && status?.isVerified() ? { userId, deviceId, deviceKey: key } : undefined;
@@ -189,9 +207,23 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
       message: MatrixNodeCarrierMessage,
       assertCurrent: () => void,
     ) {
-      if (!readMatrixOperatorCarrierMessage(message))
+      if (!readMatrixOperatorCarrierMessage(message)) {
         throw new Error("Invalid Matrix operator envelope");
+      }
       return send(MATRIX_OPERATOR_CARRIER_EVENT, peer, message, assertCurrent);
+    },
+    subscribeProgress(listener: (peer: MatrixNodePeer, message: Subscription) => void) {
+      const remove = subscribe(
+        (payload) =>
+          readVerifiedMatrixDeviceEvent(payload, PROGRESS_EVENT, readProgressSubscription),
+        listener,
+      );
+      return () => {
+        remove();
+      };
+    },
+    sendProgress(peer: MatrixNodePeer, message: LiveProgress, assertCurrent: () => void) {
+      return send(PROGRESS_EVENT, peer, message, assertCurrent);
     },
     subscribeAssistantCapability(
       listener: (peer: MatrixNodePeer, message: MatrixAssistantCapabilityRequest) => void,

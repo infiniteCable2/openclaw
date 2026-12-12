@@ -71,6 +71,7 @@ export function createAgentRunEventHandler(params: {
     await deliverNotice(noticePayload, deliver, label);
   };
 
+  let questionPending = false;
   return async (evt) => {
     params.turn.replyOperation?.recordActivity();
     params.lifecycleBackstop.note(evt);
@@ -84,6 +85,20 @@ export function createAgentRunEventHandler(params: {
       params.notifyAgentRunStart(evt.transcriptStart);
     }
     if (!shouldSuppressProgressAfterMessageToolDelivery()) {
+      if (evt.stream === "execution" && params.turn.opts?.onItemEvent) {
+        const wait = asOptionalObjectRecord(evt.data.wait);
+        const waiting = evt.data.state === "waiting" && wait?.kind === "user_input";
+        if (waiting || questionPending) {
+          questionPending = waiting;
+          await params.turn.opts.onItemEvent({
+            kind: "question",
+            itemId: "execution-question",
+            phase: waiting ? "start" : "end",
+            status: waiting ? "waiting" : "unknown",
+            suppressDurableProgress: true,
+          });
+        }
+      }
       const status = evt.stream === "run_status";
       const { phase, reason } = evt.data;
       // Fixed copy: retry messages carry countdowns that go stale on a channel card.
@@ -116,6 +131,16 @@ export function createAgentRunEventHandler(params: {
         await params.turn.opts?.onItemEvent?.({
           itemId: "model-wait",
           kind: "model-wait",
+          ...(progressText
+            ? {
+                waitKind:
+                  phase === "retrying"
+                    ? ("retry" as const)
+                    : reason === "slot"
+                      ? ("slot" as const)
+                      : ("response" as const),
+              }
+            : {}),
           suppressDurableProgress: true,
           phase: progressText ? "update" : "end",
           ...(progressText ? { progressText } : {}),
@@ -142,6 +167,9 @@ export function createAgentRunEventHandler(params: {
       }
       if (phase === "start" || phase === "update") {
         const toolStartProgressPromise = params.turn.opts?.onToolStart?.({
+          ...(evt.data.hideFromChannelProgress === true ? { hideFromChannelProgress: true } : {}),
+          ...(evt.data.suppressChannelProgress === true ? { suppressChannelProgress: true } : {}),
+          ...(evt.data.suppressDurableProgress === true ? { suppressDurableProgress: true } : {}),
           itemId: readStringValue(evt.data.itemId),
           toolCallId: readStringValue(evt.data.toolCallId),
           name,
@@ -192,6 +220,7 @@ export function createAgentRunEventHandler(params: {
         title: readStringValue(evt.data.title),
         phase: itemPhase,
         status: itemStatus,
+        ...(evt.data.suppressDurableProgress === true ? { suppressDurableProgress: true } : {}),
         ...(evt.data.hideFromChannelProgress === true ? { hideFromChannelProgress: true } : {}),
         ...(evt.data.suppressChannelProgress === true ? { suppressChannelProgress: true } : {}),
         ...(itemToolCallId ? { toolCallId: itemToolCallId } : {}),

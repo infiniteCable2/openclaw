@@ -133,12 +133,17 @@ async function observeEntries(expectedVoice: boolean): Promise<void> {
   expect(command?.shouldContinue).toBe(false);
   await assertStoredAudio(command?.reply?.mediaUrl);
 
+  const settle = vi.fn();
+  const onMediaActivity = vi.fn(() => settle);
   const automatic = await maybeApplyTtsToPayload({
+    onMediaActivity,
     payload: { text: SPOKEN },
     cfg,
     channel: CHANNEL,
     kind: "final",
   });
+  expect(onMediaActivity).toHaveBeenCalledExactlyOnceWith("tts");
+  expect(settle).toHaveBeenCalledExactlyOnceWith("completed");
   await assertStoredAudio(automatic.mediaUrl);
 
   expect(requests).toHaveLength(4);

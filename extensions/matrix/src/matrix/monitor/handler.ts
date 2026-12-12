@@ -16,6 +16,7 @@ import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/secur
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { prepareMatrixReplyPayload } from "../../outbound.js";
 import { isPollEventType } from "../poll-types.js";
+import { beginMatrixProgress, type MatrixProgressTurn } from "../progress.js";
 import type { LocationMessageEventContent } from "../sdk.js";
 import { RelationType } from "../send/types.js";
 import { normalizeMatrixUserId } from "./allowlist.js";
@@ -100,6 +101,8 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
     event: MatrixRawEvent,
     lifecycle: MatrixIngressDeliveryLifecycle,
   ) => {
+    const activity: { turn?: MatrixProgressTurn } = {};
+    let completion: "completed" | "failed" | "cancelled" = "cancelled";
     let draftControllerRef: Awaited<ReturnType<typeof createMatrixDraftController>> | undefined;
     try {
       const eventType = event.type;
@@ -206,6 +209,13 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         return await resolveMatrixIngressContent({
           ...ingressContext,
           onOrderedStop,
+          beginProgress: (request) =>
+            (activity.turn ??= beginMatrixProgress(client, {
+              ...request,
+              roomId,
+              senderId,
+              accountId,
+            })),
           previous: lifecycle.previous,
           abortSignal: lifecycle.abortSignal,
           params: paramsLocal,
@@ -327,7 +337,9 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       const hasVideoNote = ctxPayload.media?.some(
         (part) => part.kind === "video" && part.purpose === "communication",
       );
+      const progress = activity.turn;
       const videoNoteReply = createMatrixVideoNoteReply({
+        progress,
         core,
         cfg,
         agentId: _route.agentId,
@@ -340,6 +352,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
           logger.warn(`matrix video-note reply unavailable; using standard reply (stage=${stage})`),
       });
       const allowProviderPreview =
+        !progress &&
         !videoNoteReply &&
         !(
           (hookRunner?.hasHooks("reply_payload_sending") ?? false) ||
@@ -361,6 +374,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       const { draftStream } = draftController;
       draftControllerRef = draftController;
       const replyDispatcher = createMatrixReplyDispatcher({
+        progress,
         cfg,
         prefixOptions,
         humanDelay: resolveHumanDelayConfig(cfg, _route.agentId),
@@ -532,11 +546,12 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
                 ? draftController.resetDraftDeliveryState
                 : undefined,
               ...draftController.buildPreviewToolProgressReplyOptions(),
+              ...progress?.callbacks,
               // Explicitly configured rooms classify as channels even when used as private chats.
               // The opt-in follows the routed agent, not Matrix's DM classification.
               commentaryPayloadsEnabled:
                 eventType === EventType.RoomMessage &&
-                event.content.msgtype === "m.text" &&
+                (event.content.msgtype === "m.text" || Boolean(progress)) &&
                 (params.accountConfig ?? cfg.channels?.matrix)?.commentaryAgentIds?.includes(
                   _route.agentId,
                 ) === true,
@@ -559,6 +574,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         : !queuedFinal && replyDispatcher.nonFinalReplyDeliveryFailed()
           ? "non-final"
           : undefined;
+      completion = failedDeliveryKind ? "failed" : progress?.accepted() ? "completed" : "cancelled";
       if (failedDeliveryKind) {
         logVerboseMessage(
           `matrix: ${failedDeliveryKind} reply delivery failed room=${roomId} id=${messageId}; turn already adopted`,
@@ -585,6 +601,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         `matrix: delivered ${finalCount} reply${finalCount === 1 ? "" : "ies"} to ${replyTarget}`,
       );
     } catch (err) {
+      completion = lifecycle.abortSignal?.aborted ? "cancelled" : "failed";
       const draftController = draftControllerRef;
       if (draftController?.draftStream?.eventId()) {
         // A Matrix-accepted preview is the only visible reply after an abort.
@@ -593,6 +610,9 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       runtime.error?.(`matrix handler failed: ${String(err)}`);
       throw err;
     } finally {
+      if (!activity.turn?.isQueued() || completion === "failed") {
+        activity.turn?.finish(completion);
+      }
       // Stop the draft stream timer so partial drafts don't leak if the
       // model run throws or times out mid-stream.
       const draftStream = draftControllerRef?.draftStream;

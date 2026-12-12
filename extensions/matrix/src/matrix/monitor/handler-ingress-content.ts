@@ -13,6 +13,7 @@ import {
   resolveMatrixMessageAttachment,
 } from "../media-text.js";
 import { fetchMatrixPollSnapshot, type MatrixPollSnapshot } from "../poll-summary.js";
+import { hasProgressSubscriber, type MatrixProgressTurn } from "../progress.js";
 import { getMatrixEventProjection } from "../sdk/event-helpers.js";
 import { isMatrixVideoNote, MATRIX_VIDEO_NOTE } from "../video-note.js";
 import { resolveMatrixMonitorCommandAccess } from "./access-state.js";
@@ -46,8 +47,14 @@ import {
 import { createRoomHistoryTracker, type HistoryEntry } from "./room-history.js";
 import { resolveMatrixInboundRouteAsync } from "./route.js";
 import type { MatrixRawEvent } from "./types.js";
-
 export async function resolveMatrixIngressContent(config: {
+  beginProgress?: (params: {
+    sessionKey: string;
+    agentId: string;
+    threadId?: string;
+    eventId: string;
+    assertSource?: () => void;
+  }) => MatrixProgressTurn | undefined;
   onOrderedStop?: OrderedInputStop;
   previous?: { attempts: number; lastError?: string };
   abortSignal?: AbortSignal;
@@ -267,31 +274,69 @@ export async function resolveMatrixIngressContent(config: {
       },
     } as const;
   }
+  const subscribed =
+    config.beginProgress &&
+    hasProgressSubscriber(client, { accountId, agentId: _route.agentId, senderId, roomId });
+  const progressProof =
+    personalRoom ??
+    (subscribed && !isDirectMessage && access.exactRoom
+      ? await prepareOrderedAssistantRoom({
+          handler,
+          roomId,
+          senderId,
+          event,
+          threadId: thread.threadId,
+          route: inboundRoute,
+        }).catch(() => undefined)
+      : undefined);
+  const verified =
+    subscribed &&
+    (progressProof ||
+      (isDirectMessage &&
+        (await client.getVerifiedMessageDeviceId(roomId, event).catch(() => undefined))));
+  const activity =
+    verified &&
+    !inboundRoute.pluginId &&
+    !_configuredBinding &&
+    !_runtimeBindingId &&
+    inboundRoute.bindingOwnerAvailable
+      ? config.beginProgress?.({
+          sessionKey: _route.sessionKey,
+          agentId: _route.agentId,
+          threadId: thread.threadId,
+          eventId: messageId,
+          assertSource: progressProof?.assertCurrent,
+        })
+      : undefined;
+  const transcribe = <T>(fn: () => Promise<T>) => (activity ? activity.transcribe(fn) : fn());
   if (shouldRunMatrixAudioPreflight) {
     preflightMedia = await downloadMedia(preflightAudioMediaUrl);
     if (preflightMedia) {
-      preflightAudioTranscript = await matrixPreflightAudio.resolve({
-        request: {
-          ctx: {
-            media: [
-              {
-                path: preflightMedia.path,
-                contentType: preflightMedia.contentType,
-                speechInput: isMatrixVoiceMessageContent(content),
-              },
-            ],
-            Provider: "matrix",
-            Surface: "matrix",
-            OriginatingChannel: "matrix",
-            OriginatingTo: `room:${roomId}`,
-            AccountId: accountId,
-            MessageThreadId: thread.threadId,
-            ChatType: isDirectMessage ? "direct" : "channel",
-            SessionKey: _route.sessionKey,
+      const audio = preflightMedia;
+      preflightAudioTranscript = await transcribe(() =>
+        matrixPreflightAudio.resolve({
+          request: {
+            ctx: {
+              media: [
+                {
+                  path: audio.path,
+                  contentType: audio.contentType,
+                  speechInput: isMatrixVoiceMessageContent(content),
+                },
+              ],
+              Provider: "matrix",
+              Surface: "matrix",
+              OriginatingChannel: "matrix",
+              OriginatingTo: `room:${roomId}`,
+              AccountId: accountId,
+              MessageThreadId: thread.threadId,
+              ChatType: isDirectMessage ? "direct" : "channel",
+              SessionKey: _route.sessionKey,
+            },
+            cfg,
           },
-          cfg,
-        },
-      });
+        }),
+      );
     }
   }
   const agentMentionRegexes = core.channel.mentions.buildMentionRegexes(cfg, _route.agentId, {
@@ -461,13 +506,19 @@ export async function resolveMatrixIngressContent(config: {
   const transcribeVideo =
     audience && (isDirectMessage || personalRoom) && isMatrixAudioMediaEnabled(cfg)
       ? (buffer: Buffer) =>
-          transcribeVideoSpeechTrack({
-            buffer,
-            cfg,
-            agentId: _route.agentId,
-            scopeContext: { channel: "matrix", chatType: "direct", sessionKey: _route.sessionKey },
-            signal: config.abortSignal,
-          })
+          transcribe(() =>
+            transcribeVideoSpeechTrack({
+              buffer,
+              cfg,
+              agentId: _route.agentId,
+              scopeContext: {
+                channel: "matrix",
+                chatType: "direct",
+                sessionKey: _route.sessionKey,
+              },
+              signal: config.abortSignal,
+            }),
+          )
       : undefined;
   let videoSpeechUnavailable = false;
   if (singleVideoNote && media?.buffer && transcribeVideo) {
@@ -496,18 +547,20 @@ export async function resolveMatrixIngressContent(config: {
         transcribeVideo,
         transcribe: (mediaPath, mediaContentType) =>
           isMatrixAudioMediaEnabled(cfg)
-            ? resolveMatrixPreflightAudioTranscript({
-                mediaPath,
-                mediaContentType,
-                speechInput: true,
-                cfg,
-                accountId,
-                abortSignal: config.abortSignal,
-                chatType: "direct",
-                originatingTo: `room:${roomId}`,
-                messageThreadId: thread.threadId,
-                sessionKey: _route.sessionKey,
-              })
+            ? transcribe(() =>
+                resolveMatrixPreflightAudioTranscript({
+                  mediaPath,
+                  mediaContentType,
+                  speechInput: true,
+                  cfg,
+                  accountId,
+                  abortSignal: config.abortSignal,
+                  chatType: "direct",
+                  originatingTo: `room:${roomId}`,
+                  messageThreadId: thread.threadId,
+                  sessionKey: _route.sessionKey,
+                }),
+              )
             : Promise.resolve(undefined),
       })
     : undefined;

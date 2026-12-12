@@ -80,6 +80,7 @@ export type MatrixSendResult = {
 };
 
 export type MatrixSendOpts = {
+  activity?: ReturnType<import("../progress.js").MatrixProgressTurn["attachment"]>;
   cfg: CoreConfig;
   client?: import("../sdk.js").MatrixClient;
   mediaUrl?: string;

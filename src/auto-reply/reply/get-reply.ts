@@ -443,6 +443,7 @@ async function resolveReplyFromConfig(
       // still need host extraction. Only explicitly configured STT runs when locked.
       const mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
         applyMediaUnderstandingIfNeeded({
+          onMediaActivity: optsWithSkillFilter?.onMediaActivity,
           ctx: finalized,
           recordAudioApiKeyFailures:
             optsWithSkillFilter?.userTurnTranscriptRecorder?.recordAudioApiKeyFailures,

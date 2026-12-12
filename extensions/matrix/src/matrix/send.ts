@@ -353,25 +353,40 @@ export async function sendMessageMatrix(
       const acceptedContents: string[] = [];
       let lastMessageId = "";
       for (const planned of plannedEvents) {
-        const eventId = await client.sendMessage(
-          roomId,
-          planned.content,
-          planned.transactionId || undefined,
-          durableIdentity
-            ? async (dispatch) => {
-                await persistMatrixDeliveryPlan({
-                  identity: durableIdentity,
-                  accountId: opts.accountId,
-                  roomId,
-                  transactionScopeId: transactionScopeId!,
-                  wireEventType: dispatch.eventType,
-                  events: plannedEvents,
-                  dispatch,
-                });
-                await opts.onPlatformSendDispatch?.();
-              }
-            : opts.onPlatformSendDispatch,
-        );
+        const activity = opts.activity;
+        const settle = activity?.sending();
+        const extra =
+          wireEventType === "m.room.encrypted" && !storedPlan && activity
+            ? await activity.prepare(roomId, threadId ?? undefined).catch(() => undefined)
+            : undefined;
+        const eventId = await client
+          .sendMessage(
+            roomId,
+            withMatrixExtraContentFields(planned.content, extra),
+            planned.transactionId || undefined,
+            durableIdentity
+              ? async (dispatch) => {
+                  await persistMatrixDeliveryPlan({
+                    identity: durableIdentity,
+                    accountId: opts.accountId,
+                    roomId,
+                    transactionScopeId: transactionScopeId!,
+                    wireEventType: dispatch.eventType,
+                    events: plannedEvents,
+                    dispatch,
+                  });
+                  await opts.onPlatformSendDispatch?.();
+                }
+              : opts.onPlatformSendDispatch,
+          )
+          .catch((error: unknown) => {
+            settle?.("failed");
+            throw error;
+          });
+        settle?.(eventId ? "completed" : "failed");
+        if (eventId) {
+          activity?.accepted(eventId);
+        }
         lastMessageId = eventId || lastMessageId;
         if (!eventId) {
           continue;

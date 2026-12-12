@@ -212,9 +212,9 @@ function personalRoomFixture(mode: string) {
     client: {
       getVerifiedMessageDeviceId: async () => (mode === "unverified-device" ? undefined : "TEST"),
       createNodeCarrier: () =>
-        ({ isEncryptedDirectRoom: () => true }) as ReturnType<
-          NonNullable<NonNullable<HarnessOptions["client"]>["createNodeCarrier"]>
-        >,
+        ({
+          isEncryptedDirectRoom: (_roomId: string, _userId: string): boolean => true,
+        }) as ReturnType<NonNullable<NonNullable<HarnessOptions["client"]>["createNodeCarrier"]>>,
     },
     resolveAgentRoute,
   });
@@ -237,6 +237,76 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     installMatrixMonitorTestRuntime();
   });
 
+  it.each([true, false])(
+    "tracks verified voice ingress independently of previews (verified=%s)",
+    async (verified) => {
+      const { registerProgress } = await import("../progress.js");
+      const roomId = "!room:example.org";
+      const peer = { userId: "@frank:matrix.example.org", deviceId: "device", deviceKey: "key" };
+      const cfg = {
+        channels: {
+          matrix: {
+            homeserver: "https://example.org",
+            userId: "@bot:example.org",
+            rtc: { enabled: true, admissions: [{ roomId, userId: peer.userId, agentId: "ops" }] },
+          },
+        },
+      };
+      const sent: unknown[] = [];
+      let enabled = false;
+      const f = setup(false, {
+        accountId: "default",
+        streaming: "off",
+        client: { getVerifiedMessageDeviceId: async () => (verified ? "device" : undefined) },
+        dispatchInboundMessage: async ({ replyOptions }) => {
+          enabled = Boolean(replyOptions?.onToolStart);
+          return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+        },
+      });
+      const hub = registerProgress(f.owner, {
+        accountId: "default",
+        currentConfig: () => cfg,
+        signal: new AbortController().signal,
+        resolveRoute: async () => ({ discloseAgentId: true }),
+        preparePrivateAudience: async () => ({ assertCurrent() {} }),
+        client: {
+          isEncryptedDirectRoom: () => true,
+          verifiedPeer: async () => peer,
+          subscribeProgress(fn) {
+            fn(peer, { v: 1, kind: "subscribe", room_id: roomId, subscription_id: "a".repeat(32) });
+            return () => {};
+          },
+          async sendProgress(_peer, state, check) {
+            check();
+            sent.push(state);
+          },
+        },
+      });
+      try {
+        await vi.waitFor(() =>
+          expect(
+            hub.has({ roomId, agentId: "ops", senderId: peer.userId, accountId: "default" }),
+          ).toBe(true),
+        );
+        transcribe.mockResolvedValue("hello");
+        await f.voice({ "org.matrix.msc3245.voice": {} });
+        expect(enabled).toBe(verified);
+        if (verified) {
+          await vi.waitFor(() =>
+            expect(sent.at(-1)).toMatchObject({
+              request_event_id: "$audio1",
+              state: "cancelled",
+              steps: [{ kind: "stt", state: "completed" }],
+            }),
+          );
+        } else {
+          expect(sent).toHaveLength(0);
+        }
+      } finally {
+        hub.dispose();
+      }
+    },
+  );
   it.each([false, true])(
     "retains native voice-note and speech intent through preflight (voice=%s)",
     async (voice) => {
@@ -350,6 +420,9 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
       expect(f.runPrepared).toHaveBeenCalledOnce();
       const [fact] = f.context().media!;
       const marked = marker !== null && typeof marker === "object" && !Array.isArray(marker);
+      if (!fact) {
+        throw new Error("Missing video attachment");
+      }
       expect(fact.purpose).toBe(marked ? "communication" : undefined);
       expect(fact.voiceMessage).toBe(false);
       expect(transcribe).not.toHaveBeenCalled();
@@ -430,7 +503,9 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
       });
       event.makeEncrypted("m.room.encrypted", { algorithm: "m.megolm.v1.aes-sha2" }, "curve", "ed");
       download.mockImplementation(async () => {
-        if (mode === "config-replaced") replaceConfig();
+        if (mode === "config-replaced") {
+          replaceConfig();
+        }
         return {
           path: "/tmp/ordered-room.png",
           sizeBytes: 4,
@@ -439,8 +514,11 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
         };
       });
       const handled = f.handler(room, matrixEventToRaw(event));
-      if (mode === "config-replaced") await expect(handled).rejects.toThrow("proof expired");
-      else await handled;
+      if (mode === "config-replaced") {
+        await expect(handled).rejects.toThrow("proof expired");
+      } else {
+        await handled;
+      }
       expect(f.runPrepared).toHaveBeenCalledTimes(mode === "admitted" ? 1 : 0);
       expect(download).toHaveBeenCalledTimes(
         mode === "admitted" || mode === "config-replaced" ? 1 : 0,

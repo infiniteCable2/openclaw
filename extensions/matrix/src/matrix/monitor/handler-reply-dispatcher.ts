@@ -28,6 +28,7 @@ import { stripReasoningTagsFromText } from "openclaw/plugin-sdk/text-chunking";
 import { resolveMatrixExtraContent } from "../../outbound.js";
 import { getMatrixRuntime } from "../../runtime.js";
 import type { CoreConfig, MatrixStreamingMode, ReplyToMode } from "../../types.js";
+import type { MatrixProgressTurn } from "../progress.js";
 import type { MatrixClient } from "../sdk.js";
 import { sendMessageMatrix } from "../send.js";
 import { MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY, type MatrixSendResult } from "../send/types.js";
@@ -95,6 +96,7 @@ function resolveVisibleMatrixReplyText(text?: string): string | undefined {
 }
 
 export function createMatrixReplyDispatcher(config: {
+  progress?: MatrixProgressTurn;
   cfg: CoreConfig;
   prefixOptions: Omit<ReturnType<typeof createReplyPrefixOptions>, "onModelSelected">;
   humanDelay: ReturnType<
@@ -136,6 +138,10 @@ export function createMatrixReplyDispatcher(config: {
   const progressDraftStreaming = streaming === "progress";
   // Tool, block, and final payloads are delivered separately but share one first-reply slot.
   let hasReplied = false;
+  const sendProgress = (reply: ReplyPayload, kind: string) => {
+    const attachment = config.progress?.attachment(reply, kind);
+    return attachment ? { activity: attachment } : {};
+  };
   const resolveReplyTargets = (reply: ReplyPayload) => {
     const explicitReplyToId =
       reply.replyToTag || reply.replyToCurrent ? reply.replyToId?.trim() : undefined;
@@ -163,6 +169,7 @@ export function createMatrixReplyDispatcher(config: {
     const send: typeof sendMessageMatrix = async (to, text, options) =>
       await sendMessageMatrix(to, text, {
         ...options,
+        ...sendProgress(payload, info.kind),
         client,
         mediaLocalRoots: options.mediaLocalRoots ?? mediaLocalRoots,
         replyToId,
@@ -181,7 +188,10 @@ export function createMatrixReplyDispatcher(config: {
       threadId: threadTarget,
     };
   };
-  const deliverPayload = async (reply: ReplyPayload): Promise<MatrixReplyDeliveryResult> => {
+  const deliverPayload = async (
+    reply: ReplyPayload,
+    kind = "final",
+  ): Promise<MatrixReplyDeliveryResult> => {
     const core = getMatrixRuntime();
     const logVerbose = (message: string) => {
       if (core.logging.shouldLogVerbose()) {
@@ -232,6 +242,7 @@ export function createMatrixReplyDispatcher(config: {
           fallbackReplyToId,
           threadId: threadTarget,
           accountId,
+          ...sendProgress(reply, kind),
           extraContent: index === 0 ? extraContent : undefined,
           onDeliveryResult,
         });
@@ -400,6 +411,7 @@ export function createMatrixReplyDispatcher(config: {
             }
             return await deliverPayload(
               normalPayload === payload ? fallbackPayload : normalPayload,
+              info.kind,
             );
           },
         });

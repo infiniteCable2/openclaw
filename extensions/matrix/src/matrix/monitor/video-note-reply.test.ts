@@ -48,6 +48,37 @@ function setup() {
 }
 afterEach(() => vi.unstubAllGlobals());
 describe("personal Matrix avatar reply", () => {
+  it.each([true, false])(
+    "tracks actual speech and render through fallback (success=%s)",
+    async (success) => {
+      const { params, post } = setup();
+      const { createProgressTurn } = await import("../progress.js");
+      const progress = createProgressTurn(
+        {
+          accountId: "main",
+          agentId: "assistant",
+          roomId: "!room:example",
+          senderId: source.senderId,
+          eventId: "$in",
+          sessionKey: "session",
+        },
+        () => {},
+        async () => () => {},
+      );
+      if (!success) {
+        post.mockRejectedValueOnce(new Error("private failure"));
+      }
+      const prepare = createMatrixVideoNoteReply({ ...params, progress })!;
+      const payload = await prepare({ text: "Answer." }, "final");
+      expect(Boolean(payload.videoAsNote)).toBe(success);
+      expect(progress.snapshot().steps).toMatchObject([
+        { kind: "tts", state: "completed" },
+        { kind: "render", state: success ? "completed" : "failed" },
+      ]);
+      const content = await progress.attachment(payload, "final")?.prepare("!room:example");
+      expect(content?.["io.openclaw.progress.v1"]?.steps).toHaveLength(2);
+    },
+  );
   it("requires the marked input, a current private audience, and the exact per-agent source", () => {
     const { params, synthesize } = setup();
     for (const override of [
@@ -99,7 +130,7 @@ describe("personal Matrix avatar reply", () => {
       expect.objectContaining({ timeoutMs: expect.anything() }),
     ]);
     expect(post).toHaveBeenCalledTimes(1);
-    const [url, request] = post.mock.calls[0];
+    const [url, request] = post.mock.calls[0] ?? [];
     expect(url).toBe("http://127.0.0.1:8016/v1/video/render");
     expect(request.redirect).toBe("error");
     const headerEnd = 4 + request.body.readUInt32BE();

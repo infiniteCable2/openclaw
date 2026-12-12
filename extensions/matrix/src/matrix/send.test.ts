@@ -406,6 +406,57 @@ function makeAacTimingFixture(mediaTicks: number, edits: readonly (number | unde
 }
 
 describe("sendMessageMatrix media", () => {
+  it.each(["audio", "video"] as const)(
+    "attaches one encrypted activity summary to %s before the text mirror",
+    async (kind) => {
+      ({ client, sendMessage, uploadContent } = makeEncryptedMediaClient());
+      sendMessage.mockResolvedValueOnce("$media").mockResolvedValueOnce("$text");
+      const { createProgressTurn } = await import("./progress.js");
+      const turn = createProgressTurn(
+        {
+          eventId: "$input",
+          roomId: "!room:example",
+          senderId: "@user:example",
+          sessionKey: "private",
+          agentId: "assistant",
+          accountId: "default",
+        },
+        () => {},
+        async () => () => {},
+      );
+      turn.start("tts")("completed");
+      if (kind === "video") {
+        turn.start("render")("completed");
+      }
+      loadOutboundMediaFromUrlMock.mockResolvedValueOnce({
+        buffer: Buffer.from("test"),
+        fileName: "clip.mp4",
+        contentType: kind + "/mp4",
+        kind,
+      });
+      mediaKindFromMimeMock.mockReturnValue(kind);
+      const opts = {
+        mediaUrl: "file:///tmp/clip.mp4",
+        audioAsVoice: kind === "audio",
+        videoAsNote: kind === "video",
+      };
+      await send("Answer", { ...opts, activity: turn.attachment(opts, "final") });
+      if (sendMessage.mock.calls.length === 1) {
+        await send("Answer", { activity: turn.attachment({ text: "Answer" }, "final") });
+      }
+      expect(sendMessage.mock.calls.map((call) => call[1].msgtype)).toEqual([
+        "m." + kind,
+        "m.text",
+      ]);
+      expect(sendMessage.mock.calls[0]?.[1]["io.openclaw.progress.v1"]).toMatchObject({
+        kind: "summary",
+        state: "completed",
+        request_event_id: "$input",
+      });
+      expect(sendMessage.mock.calls[1]?.[1]["io.openclaw.progress.v1"]).toBeUndefined();
+      expect(turn.accepted()).toBe(true);
+    },
+  );
   it.each([
     { name: "edited AAC audio", mediaTicks: 26_624, edits: [24_000], voice: false, duration: 500 },
     { name: "edited AAC voice", mediaTicks: 26_624, edits: [24_000], voice: true, duration: 500 },

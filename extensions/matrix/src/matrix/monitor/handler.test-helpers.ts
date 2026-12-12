@@ -115,6 +115,7 @@ type MatrixHandlerTestHarnessOptions = {
 };
 
 type MatrixHandlerTestHarness = {
+  owner: object;
   dispatchInboundMessage: MatrixDispatchInboundMessage;
   finalizeInboundContext: (ctx: Record<string, unknown>) => unknown;
   handler: (
@@ -308,12 +309,13 @@ export function createMatrixHandlerTestHarness(
       },
     } as const);
 
+  const owner = {
+    getUserId: async () => "@bot:example.org",
+    getEvent: async () => ({ sender: "@bot:example.org" }),
+    ...options.client,
+  };
   const handler = createMatrixRoomMessageHandler({
-    client: {
-      getUserId: async () => "@bot:example.org",
-      getEvent: async () => ({ sender: "@bot:example.org" }),
-      ...options.client,
-    } as never,
+    client: owner as never,
     core: {
       system: options.system ?? { enqueueSystemEvent },
       config: {
@@ -416,6 +418,7 @@ export function createMatrixHandlerTestHarness(
   });
 
   return {
+    owner,
     dispatchInboundMessage,
     finalizeInboundContext,
     handler: (roomId, event, lifecycle = createMatrixIngressLifecycle()) =>

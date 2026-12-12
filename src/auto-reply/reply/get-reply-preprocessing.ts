@@ -36,6 +36,7 @@ export function hasLinkCandidate(ctx: MsgContext): boolean {
 }
 
 export async function applyMediaUnderstandingIfNeeded(params: {
+  onMediaActivity?: (kind: "stt") => (outcome: "completed" | "failed") => void;
   ctx: MsgContext;
   cfg: OpenClawConfig;
   agentId?: string;

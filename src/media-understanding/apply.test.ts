@@ -312,13 +312,18 @@ describe("applyMediaUnderstanding", () => {
       .fn<NonNullable<MediaUnderstandingProvider["transcribeAudio"]>>()
       .mockRejectedValueOnce(new MediaUnderstandingSkipError("tooSmall", "provider rejected clip"))
       .mockResolvedValue({ text: "recovered transcript" });
+    const settle = vi.fn();
+    const onMediaActivity = vi.fn(() => settle);
     await applyAudio(ctx, transcribeAudio, {
+      onMediaActivity,
       cfg: configuredMedia([
         { provider: "groq", model: "primary", capabilities: ["audio"] },
         { provider: "groq", model: "fallback", capabilities: ["audio"] },
       ]),
     });
 
+    expect(onMediaActivity).toHaveBeenCalledExactlyOnceWith("stt");
+    expect(settle).toHaveBeenCalledExactlyOnceWith("completed");
     expect(transcribeAudio).toHaveBeenCalledTimes(2);
     expect(ctx.MediaUnderstanding).toEqual([
       {

@@ -2,14 +2,15 @@ import { resolveTalkSpeechAgentProfile } from "openclaw/plugin-sdk/meeting-runti
 import { getReplyPayloadTtsSupplement } from "openclaw/plugin-sdk/reply-payload";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
+import type { MatrixProgressTurn } from "../progress.js";
 import type { MatrixMonitorHandlerParams } from "./handler-types.js";
-
 type Params = Pick<MatrixMonitorHandlerParams, "core" | "cfg" | "mediaMaxBytes"> & {
   agentId: string;
   accountId: string;
   senderId: string;
   privateDirect: boolean;
   hasVideoNote: boolean;
+  progress?: MatrixProgressTurn;
   onUnavailable: (stage: string) => void;
 };
 
@@ -31,58 +32,67 @@ export function createMatrixVideoNoteReply(params: Params) {
 
   let stage = "speech";
   async function render(text: string, port: number, model: string) {
-    const speech = await core.tts.textToSpeechTelephony({
-      cfg,
-      agentId,
-      channelId: "matrix",
-      accountId,
-      text,
-      disableFallback: true,
-    });
-    const pcm = speech.audioBuffer;
-    if (!speech.success) {
-      throw new Error("video-note speech unavailable");
+    let settle = params.progress?.start("tts");
+    try {
+      const speech = await core.tts.textToSpeechTelephony({
+        cfg,
+        agentId,
+        channelId: "matrix",
+        accountId,
+        text,
+        disableFallback: true,
+      });
+      const pcm = speech.audioBuffer;
+      if (!speech.success) {
+        throw new Error("video-note speech unavailable");
+      }
+      stage = "speech-format";
+      if (
+        speech.sampleRate !== 24000 ||
+        speech.outputFormat !== "pcm" ||
+        !pcm?.length ||
+        pcm.length % 2 !== 0
+      ) {
+        throw new Error("unsupported video-note speech");
+      }
+      settle?.("completed");
+      settle = params.progress?.start("render");
+      stage = "render";
+      const header = Buffer.from(JSON.stringify({ model, options: {} }));
+      const length = Buffer.alloc(4);
+      length.writeUInt32BE(header.length);
+      const response = await fetch(`http://127.0.0.1:${port}/v1/video/render`, {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(300_000),
+        headers: { "content-type": "application/vnd.openclaw.video-input" },
+        body: Buffer.concat([length, header, pcm]),
+      });
+      if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== "video/mp4") {
+        stage = response.ok ? "render-format" : `render-http-${response.status}`;
+        await response.body?.cancel();
+        throw new Error("avatar render unavailable");
+      }
+      stage = "render-body";
+      const limit = Math.min(params.mediaMaxBytes, 64 * 1024 * 1024);
+      const clip = await readResponseWithLimit(response, limit);
+      if (!clip.length) {
+        throw new Error("empty video note");
+      }
+      stage = "media-storage";
+      const saved = await core.channel.media.saveMediaBuffer(
+        clip,
+        "video/mp4",
+        "outbound",
+        limit,
+        "avatar.mp4",
+      );
+      settle?.("completed");
+      return saved.path;
+    } catch (error) {
+      settle?.("failed");
+      throw error;
     }
-    stage = "speech-format";
-    if (
-      speech.sampleRate !== 24000 ||
-      speech.outputFormat !== "pcm" ||
-      !pcm?.length ||
-      pcm.length % 2 !== 0
-    ) {
-      throw new Error("unsupported video-note speech");
-    }
-    stage = "render";
-    const header = Buffer.from(JSON.stringify({ model, options: {} }));
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(header.length);
-    const response = await fetch(`http://127.0.0.1:${port}/v1/video/render`, {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(300_000),
-      headers: { "content-type": "application/vnd.openclaw.video-input" },
-      body: Buffer.concat([length, header, pcm]),
-    });
-    if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== "video/mp4") {
-      stage = response.ok ? "render-format" : `render-http-${response.status}`;
-      await response.body?.cancel();
-      throw new Error("avatar render unavailable");
-    }
-    stage = "render-body";
-    const limit = Math.min(params.mediaMaxBytes, 64 * 1024 * 1024);
-    const clip = await readResponseWithLimit(response, limit);
-    if (!clip.length) {
-      throw new Error("empty video note");
-    }
-    stage = "media-storage";
-    const saved = await core.channel.media.saveMediaBuffer(
-      clip,
-      "video/mp4",
-      "outbound",
-      limit,
-      "avatar.mp4",
-    );
-    return saved.path;
   }
 
   return async (reply: ReplyPayload, kind: string): Promise<ReplyPayload> => {

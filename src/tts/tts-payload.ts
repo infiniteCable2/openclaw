@@ -121,6 +121,7 @@ export async function maybeApplyTtsToPayloadCore(
     ttsAuto?: string;
     agentId?: string;
     accountId?: string;
+    onMediaActivity?: (kind: "tts") => (outcome: "completed" | "failed") => void;
     messageSpeechAdmission?: MessageSpeechAdmission;
     signal?: AbortSignal;
     assertCommitAllowed?: () => void;
@@ -314,6 +315,7 @@ export async function maybeApplyTtsToPayloadCore(
   }
 
   const ttsStart = Date.now();
+  const settle = params.onMediaActivity?.("tts");
   const result = await textToSpeechCore(
     {
       text: textForAudio,
@@ -336,7 +338,11 @@ export async function maybeApplyTtsToPayloadCore(
           : undefined,
     },
     persistTtsAudio,
-  );
+  ).catch((error: unknown) => {
+    settle?.("failed");
+    throw error;
+  });
+  settle?.(result.success && result.audioPath ? "completed" : "failed");
   params.signal?.throwIfAborted();
   params.messageSpeechAdmission?.assertCurrent();
   if (directives.overrides.expression && (!result.success || !result.audioPath)) {

@@ -45,6 +45,7 @@ describe("Matrix Assistant capability", () => {
     let mayDisclose = true;
     const resolveRoute = vi.fn(async () => ({ discloseAgentId: mayDisclose }));
     registerMatrixAssistantCapability({
+      progress: true,
       client: {
         isEncryptedDirectRoom,
         subscribeAssistantCapability(listener) {
@@ -73,6 +74,7 @@ describe("Matrix Assistant capability", () => {
         assistant: true,
         agent_id: "example",
         ordered_input_v1: true,
+        progress_v1: true,
       },
       expect.any(Function),
     );

@@ -150,6 +150,7 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     try {
       const ttsPayload = await maybeApplyTtsToReplyPayload({
         ...ttsContext,
+        onMediaActivity: state.params.replyOptions?.onMediaActivity,
         payload,
         kind,
         preparedTtsPreferences,

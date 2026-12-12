@@ -19,6 +19,7 @@ import {
   type MatrixDeviceCarrierTransport,
   type MatrixNodeCarrierAttach,
 } from "./node-carrier.js";
+import { registerProgress } from "./progress.js";
 import { registerMatrixRtcController } from "./rtc-controller.js";
 import { parseMxc } from "./sdk/event-helpers.js";
 
@@ -60,8 +61,9 @@ export async function registerMatrixRtcMonitor(
   if (enabled && typeof host?.attachGateway !== "function") {
     throw new Error("Matrix Node devices require a host-owned Gateway carrier");
   }
-  if (operatorsEnabled && !host?.attachOperator)
+  if (operatorsEnabled && !host?.attachOperator) {
     throw new Error("Personal Matrix operator requires a host-owned carrier");
+  }
   const client = params.client.createNodeCarrier();
   const accountServer = /^@[^:]+:(.+)$/u.exec(params.selfUserId)?.[1];
   const currentConfig = () => params.runtime.config.current() as CoreConfig;
@@ -83,13 +85,14 @@ export async function registerMatrixRtcMonitor(
     }).catch(onHintFailure);
   };
   const rtc = registerMatrixRtcController(params);
+  let progress: ReturnType<typeof registerProgress> | undefined;
   let disposeAssistantCapability: (() => void) | undefined;
   let disposeAssistantRoomAvailable: (() => void) | undefined;
   try {
-    disposeAssistantCapability = registerMatrixAssistantCapability({
+    const access: Parameters<typeof registerProgress>[1] = {
       ...capability,
       preparePrivateAudience: params.preparePrivateAudience,
-      async resolveRoute(roomId, senderId, agentId, audience) {
+      async resolveRoute(roomId, senderId, agentId, audience, expectedSessionKey, threadId) {
         if (!params.client.dms.isDm(roomId)) {
           return undefined;
         }
@@ -102,8 +105,16 @@ export async function registerMatrixRtcMonitor(
           senderId,
           agentId,
           audience,
+          expectedSessionKey,
+          threadId,
         });
       },
+    };
+    progress = registerProgress(params.client, access);
+    disposeAssistantCapability = registerMatrixAssistantCapability({
+      ...access,
+      client,
+      progress: true,
     });
     disposeAssistantRoomAvailable = params.client.matrixRtc.onRoomAvailable(publishHints);
     const admit = createMatrixNodeCarrierAdmission({
@@ -135,10 +146,13 @@ export async function registerMatrixRtcMonitor(
           check,
           async () => {
             const verified = await client.verifiedPeer(peer.userId, peer.deviceId);
-            if (!verified || verified.deviceKey !== peer.deviceKey)
+            if (!verified || verified.deviceKey !== peer.deviceKey) {
               throw new Error("Matrix wake peer trust changed");
+            }
             const current = await admit(verified, roomId);
-            if (!current?.allowCrossChannelAccess) throw new Error("Matrix wake admission changed");
+            if (!current?.allowCrossChannelAccess) {
+              throw new Error("Matrix wake admission changed");
+            }
             current.assertCurrent();
           },
         )
@@ -146,7 +160,9 @@ export async function registerMatrixRtcMonitor(
     };
     let restoring = false;
     const restoreDiscovery = async () => {
-      if (!host?.restoreWake || restoring || params.abortSignal.aborted) return;
+      if (!host?.restoreWake || restoring || params.abortSignal.aborted) {
+        return;
+      }
       restoring = true;
       try {
         // Read only configured routes. Restoring discovery never sends a push or grants a command.
@@ -154,9 +170,17 @@ export async function registerMatrixRtcMonitor(
         for (const row of params.config.admissions) {
           for (const device of row.nodeDevices ?? []) {
             const nodeId = device.nodeId;
-            if (!nodeId || !device.allowCrossChannelAccess || seen.has(nodeId) || seen.size >= 256)
+            if (
+              !nodeId ||
+              !device.allowCrossChannelAccess ||
+              seen.has(nodeId) ||
+              seen.size >= 256
+            ) {
               continue;
-            if (params.abortSignal.aborted) return;
+            }
+            if (params.abortSignal.aborted) {
+              return;
+            }
             seen.add(nodeId);
             await host
               .restoreWake(nodeId, async () => {
@@ -166,8 +190,9 @@ export async function registerMatrixRtcMonitor(
                   !peer ||
                   !admission?.allowCrossChannelAccess ||
                   admission.expectedNodeId !== nodeId
-                )
+                ) {
                   return undefined;
+                }
                 admission.assertCurrent();
                 return matrixWakeOwner(peer, row.roomId, admission, params.abortSignal, sendWake);
               })
@@ -208,32 +233,43 @@ export async function registerMatrixRtcMonitor(
             signal: params.abortSignal,
             async admit(peer, roomId) {
               const choose = () => {
-                if (!client.isEncryptedDirectRoom(roomId, peer.userId)) return undefined;
+                if (!client.isEncryptedDirectRoom(roomId, peer.userId)) {
+                  return undefined;
+                }
                 const account = resolveEnabledMatrixRtcAccount(currentConfig(), params.accountId);
                 const row = account?.rtc?.admissions?.find(
-                  (row) => row.roomId === roomId && row.userId === peer.userId,
+                  (entry) => entry.roomId === roomId && entry.userId === peer.userId,
                 );
                 const device = row?.operatorDevices?.find(
                   (item) => item.deviceId === peer.deviceId && item.curve25519 === peer.deviceKey,
                 );
-                if (!device || row?.nodeDevices?.some((node) => node.nodeId === device.operatorId))
+                if (
+                  !device ||
+                  row?.nodeDevices?.some((entry) => entry.nodeId === device.operatorId)
+                ) {
                   return undefined;
+                }
                 return device.operatorId;
               };
               const operatorId = choose();
-              if (!operatorId) return undefined;
+              if (!operatorId) {
+                return undefined;
+              }
               const audience = await params.preparePrivateAudience({
                 roomId,
                 senderId: peer.userId,
               });
-              if (!audience || choose() !== operatorId) return undefined;
+              if (!audience || choose() !== operatorId) {
+                return undefined;
+              }
               return {
                 operatorId,
                 assertCurrent() {
                   params.abortSignal.throwIfAborted();
                   audience.assertCurrent();
-                  if (choose() !== operatorId)
+                  if (choose() !== operatorId) {
                     throw new Error("Personal Matrix operator binding changed");
+                  }
                 },
               };
             },
@@ -269,11 +305,13 @@ export async function registerMatrixRtcMonitor(
         publishHints();
       },
       invalidateNodeRoom(roomId?: string) {
+        progress?.invalidate(roomId);
         node?.invalidateRoom(roomId);
         operator?.invalidateRoom(roomId);
         publishHints(roomId);
       },
       stop(options?: Parameters<typeof rtc.stop>[0]) {
+        progress?.dispose();
         disposeAssistantRoomAvailable?.();
         disposeAssistantCapability?.();
         node?.stop();
@@ -282,6 +320,7 @@ export async function registerMatrixRtcMonitor(
       },
     };
   } catch (error) {
+    progress?.dispose();
     disposeAssistantRoomAvailable?.();
     disposeAssistantCapability?.();
     await rtc.stop({ waitForCleanup: true });

@@ -127,7 +127,15 @@ To deliver an agent's short, model-authored commentary updates as separate Matri
 }
 ```
 
-This applies to incoming Matrix text messages routed to a listed agent, including explicitly configured rooms. It does not stream answer tokens, enable progress drafts, or send commentary for voice notes, attachments, or MatrixRTC calls. The model must actually produce commentary; this setting does not guarantee an update on every turn. Commentary is separate from the final answer and is not included in TTS. If an agent also uses `message` to send progress updates, both kinds of updates may appear.
+This applies to incoming Matrix text messages routed to a listed agent, including explicitly configured rooms. A verified personal activity subscription also allows commentary on media requests to a listed agent. MatrixRTC calls are separate. The model must produce a public comment for one to appear. Commentary stays out of TTS.
+
+### Personal assistant activity
+
+A compatible device can subscribe to `io.openclaw.progress.v1` after the encrypted assistant capability response advertises `progress_v1`. The client renews the 60-second subscription every 30 seconds. Each device subscribes separately. Activity replaces draft previews for eligible turns. Other chats keep their existing settings.
+
+Live updates travel in encrypted to-device messages. They include fixed activity categories, states, timings and, when available, a numeric command exit code. The channel omits command text, arguments, file paths, output and reasoning. A client can request the latest in-memory snapshot again by resubscribing. Finished snapshots expire after one minute. A restart discards all live state.
+
+An accepted public comment ends a phase. The encrypted comment or first delivered answer can carry a compact summary of that phase. A voice or video reply followed by a text copy carries at most one summary. Other devices with access to the encrypted room history can read this summary. An interruption without a delivered message can leave no permanent record.
 
 ## Voice messages
 
