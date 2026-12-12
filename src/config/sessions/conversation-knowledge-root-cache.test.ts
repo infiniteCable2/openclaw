@@ -102,6 +102,22 @@ function fixture(maxBytes?: number) {
 }
 
 describe("incremental infrastructure root receipts", () => {
+  it("shares frozen entries across independent readers without sharing validation", async () => {
+    const f = fixture();
+    const read = () => f.cache.readView(f.params);
+    const [left, right] = await Promise.all([read(), read()]);
+    expect(left.events).toBe(right.events);
+    expect(Object.isFrozen(left.events)).toBe(true);
+    expect(f.params.revalidate).toHaveBeenCalledTimes(2);
+    f.params.revalidate.mockRejectedValueOnce(new Error("revoked"));
+    await expect(read()).rejects.toThrow("revoked");
+    f.append();
+    const next = await read();
+    expect(next.events).toHaveLength(2);
+    expect(left.events).toHaveLength(1);
+    expect(next.events[0]).toBe(left.events[0]);
+  });
+
   it("advances the raw cursor without copying receipts for an unrelated linear append", async () => {
     const f = fixture();
     const initial = await f.read();

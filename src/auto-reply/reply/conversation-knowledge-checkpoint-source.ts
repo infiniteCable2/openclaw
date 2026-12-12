@@ -9,7 +9,7 @@ import { conversationKnowledgeContributionId } from "../../config/sessions/conve
 import type { ConversationKnowledgeRootContinuation } from "../../config/sessions/conversation-knowledge-root-cache.js";
 import {
   assertNativeKnowledgeRootContribution,
-  readConversationKnowledgeRoot,
+  readConversationKnowledgeRootView,
   type ConversationKnowledgeBranch,
 } from "../../config/sessions/conversation-knowledge-store.js";
 import {
@@ -31,7 +31,10 @@ import { SessionTranscriptReadFenceError } from "../../config/sessions/session-t
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { SessionMutationAuthorizationChangedError } from "../../gateway/session-mutation-authorization-error.js";
 import { PersonalConversationContributionAnchorsChangedError } from "../../gateway/session-transcript-personal-contribution-anchors.js";
-import type { PreparedPersonalConversationContributionGroup } from "../../gateway/session-transcript-personal-read.js";
+import {
+  preparePersonalConversationContributionGroup,
+  type PreparedPersonalConversationContributionGroup,
+} from "../../gateway/session-transcript-personal-read.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ConversationPrivateAudience } from "../../sessions/conversation-private-audience.js";
 import {
@@ -201,7 +204,7 @@ export async function prepareConversationKnowledgeCheckpointSources(params: {
       check,
     );
     workCheck();
-    const events = await readConversationKnowledgeRoot({
+    const { events, evidence } = await readConversationKnowledgeRootView({
       branch,
       reader: params.reader,
       assertCurrent: check,
@@ -221,7 +224,26 @@ export async function prepareConversationKnowledgeCheckpointSources(params: {
       branch,
       originalParticipant: params.participant,
       destinationAudience: params.audience,
-      rootEvidence: events.evidence,
+      rootEvidence: evidence,
+      async prepareWindow(contributions) {
+        const group = await preparePersonalConversationContributionGroup({
+          purpose: "conversation-differences",
+          sources: [contributions[0]!.source],
+          personal: {
+            originalParticipant: params.participant,
+            assertCurrent: custody,
+            target: branch,
+            targetAudience: params.audience,
+            targetCreation: params.targetCreation,
+            rootEvidence: evidence,
+            contributions,
+          },
+          signal: authority.signal,
+          getRuntimeConfig: params.getRuntimeConfig,
+        });
+        groups.push(group);
+        return group;
+      },
       targetCreation: params.targetCreation,
       targetFacts,
       assertCurrent: check,
@@ -281,7 +303,7 @@ export async function prepareConversationKnowledgeCheckpointSources(params: {
       nextReferences?: readonly ConversationKnowledgeReference[],
     ) => {
       check();
-      assertNativeKnowledgeRootContribution(events.evidence, branch, reference);
+      assertNativeKnowledgeRootContribution(evidence, branch, reference);
       const contributionId = conversationKnowledgeContributionId(reference);
       const cached = prepared.get(contributionId);
       if (cached) {
@@ -313,7 +335,7 @@ export async function prepareConversationKnowledgeCheckpointSources(params: {
           },
         );
       } else {
-        const current = await sourceReader.take(reference);
+        const current = await sourceReader.take(reference, nextReferences);
         if (!current.source) {
           throw new SessionTranscriptReadFenceError("Checkpoint source authority is unavailable");
         }
@@ -385,7 +407,7 @@ export async function prepareConversationKnowledgeCheckpointSources(params: {
       invalidCached?: InvalidCheckpointCachedPacket,
     ) => {
       check();
-      assertNativeKnowledgeRootContribution(events.evidence, branch, reference);
+      assertNativeKnowledgeRootContribution(evidence, branch, reference);
       let nativeSource: CapturedSessionEntryReadSource;
       let currentLifecycle: string;
       let nativeAuthority: SessionSourceAssertion;
@@ -498,7 +520,7 @@ export async function prepareConversationKnowledgeCheckpointSources(params: {
         // acquire source groups merely because it is still present in the root.
         const groupManifest = prepareCheckpointGroupCache({
           cache: params.sourceCache,
-          evidence: events.evidence,
+          evidence,
           branch,
           references,
           audienceIdentity: audienceKey,
@@ -539,7 +561,7 @@ export async function prepareConversationKnowledgeCheckpointSources(params: {
           branch,
           participant: params.participant,
           audience: params.audience,
-          evidence: events.evidence,
+          evidence,
           cache: params.sourceCache,
           manifest: groupManifest,
           targetCreation: params.targetCreation,
@@ -565,7 +587,7 @@ export async function prepareConversationKnowledgeCheckpointSources(params: {
             const selectedGroup = selection.currentOwn(contributions[0]!)
               ? await prepareCheckpointOwnGroup({
                   branch,
-                  evidence: events.evidence,
+                  evidence,
                   contributions,
                   readSource: () => ownSource(contributions[0]!),
                   assertCurrent: targetFacts.assertCurrent,
@@ -659,7 +681,6 @@ export async function prepareConversationKnowledgeCheckpointSources(params: {
         input: import("./conversation-knowledge-checkpoint-frame-source.js").CheckpointInitialFrameInput,
       ) {
         workCheck();
-        const evidence = events.evidence;
         if (!frames || !evidence) {
           return undefined;
         }

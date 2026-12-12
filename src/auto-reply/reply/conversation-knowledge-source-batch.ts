@@ -20,8 +20,11 @@ function shareReadScope(current: PreparedSource, next: PreparedSource): boolean 
     next.through.generation === current.through.generation &&
     next.grant.sources[0]?.lifecycleRevision === current.grant.sources[0]?.lifecycleRevision &&
     isDeepStrictEqual(next.grant.sources[0]?.readSource, current.grant.sources[0]?.readSource) &&
-    isDeepStrictEqual(current.from, current.grant.contributionRange?.from) &&
-    isDeepStrictEqual(next.from, next.grant.contributionRange?.from)
+    isDeepStrictEqual(
+      current.from,
+      current.historicalCustody?.from ?? current.grant.contributionRange?.from,
+    ) &&
+    isDeepStrictEqual(next.from, next.historicalCustody?.from ?? next.grant.contributionRange?.from)
   );
 }
 

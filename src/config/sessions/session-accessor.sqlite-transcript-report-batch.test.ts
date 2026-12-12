@@ -27,6 +27,7 @@ import {
   readReportEvent,
   transcriptReportBatchReceiptKey,
 } from "./session-accessor.sqlite-transcript-reports.kernel.js";
+import { MAX_TRANSCRIPT_REPORT_PAGE_SIZE } from "./session-accessor.sqlite-transcript-reports.types.js";
 import type { PreparedTranscriptReportBatchEntry } from "./session-accessor.sqlite-transcript-reports.types.js";
 import {
   bindSqliteWorkerBackend,
@@ -268,7 +269,9 @@ it("observes a full receipt batch with one reverse scan and one body read per re
           );
           expect(observed.slice(3).every((entry) => entry.status === "missing")).toBe(true);
           expect(counter.counts.branch).toBeLessThanOrEqual(2);
-          expect(counter.counts.payload).toBe(2 + Math.ceil((count - 9) / 32));
+          expect(counter.counts.payload).toBe(
+            2 + Math.ceil((count - 9) / MAX_TRANSCRIPT_REPORT_PAGE_SIZE),
+          );
           expect(counter.counts.sizes).toBe(counter.counts.payload - 1);
           expect(counter.counts.membership).toBe(1);
           console.info(

@@ -35,8 +35,11 @@ vi.mock("../../config/sessions/conversation-knowledge-seed.js", () => ({
 // mock-isolation: Capability absence must not open source history or transcript workers.
 vi.mock("../../config/sessions/conversation-knowledge-store.js", () => ({
   readConversationKnowledgeBranch: source.branch,
-  readConversationKnowledgeRoot: source.root,
-  readPreparedConversationKnowledgeRoot: () => {
+  readConversationKnowledgeRootView: async (params: unknown) => {
+    const events = await source.root(params);
+    return { events, evidence: events.evidence };
+  },
+  readPreparedConversationKnowledgeRootView: () => {
     throw new Error("This capability fixture must not consume a prepared recipient manifest");
   },
   issuePreparedKnowledgeRootCandidates: () => {

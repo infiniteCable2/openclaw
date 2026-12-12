@@ -318,13 +318,13 @@ it("prepares long-source observations while idle and consumes them once through 
           missing: 0,
         },
       };
-      const readRoot = knowledgeStoreReads.readConversationKnowledgeRoot;
+      const readRoot = knowledgeStoreReads.readConversationKnowledgeRootView;
       const readProgress = knowledgePacketReads.readConversationKnowledgePacketProgress;
       const observeReceipts = reportStorage.readSessionTranscriptReportReceipts;
       // Delegating spies classify the actual owners; detached background work must
       // not inherit the foreground lane while native source/storage behavior stays real.
       const rootRead = vi
-        .spyOn(knowledgeStoreReads, "readConversationKnowledgeRoot")
+        .spyOn(knowledgeStoreReads, "readConversationKnowledgeRootView")
         .mockImplementation(async (...args) => {
           const lane = foreground.getStore() ? reads.foreground : reads.background;
           lane.root++;

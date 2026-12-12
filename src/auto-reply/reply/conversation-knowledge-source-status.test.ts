@@ -41,8 +41,14 @@ vi.mock("node:timers/promises", async (importOriginal) => ({
 // mock-isolation: Supply unit manifests and silent source gaps without starting transcript workers.
 vi.mock("../../config/sessions/conversation-knowledge-store.js", () => ({
   readConversationKnowledgeBranch: source.branch,
-  readConversationKnowledgeRoot: source.root,
-  readPreparedConversationKnowledgeRoot: source.preparedRoot,
+  readConversationKnowledgeRootView: async (params: unknown) => {
+    const events = await source.root(params);
+    return { events, evidence: events.evidence };
+  },
+  readPreparedConversationKnowledgeRootView: async (params: unknown) => {
+    const events = await source.preparedRoot(params);
+    return { events, evidence: events.evidence };
+  },
   issuePreparedKnowledgeRootCandidates: source.issueRoot,
   prepareConversationKnowledgeRootSubset: source.subset,
   recordConversationKnowledgeTurn: vi.fn(),

@@ -602,12 +602,12 @@ describe("native branch prefetch and model-boundary composition", () => {
   ) {
     const foregroundPhase = new AsyncLocalStorage<boolean>();
     const foregroundReads = { root: 0, progress: 0 };
-    const readRoot = knowledgeStoreReads.readConversationKnowledgeRoot;
+    const readRoot = knowledgeStoreReads.readConversationKnowledgeRootView;
     const readProgress = knowledgePacketReads.readConversationKnowledgePacketProgress;
     // Observe the real owners. Background preparation has detached async custody
     // and may scan; only reads inherited from this foreground refresh are counted.
     const rootRead = vi
-      .spyOn(knowledgeStoreReads, "readConversationKnowledgeRoot")
+      .spyOn(knowledgeStoreReads, "readConversationKnowledgeRootView")
       .mockImplementation((...args) => {
         if (foregroundPhase.getStore()) {
           foregroundReads.root++;

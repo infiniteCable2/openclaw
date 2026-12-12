@@ -68,7 +68,8 @@ vi.mock("../../config/sessions/conversation-knowledge-checkpoint-admission.js", 
 }));
 // mock-isolation: Check that the live boundary uses only prepared root evidence, never source hydration.
 vi.mock("../../config/sessions/conversation-knowledge-store.js", () => ({
-  readPreparedConversationKnowledgeRoot: native.rebind,
+  readPreparedConversationKnowledgeRootEvidence: async (params: unknown) =>
+    (await native.rebind(params)).evidence,
   readConversationKnowledgeRoot: native.scan,
   issuePreparedKnowledgeRootCandidates: native.issue,
   prepareConversationKnowledgeRootSubset: native.subset,
@@ -220,6 +221,7 @@ beforeEach(() => {
   native.scan.mockImplementation(() => native.rebind());
   native.inputs.mockImplementation(async () => ({
     events: await native.scan(),
+    evidence: preparedRootEvidence,
     retained: new Map(),
   }));
   native.issue.mockImplementation((_evidence, references) => ({
@@ -306,7 +308,11 @@ describe("ready checkpoint recipient", () => {
         { evidence: preparedRootEvidence },
       ),
     );
-    native.inputs.mockImplementation(async () => ({ events: await native.rebind(), retained }));
+    native.inputs.mockImplementation(async () => ({
+      events: await native.rebind(),
+      evidence: preparedRootEvidence,
+      retained,
+    }));
     const groups: Array<{
       release: ReturnType<typeof vi.fn>;
       byteLength: number;
@@ -664,6 +670,7 @@ describe("ready checkpoint recipient", () => {
         cache.stage(firstId, firstOffset + 10, rawPacket(reference));
         native.inputs.mockImplementation(async () => ({
           events: await native.scan(),
+          evidence: preparedRootEvidence,
           retained: new Map([[firstId, { complete: false, nextOffset: firstOffset }]]),
         }));
       }
@@ -685,6 +692,7 @@ describe("ready checkpoint recipient", () => {
       }
       native.inputs.mockImplementation(async () => ({
         events: await native.scan(),
+        evidence: preparedRootEvidence,
         retained: new Map([[firstId, { complete: true }]]),
       }));
       expect(await prepareRecipientConversationProjection(params, tail)).toBe(true);

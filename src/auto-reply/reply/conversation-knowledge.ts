@@ -201,6 +201,8 @@ async function prepareReplyConversationKnowledgeInMode(
     let sources = 0;
     let batchBlocked = false;
     let preparingRead: ConversationKnowledgeHeldSource | undefined;
+    const maxQueuedTextBytes = 1024 * 1024;
+    let queuedTextBytes = 0;
     const queuedPackets: Array<{
       admission: ConversationKnowledgePacketAdmission;
       message: CustomMessage;
@@ -211,6 +213,7 @@ async function prepareReplyConversationKnowledgeInMode(
         return true;
       }
       const batch = queuedPackets.splice(0);
+      queuedTextBytes = 0;
       const result = await ingestion
         .tryBatch(
           batch.map(({ message }) => message),
@@ -342,7 +345,7 @@ async function prepareReplyConversationKnowledgeInMode(
       targetFacts,
       reads,
       drop,
-      rootEvidence: events.evidence,
+      rootEvidence: inputs.evidence,
       assertCurrent: params.assertCurrent,
       getRuntimeConfig: params.getRuntimeConfig,
       destinationAudience: params.destinationAudience,
@@ -470,6 +473,7 @@ async function prepareReplyConversationKnowledgeInMode(
           // Nothing in this queue has committed. Retry its original ordered prefix
           // rather than letting a later valid/deferred packet move past the gap.
           const uncommitted = queuedPackets.splice(0);
+          queuedTextBytes = 0;
           pendingPackets = true;
           batchBlocked = true;
           nextSourceCursor = conversationKnowledgeContributionId(uncommitted[0]!.admission.receipt);
@@ -594,6 +598,7 @@ async function prepareReplyConversationKnowledgeInMode(
             complete: part.complete,
           });
         } else {
+          queuedTextBytes += Buffer.byteLength(part.text);
           queuedPackets.push({
             admission: {
               receipt,
@@ -611,7 +616,11 @@ async function prepareReplyConversationKnowledgeInMode(
         }
         contributed = true;
         packets++;
-        if (queuedPackets.length >= MAX_TRANSCRIPT_REPORT_BATCH_SIZE && !(await flushPackets())) {
+        if (
+          (queuedPackets.length >= MAX_TRANSCRIPT_REPORT_BATCH_SIZE ||
+            queuedTextBytes >= maxQueuedTextBytes) &&
+          !(await flushPackets())
+        ) {
           break;
         }
         sourceAssertion();
@@ -655,7 +664,7 @@ async function prepareReplyConversationKnowledgeInMode(
       publishPreparedConversationKnowledgeRoot({
         branch,
         audienceIdentity: targetFacts.audienceIdentity,
-        evidence: events.evidence,
+        evidence: inputs.evidence,
         receipts,
         cache: params.sourceCache,
       });

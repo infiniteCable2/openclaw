@@ -67,7 +67,8 @@ export type TranscriptReportBatchEntry = {
   receipt: TranscriptReportReceiptSelection;
 };
 
-export const MAX_TRANSCRIPT_REPORT_BATCH_SIZE = 32;
+export const MAX_TRANSCRIPT_REPORT_BATCH_SIZE = 64;
+export const MAX_TRANSCRIPT_REPORT_PAGE_SIZE = 32;
 
 export type TranscriptReportBatchProgress = {
   /** Input prefix durably present, including existing receipts and duplicates within this batch. */

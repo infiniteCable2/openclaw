@@ -147,17 +147,21 @@ export function createConversationKnowledgeSourceCustody(
       },
     };
   };
-  const prepareSource = async (receipt: ConversationKnowledgeReference) => {
+  const prepareSource = async (
+    receipt: ConversationKnowledgeReference,
+    window?: PreparedPersonalConversationContributionGroup,
+  ) => {
     const contributionId = conversationKnowledgeContributionId(receipt);
     const sourceTarget = { ...receipt.source, storePath: receipt.through.storePath };
     const group =
-      params.readyOnly && params.retainInHistory && params.preparedManifest
+      window ??
+      (params.readyOnly && params.retainInHistory && params.preparedManifest
         ? params.sourceCache?.preparedContributionGroup(
             sourceTarget,
             params.preparedManifest,
             contributionId,
           )
-        : undefined;
+        : undefined);
     const preparedAdmission = params.sourceCache?.preparedAdmission(sourceTarget);
     if (params.readyOnly && !preparedAdmission && !group) {
       return undefined;
@@ -209,15 +213,17 @@ export function createConversationKnowledgeSourceCustody(
               sourceTarget,
               params.preparedManifest,
             );
-          if (!manifest) {
+          if (!window && !manifest) {
             throw new SessionTranscriptReadFenceError("Prepared donor subset is unavailable");
           }
           const selected = await leaseGroup(group, () => {
-            const subset = prepareConversationKnowledgeRootSubset({
-              evidence: params.rootEvidence,
-              branch,
-              manifest,
-            });
+            const rootEvidence = manifest
+              ? prepareConversationKnowledgeRootSubset({
+                  evidence: params.rootEvidence,
+                  branch,
+                  manifest,
+                }).evidence
+              : params.rootEvidence;
             return prepareTranscriptReadAuthority({
               ...request,
               personal: {
@@ -226,7 +232,7 @@ export function createConversationKnowledgeSourceCustody(
                 target: branch,
                 targetAudience: params.destinationAudience,
                 targetCreation: params.targetCreation,
-                rootEvidence: subset.evidence,
+                rootEvidence,
                 contributionGroup: group,
               },
             });
@@ -299,6 +305,7 @@ export function createConversationKnowledgeSourceCustody(
         facts: grant,
         historicalCustody: admitted,
         grouped: group !== undefined,
+        window,
       };
     } catch (error) {
       if (read) {

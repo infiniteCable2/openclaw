@@ -18,6 +18,8 @@ type Snapshot = Boundary & {
   /** Only the native linear-delta reader can link a snapshot to its proven prefix. */
   previous?: WeakRef<Snapshot>;
 };
+export type { Snapshot as ConversationKnowledgeRootSnapshot };
+type RootView = { readonly events: readonly TranscriptEvent[]; readonly snapshot?: Snapshot };
 type ContinuationState = { snapshot: Snapshot };
 const resultSnapshots = new WeakMap<readonly TranscriptEvent[], Snapshot>();
 const continuationStates = new WeakMap<
@@ -77,7 +79,7 @@ export class ConversationKnowledgeRootCache {
   readonly #cache: LruCache<Snapshot>;
   readonly #pending = new Map<
     string,
-    { through: SessionTranscriptWatermark; result: Promise<TranscriptEvent[]> }
+    { through: SessionTranscriptWatermark; result: Promise<RootView> }
   >();
   readonly #live = new Map<string, WeakRef<ContinuationState>>();
 
@@ -86,6 +88,15 @@ export class ConversationKnowledgeRootCache {
   }
 
   async read(params: RootCacheRead): Promise<TranscriptEvent[]> {
+    const view = await this.readView(params);
+    const result = [...view.events];
+    if (view.snapshot) {
+      resultSnapshots.set(result, view.snapshot);
+    }
+    return result;
+  }
+
+  async readView(params: RootCacheRead): Promise<RootView> {
     params.assertCurrent();
     params.continuation?.assertCurrent();
     // Scoped fences and in-memory owners do not share an infrastructure snapshot.
@@ -96,7 +107,7 @@ export class ConversationKnowledgeRootCache {
       const events = await params.full(await params.watermark());
       await params.revalidate();
       params.assertCurrent();
-      return events;
+      return { events };
     }
     const key = JSON.stringify([
       params.source.agentId,
@@ -119,7 +130,7 @@ export class ConversationKnowledgeRootCache {
       }
       await params.revalidate();
       params.assertCurrent();
-      return [];
+      return { events: [] };
     }
     const boundary = { generation: through.generation, maxSeq: through.maxSeq };
     const cached = this.#live.get(key)?.deref()?.snapshot ?? this.#cache.peek(key);
@@ -153,7 +164,7 @@ export class ConversationKnowledgeRootCache {
     params: RootCacheRead,
     key: string,
     through: SessionTranscriptWatermark & { generation: string; maxSeq: number },
-  ): Promise<TranscriptEvent[]> {
+  ): Promise<RootView> {
     params.continuation?.assertCurrent();
     const owned = params.continuation && continuationStates.get(params.continuation);
     let state = (owned?.key === key ? owned.state : undefined) ?? this.#live.get(key)?.deref();
@@ -250,9 +261,7 @@ export class ConversationKnowledgeRootCache {
       params.continuation.assertCurrent();
       continuationStates.set(params.continuation, { key, state });
     }
-    const result = [...snapshot.events];
-    resultSnapshots.set(result, snapshot);
-    return result;
+    return { events: snapshot.events, snapshot };
   }
 
   #cursor(params: RootCacheRead, generation: string, lastSeq: number) {

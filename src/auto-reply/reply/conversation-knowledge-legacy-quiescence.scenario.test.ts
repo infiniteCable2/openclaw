@@ -49,7 +49,7 @@ for (const initialNeighbors of [false, true]) {
       const fixture = await createConversationKnowledgeScenario(state);
       let prefetch: ReturnType<typeof prepareConversationKnowledgeRecipient>;
       const preparation = vi.spyOn(knowledgePreparation, "prepareReplyConversationKnowledge");
-      const roots = vi.spyOn(knowledgeStoreReads, "readConversationKnowledgeRoot");
+      const roots = vi.spyOn(knowledgeStoreReads, "readConversationKnowledgeRootView");
       const nativeReads = vi.spyOn(sharing, "prepareSessionMutationFacts");
       onTestFinished(() => {
         preparation.mockRestore();

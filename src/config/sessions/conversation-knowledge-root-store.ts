@@ -1,16 +1,17 @@
 import { isDeepStrictEqual } from "node:util";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { fnv1aUtf16 } from "../../shared/fnv1a.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import {
   assertConversationBranchCreationRoot,
   type PreparedConversationBranchCreation,
 } from "./conversation-branch-creation.js";
-import { readConversationKnowledgeRootReports } from "./conversation-knowledge-history.js";
+import { readConversationKnowledgeRootReportView } from "./conversation-knowledge-history.js";
 import { takeCommittedConversationInitialProgress } from "./conversation-knowledge-initial-progress.js";
-import {
-  readConversationKnowledgeRootSnapshot,
-  type ConversationKnowledgeRootContinuation,
+import type {
+  ConversationKnowledgeRootSnapshot,
+  ConversationKnowledgeRootContinuation,
 } from "./conversation-knowledge-root-cache.js";
 import type { ConversationKnowledgeBranch } from "./conversation-knowledge-store.js";
 import {
@@ -32,10 +33,14 @@ import type { SessionTranscriptContextVersion } from "./session-transcript-conte
  * explicit sharing and native incarnations still decide every disclosure.
  */
 const rootEvidenceIssuer = Symbol("native-knowledge-root-read");
+type RootEntry = { reference: ConversationKnowledgeReference; event: TranscriptEvent };
+const bucketFor = (key: string) => fnv1aUtf16(key) % 64;
+function findEntry(payload: ImmutableRootPayload, key: string) {
+  return payload.index[bucketFor(key)]?.get(key);
+}
 type ImmutableRootPayload = {
   readonly events: readonly TranscriptEvent[];
-  readonly references: ReadonlyMap<string, ConversationKnowledgeReference>;
-  readonly byKey: ReadonlyMap<string, TranscriptEvent>;
+  readonly index: readonly ReadonlyMap<string, RootEntry>[];
   readonly byteLength: number;
 };
 const sharedRootPayloads = new Map<string, WeakRef<ImmutableRootPayload>>();
@@ -54,8 +59,8 @@ function rootPayload(
   source: CapturedSessionEntryReadSource,
   branch: ConversationKnowledgeBranch,
   events: readonly TranscriptEvent[],
+  nativeSnapshot?: ConversationKnowledgeRootSnapshot,
 ): ImmutableRootPayload {
-  const nativeSnapshot = readConversationKnowledgeRootSnapshot(events);
   const nativePrevious = nativeSnapshot && nativeRootPayloads.get(nativeSnapshot);
   if (nativePrevious) {
     return nativePrevious;
@@ -78,8 +83,8 @@ function rootPayload(
     nativeRootPayloads.set(nativeSnapshot, payload);
     return payload;
   }
-  const references = new Map<string, ConversationKnowledgeReference>(retained?.references);
-  const byKey = new Map<string, TranscriptEvent>(retained?.byKey);
+  const buckets = retained ? [...retained.index] : [];
+  const changed = new Map<number, Map<string, RootEntry>>();
   for (let index = retained?.events.length ?? 0; index < owned.length; index++) {
     const event = owned[index]!;
     const row = asOptionalRecord(event);
@@ -97,13 +102,18 @@ function rootPayload(
       continue;
     }
     const id = referenceKey(reference);
-    references.set(id, freezeJsonSnapshot(reference));
-    byKey.set(id, event);
+    const slot = bucketFor(id);
+    let bucket = changed.get(slot);
+    if (!bucket) {
+      bucket = new Map(buckets[slot]);
+      changed.set(slot, bucket);
+      buckets[slot] = bucket;
+    }
+    bucket.set(id, { reference: freezeJsonSnapshot(reference), event });
   }
   const payload = Object.freeze({
     events: owned,
-    references,
-    byKey,
+    index: buckets,
     byteLength: nativeSnapshot?.bytes ?? Buffer.byteLength(serialized!),
   });
   if (nativeSnapshot) {
@@ -152,9 +162,8 @@ class NativeKnowledgeRootEvidence {
     issuer: typeof rootEvidenceIssuer,
     branch: ConversationKnowledgeBranch,
     source: CapturedSessionEntryReadSource,
-    events: readonly TranscriptEvent[],
     assertCurrent: SessionSourceAssertion,
-    payload?: ImmutableRootPayload,
+    payload: ImmutableRootPayload,
   ) {
     if (issuer !== rootEvidenceIssuer) {
       throw new Error("Knowledge root evidence requires its native read owner");
@@ -162,7 +171,7 @@ class NativeKnowledgeRootEvidence {
     this.#branch = structuredClone(branch);
     this.#source = structuredClone(source);
     this.#assertCurrent = assertCurrent;
-    this.#payload = payload ?? rootPayload(source, branch, events);
+    this.#payload = payload;
     Object.freeze(this);
   }
 
@@ -200,7 +209,10 @@ class NativeKnowledgeRootEvidence {
       target.agentId !== evidence.#branch.agentId ||
       target.storePath !== evidence.#branch.storePath ||
       !isDeepStrictEqual(target.root, evidence.#branch.root) ||
-      !isDeepStrictEqual(evidence.#payload.references.get(evidence.#key(reference)), reference)
+      !isDeepStrictEqual(
+        findEntry(evidence.#payload, evidence.#key(reference))?.reference,
+        reference,
+      )
     ) {
       throw new Error("Personal contribution has no matching native root evidence");
     }
@@ -222,7 +234,10 @@ class NativeKnowledgeRootEvidence {
     for (let index = 1; index < references.length - 1; index++) {
       const reference = references[index]!;
       if (
-        !isDeepStrictEqual(evidence.#payload.references.get(evidence.#key(reference)), reference)
+        !isDeepStrictEqual(
+          findEntry(evidence.#payload, evidence.#key(reference))?.reference,
+          reference,
+        )
       ) {
         throw new Error("Personal contribution has no matching native root evidence");
       }
@@ -273,10 +288,11 @@ class NativeKnowledgeRootEvidence {
     const events = new Map<string, TranscriptEvent>();
     for (const reference of references) {
       const key = evidence.#key(reference);
-      if (!isDeepStrictEqual(evidence.#payload.references.get(key), reference)) {
+      const entry = findEntry(evidence.#payload, key);
+      if (!entry || !isDeepStrictEqual(entry.reference, reference)) {
         throw new Error("Prepared contribution has no matching native root evidence");
       }
-      events.set(key, evidence.#payload.byKey.get(key)!);
+      events.set(key, entry.event);
     }
     evidence.#assertCurrent();
     return new PreparedKnowledgeRootCandidates(
@@ -309,12 +325,20 @@ class NativeKnowledgeRootEvidence {
     ) {
       throw new Error("Prepared subset root, physical source or recipient changed");
     }
-    for (const reference of selected.payload.references.values()) {
-      if (
-        reference.retirement ||
-        !isDeepStrictEqual(evidence.#payload.references.get(referenceKey(reference)), reference)
-      ) {
-        throw new Error("Prepared subset contains a changed or retired original");
+    for (const bucket of selected.payload.index) {
+      if (!bucket) {
+        continue;
+      }
+      for (const { reference } of bucket.values()) {
+        if (
+          reference.retirement ||
+          !isDeepStrictEqual(
+            findEntry(evidence.#payload, referenceKey(reference))?.reference,
+            reference,
+          )
+        ) {
+          throw new Error("Prepared subset contains a changed or retired original");
+        }
       }
     }
     evidence.#assertCurrent();
@@ -323,7 +347,6 @@ class NativeKnowledgeRootEvidence {
         rootEvidenceIssuer,
         target,
         evidence.#source,
-        [],
         evidence.#assertCurrent,
         selected.payload,
       ),
@@ -437,7 +460,6 @@ class PreparedKnowledgeRootCandidates {
       rootEvidenceIssuer,
       params.branch,
       source,
-      [],
       check,
       manifest.#payload,
     );
@@ -448,11 +470,7 @@ class PreparedKnowledgeRootCandidates {
     if (typeof manifest !== "object" || manifest === null || !(#payload in manifest)) {
       throw new Error("Prepared contributions require a native candidate manifest");
     }
-    const events: TranscriptEvent[] & { evidence?: NativeKnowledgeRootEvidence } = [
-      ...manifest.#payload.events,
-    ];
-    Object.defineProperty(events, "evidence", { value: evidence });
-    return events;
+    return { events: manifest.#payload.events, evidence };
   }
 }
 Object.freeze(PreparedKnowledgeRootCandidates);
@@ -492,7 +510,13 @@ export function issuePreparedKnowledgeRootCandidates(
 }
 
 /** Rebind provenance to a fresh recipient read; actual source/audience grants remain separate. */
-export function readPreparedConversationKnowledgeRoot(
+export async function readPreparedConversationKnowledgeRoot(
+  params: KnowledgeRootReadParams & { manifest: PreparedKnowledgeRootCandidates },
+) {
+  return materializeRoot(await readPreparedConversationKnowledgeRootView(params));
+}
+
+export function readPreparedConversationKnowledgeRootView(
   params: KnowledgeRootReadParams & { manifest: PreparedKnowledgeRootCandidates },
 ) {
   return PreparedKnowledgeRootCandidates.read(params);
@@ -563,33 +587,25 @@ async function readValidatedKnowledgeRootSource(params: KnowledgeRootReadParams)
   );
 }
 
-function attachNativeKnowledgeRootEvidence(
-  branch: ConversationKnowledgeBranch,
-  source: CapturedSessionEntryReadSource,
-  events: TranscriptEvent[],
-  assertCurrent: SessionSourceAssertion,
-  payload?: ImmutableRootPayload,
-) {
-  const result: TranscriptEvent[] & { evidence?: NativeKnowledgeRootEvidence } = events;
-  Object.defineProperty(result, "evidence", {
-    value: new NativeKnowledgeRootEvidence(
-      rootEvidenceIssuer,
-      branch,
-      source,
-      result,
-      assertCurrent,
-      payload,
-    ),
-  });
+function materializeRoot(view: {
+  events: readonly TranscriptEvent[];
+  evidence: NativeKnowledgeRootEvidence;
+}) {
+  const result: TranscriptEvent[] & { evidence?: NativeKnowledgeRootEvidence } = [...view.events];
+  Object.defineProperty(result, "evidence", { value: view.evidence });
   return result;
 }
 
-/** Host reads only opaque receipt references from its infrastructure root, never source dialogue. */
 export async function readConversationKnowledgeRoot(params: KnowledgeRootReadParams) {
+  return materializeRoot(await readConversationKnowledgeRootView(params));
+}
+
+/** Host reads only opaque receipt references from its infrastructure root, never source dialogue. */
+export async function readConversationKnowledgeRootView(params: KnowledgeRootReadParams) {
   const { branch, assertCurrent, signal } = params;
   const originalSource = await readValidatedKnowledgeRootSource(params);
   assertCurrent();
-  const result = await readConversationKnowledgeRootReports({
+  const result = await readConversationKnowledgeRootReportView({
     target: { ...branch, ...branch.root },
     customTypes: [CONVERSATION_KNOWLEDGE_REPORT, CONVERSATION_UTTERANCE_REPORT],
     assertCurrent,
@@ -604,5 +620,15 @@ export async function readConversationKnowledgeRoot(params: KnowledgeRootReadPar
     },
   });
   assertCurrent();
-  return attachNativeKnowledgeRootEvidence(branch, originalSource, result, assertCurrent);
+  const payload = rootPayload(originalSource, branch, result.events, result.snapshot);
+  return {
+    events: payload.events,
+    evidence: new NativeKnowledgeRootEvidence(
+      rootEvidenceIssuer,
+      branch,
+      originalSource,
+      assertCurrent,
+      payload,
+    ),
+  };
 }

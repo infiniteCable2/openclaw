@@ -34,11 +34,11 @@ const boundary = vi.hoisted(() => ({ reports: vi.fn() }));
 // The private provenance brands, exact reference selection and fresh rebind checks remain real.
 // mock-isolation: Supply native report/read facts without opening SQLite workers.
 vi.mock("./conversation-knowledge-history.js", () => ({
-  readConversationKnowledgeRootReports: async (params: { revalidate(): Promise<void> }) => {
+  readConversationKnowledgeRootReportView: async (params: { revalidate(): Promise<void> }) => {
     const reports = await boundary.reports(params);
     await params.revalidate();
     // Preserve real cache-issued provenance; ordinary fixtures need a fresh carrier.
-    return readConversationKnowledgeRootSnapshot(reports) ? reports : [...reports];
+    return { events: reports, snapshot: readConversationKnowledgeRootSnapshot(reports) };
   },
 }));
 
@@ -242,6 +242,21 @@ describe("prepared native knowledge root candidates", () => {
       f.receipt,
     ]);
     assertNativeKnowledgeRootContributionGroup(current.evidence, f.branch, fresh);
+    const updated = { ...f.receipt, runId: "replacement-run" };
+    rows.push({
+      seq: 3,
+      event: Object.assign({}, first, { id: "replacement", parentId: "ignored", details: updated }),
+    });
+    const appended = await read();
+    expect(request.full).toHaveBeenCalledOnce();
+    assertNativeKnowledgeRootContribution(appended.evidence, f.branch, updated);
+    assertNativeKnowledgeRootContribution(original.evidence, f.branch, f.receipt);
+    expect(() =>
+      assertNativeKnowledgeRootContribution(original.evidence, f.branch, updated),
+    ).toThrow("no matching native root evidence");
+    expect(() =>
+      assertNativeKnowledgeRootContribution(appended.evidence, f.branch, f.receipt),
+    ).toThrow("no matching native root evidence");
     f.releaseReader();
     expect(() =>
       assertNativeKnowledgeRootContributionGroup(current.evidence, f.branch, fresh),

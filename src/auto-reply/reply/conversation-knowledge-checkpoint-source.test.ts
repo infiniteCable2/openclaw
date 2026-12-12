@@ -14,6 +14,7 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { SessionTranscriptReadFenceError } from "../../config/sessions/session-transcript-read-fence-error.js";
+import { MAX_SESSION_ROW_FACTS_KEYS } from "../../config/sessions/session-transcript-worker.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { PersonalConversationReadRefusedError } from "../../gateway/session-mutation-authorization-error.js";
 import { SessionMutationFactsUnavailableError } from "../../gateway/session-sharing-incognito.js";
@@ -39,7 +40,7 @@ vi.mock("node:timers/promises", async (importOriginal) => ({
 }));
 // mock-isolation: Supply native root provenance without opening storage or indexing histories.
 vi.mock("../../config/sessions/conversation-knowledge-store.js", () => ({
-  readConversationKnowledgeRoot: async () => boundary.root,
+  readConversationKnowledgeRootView: async () => ({ events: boundary.root, evidence: undefined }),
   assertNativeKnowledgeRootContribution() {},
   prepareNativeKnowledgeRootContributionGroup() {},
 }));
@@ -571,7 +572,8 @@ describe("grouped checkpoint prefix validation", () => {
         };
       },
     );
-    const current = { generation: "current", rawSeq: 200, updatedAt: 200 };
+    const highWater = Math.max(200, count);
+    const current = { generation: "current", rawSeq: highWater, updatedAt: highWater };
     const packets = new Map<string, PreparedConversationKnowledgePacket>(
       references.map((value, index) => {
         const rawSeq = cachedVersions[index % cachedVersions.length]!;
@@ -623,32 +625,41 @@ describe("grouped checkpoint prefix validation", () => {
     return { references, packets, current, release };
   }
 
-  it("validates 80 current own originals in two native anchor pages without self grants", async () => {
-    const fixture = groupFixture(80, [200], true);
-    boundary.anchors.mockImplementation(async (_target, selection, _signal, consume) => {
-      const facts = {
-        anchors: fixture.references
-          .map((value) => value.through)
-          .filter((anchor) => selection.entryIds.includes(anchor.entryId)),
-        contextValidated: true as const,
-        contextVersion: fixture.current,
-        session: { sessionId: branch.sessionId, lifecycleRevision: branch.lifecycleRevision },
-      };
-      consume?.(facts);
-      return facts;
-    });
-    const reads = vi.fn(),
-      verified = vi.fn();
-    const held = await sources(() => {}, { onReadRequest: reads });
-    reads.mockClear();
-    expect(await held.verifyAll(fixture.references, verified, fixture.packets)).toBe(true);
-    expect(verified).toHaveBeenCalledTimes(80);
-    expect(reads).toHaveBeenCalledOnce();
-    expect(boundary.anchors).toHaveBeenCalledTimes(2);
-    expect(boundary.personal).not.toHaveBeenCalled();
-    const authority = await prepareSessionSourceAuthority(held.source());
-    expect(authority.checks.filter(({ predicate }) => predicate.transcript)).toHaveLength(1);
-  });
+  it.each([80, MAX_SESSION_ROW_FACTS_KEYS])(
+    "validates %i own originals across bounded pages without self grants",
+    async (count) => {
+      const fixture = groupFixture(count, [Math.max(200, count)], true);
+      boundary.anchors.mockImplementation(async (_target, selection, _signal, consume) => {
+        const facts = {
+          anchors: fixture.references
+            .map((value) => value.through)
+            .filter((anchor) => selection.entryIds.includes(anchor.entryId)),
+          contextValidated: true as const,
+          contextVersion: fixture.current,
+          session: { sessionId: branch.sessionId, lifecycleRevision: branch.lifecycleRevision },
+        };
+        consume?.(facts);
+        return facts;
+      });
+      const reads = vi.fn(),
+        verified = vi.fn();
+      const held = await sources(() => {}, { onReadRequest: reads });
+      reads.mockClear();
+      expect(await held.verifyAll(fixture.references, verified, fixture.packets)).toBe(true);
+      expect(verified).toHaveBeenCalledTimes(count);
+      expect(reads).toHaveBeenCalledOnce();
+      const pages = boundary.anchors.mock.calls.map(([, selection]) => selection.entryIds.length);
+      expect(pages).toEqual(count < MAX_SESSION_ROW_FACTS_KEYS ? [count] : [count - 1, 1]);
+      if (pages.length > 1) {
+        expect(boundary.anchors.mock.calls[1]![1].contextValidation.version).toEqual(
+          fixture.current,
+        );
+      }
+      expect(boundary.personal).not.toHaveBeenCalled();
+      const authority = await prepareSessionSourceAuthority(held.source());
+      expect(authority.checks.filter(({ predicate }) => predicate.transcript)).toHaveLength(1);
+    },
+  );
 
   it("still repairs another own cached prefix when one original anchor is unavailable", async () => {
     const fixture = groupFixture(2, [100], true);

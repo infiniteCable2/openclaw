@@ -50,9 +50,15 @@ vi.mock("../../gateway/session-transcript-read-authority.js", () => ({
 // mock-isolation: Native facts and provenance are supplied without opening their databases.
 vi.mock("../../config/sessions/conversation-knowledge-store.js", () => ({
   issuePreparedKnowledgeRootCandidates: boundary.manifest,
-  readConversationKnowledgeRoot: boundary.root,
+  readConversationKnowledgeRootView: async (params: unknown) => {
+    const events = await boundary.root(params);
+    return { events, evidence: events.evidence };
+  },
   readConversationKnowledgeBranch: vi.fn(),
-  readPreparedConversationKnowledgeRoot: boundary.rebind,
+  readPreparedConversationKnowledgeRootView: async (params: unknown) => {
+    const events = await boundary.rebind(params);
+    return { events, evidence: events.evidence };
+  },
 }));
 // mock-isolation: Packet identity is fixed here; no packet is hydrated or admitted by this fixture.
 vi.mock("../../config/sessions/conversation-knowledge-packets.js", () => ({
@@ -114,7 +120,10 @@ vi.mock("../../logging/diagnostic-runtime.js", () => ({
 
 const resources = new Set<OpenClawAgentDatabaseAsyncResource>();
 
-function fixture(signal?: AbortSignal) {
+function fixture(
+  signal?: AbortSignal,
+  prepareWindow?: Parameters<typeof createConversationKnowledgeSourceReader>[0]["prepareWindow"],
+) {
   const branch: ConversationKnowledgeBranch = {
     agentId: "example",
     storePath: path.resolve("synthetic-source-recovery.sqlite"),
@@ -183,6 +192,7 @@ function fixture(signal?: AbortSignal) {
     read.grant.release();
   };
   const reader = createConversationKnowledgeSourceReader({
+    prepareWindow,
     branch,
     originalParticipant: { type: "profile", id: "person-example" },
     targetFacts: {
@@ -227,6 +237,28 @@ afterEach(async () => {
 });
 
 describe("source grant failure recovery", () => {
+  it("reads the current range independently if a successor lost admission", async () => {
+    const prepareWindow = vi.fn().mockRejectedValue(new SessionTranscriptReadFenceError("retired"));
+    const f = fixture(undefined, prepareWindow);
+    const next = { ...f.receipt, through: { ...f.receipt.through, entryId: "next", rawSeq: 3 } };
+    const { source } = await f.reader.take(f.receipt, [next]);
+    expect(prepareWindow).toHaveBeenCalledExactlyOnceWith([f.receipt, next]);
+    expect(source?.through).toEqual(f.receipt.through);
+    expect(boundary.grant).toHaveBeenCalledOnce();
+    expect(boundary.grant.mock.calls[0]![0].personal.contribution).toBe(f.receipt);
+    f.drop(source!.read);
+    expect(f.reads).toHaveLength(0);
+  });
+
+  it("does not turn a failed window worker into an individual grant", async () => {
+    const failure = new Error("worker unavailable");
+    const f = fixture(undefined, async () => {
+      throw failure;
+    });
+    await expect(f.reader.take(f.receipt, [f.receipt])).rejects.toBe(failure);
+    expect(boundary.grant).not.toHaveBeenCalled();
+  });
+
   it.each(["authorization", "range"])(
     "quietly refuses explicit native %s denial without revealing cached data",
     async (kind) => {

@@ -8,7 +8,6 @@ import { resolveAgentHarnessSelectionDecision } from "../../agents/harness/selec
 import { tryCreateIdleSessionMaintenanceOwner } from "../../agents/session-maintenance/coordinator.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import type { ConversationKnowledgeBranch } from "../../config/sessions/conversation-knowledge-store.js";
-import { MAX_TRANSCRIPT_REPORT_BATCH_SIZE } from "../../config/sessions/session-accessor.sqlite-transcript-reports.types.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import {
   composeSessionSourceAssertion,
@@ -493,7 +492,7 @@ export async function admitPreparedConversationKnowledgeWhileIdle(
                             signal: owner.signal,
                             assertCurrent: check,
                             readyOnly: true,
-                            packetBudget: MAX_TRANSCRIPT_REPORT_BATCH_SIZE,
+                            packetBudget: 32,
                             canAdmitPacket,
                             retainInHistory: {
                               writeTarget: {

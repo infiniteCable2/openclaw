@@ -12,8 +12,8 @@ import {
 import { selectConversationKnowledgeReceipts } from "../../config/sessions/conversation-knowledge-selection.js";
 import {
   issuePreparedKnowledgeRootCandidates,
-  readConversationKnowledgeRoot,
-  readPreparedConversationKnowledgeRoot,
+  readConversationKnowledgeRootView,
+  readPreparedConversationKnowledgeRootView,
   type PreparedKnowledgeRootCandidates,
   type ConversationKnowledgeBranch,
 } from "../../config/sessions/conversation-knowledge-store.js";
@@ -93,7 +93,7 @@ export async function readConversationKnowledgeInputs(params: {
     (await readVersionFacts(target)).version;
   const rebind = async (manifest: PreparedKnowledgeRootCandidates) => {
     try {
-      return await readPreparedConversationKnowledgeRoot({ ...params, manifest });
+      return await readPreparedConversationKnowledgeRootView({ ...params, manifest });
     } catch (error) {
       params.signal?.throwIfAborted();
       cache?.clearPreparationInputs();
@@ -106,17 +106,17 @@ export async function readConversationKnowledgeInputs(params: {
       return rebind(params.manifest);
     }
     if (!cache) {
-      return readConversationKnowledgeRoot(params);
+      return readConversationKnowledgeRootView(params);
     }
     const target = { ...params.branch, ...params.branch.root };
     let version = await readVersion(target);
     const cached = cache.preparationRoot(version);
     if (cached) {
-      const events = await rebind(cached);
+      const view = await rebind(cached);
       const current = await readVersion(target);
       if (isDeepStrictEqual(version, current)) {
         logInputRoot("hit");
-        return events;
+        return view;
       }
       logInputRoot("version-changed");
       cache.preparationRoot(current);
@@ -124,13 +124,13 @@ export async function readConversationKnowledgeInputs(params: {
     } else {
       logInputRoot("miss");
     }
-    const events = await readConversationKnowledgeRoot(params);
+    const view = await readConversationKnowledgeRootView(params);
     const current = await readVersion(target);
     if (isDeepStrictEqual(version, current)) {
       try {
         const manifest = issuePreparedKnowledgeRootCandidates(
-          events.evidence,
-          selectConversationKnowledgeReceipts(events, ""),
+          view.evidence,
+          selectConversationKnowledgeReceipts(view.events, ""),
           { maxBytes: cache.maxPreparedRootBytes },
         );
         cache.retainPreparationRoot(current, manifest, epoch);
@@ -154,9 +154,9 @@ export async function readConversationKnowledgeInputs(params: {
     } else {
       logInputRoot("changed-during-read");
     }
-    return events;
+    return view;
   };
-  const events = await readRoot();
+  const { events, evidence } = await readRoot();
   check();
   const readDurableProgress = (
     hints?: Pick<
@@ -236,7 +236,7 @@ export async function readConversationKnowledgeInputs(params: {
           ? { extension }
           : {
               initial: {
-                rootEvidence: events.evidence,
+                rootEvidence: evidence,
                 version,
                 onUsed: () => {
                   usedInitial = true;
@@ -256,7 +256,7 @@ export async function readConversationKnowledgeInputs(params: {
       try {
         targetCache.retainPreparationProgress(
           current,
-          issuePreparedKnowledgeRootCandidates(events.evidence, [], {
+          issuePreparedKnowledgeRootCandidates(evidence, [], {
             maxBytes: targetCache.maxPreparedRootBytes,
           }),
           progress,
@@ -324,5 +324,5 @@ export async function readConversationKnowledgeInputs(params: {
       ? await readProgress()
       : undefined;
   check();
-  return { events, retained };
+  return { events, evidence, retained };
 }

@@ -10,6 +10,7 @@ import {
 } from "./session-accessor.sqlite-transcript-reports.kernel.js";
 import {
   MAX_TRANSCRIPT_REPORT_BATCH_SIZE,
+  MAX_TRANSCRIPT_REPORT_PAGE_SIZE,
   type TranscriptReportReceiptQuery,
   type TranscriptReportReceiptObservation,
 } from "./session-accessor.sqlite-transcript-reports.types.js";
@@ -53,7 +54,7 @@ export function observeTranscriptReportReceipts(
     for (
       let start = 0, batchSize = 1;
       start < path.length && wanted.size > 0;
-      batchSize = Math.min(MAX_TRANSCRIPT_REPORT_BATCH_SIZE, batchSize * 8)
+      batchSize = Math.min(MAX_TRANSCRIPT_REPORT_PAGE_SIZE, batchSize * 8)
     ) {
       const bySeq = new Map<number, { entry: (typeof path)[number]; customType: string }>();
       while (start < path.length && bySeq.size < batchSize) {

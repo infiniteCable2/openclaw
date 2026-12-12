@@ -25,6 +25,7 @@ import {
   upsertSessionEntryCore,
 } from "./session-accessor.js";
 import { loadSessionEntryForAdmission } from "./session-accessor.sqlite-entry-admission.js";
+import { MAX_TRANSCRIPT_REPORT_BATCH_SIZE } from "./session-accessor.sqlite-transcript-reports.types.js";
 import { appendTranscriptEventSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import type { SessionSourceAssertion, SessionSourcePredicate } from "./session-source-authority.js";
 import * as sourceAuthority from "./session-source-authority.js";
@@ -164,7 +165,8 @@ describe("native retained conversation knowledge packets", () => {
             throw new Error("Expected native donor version");
           }
           const sourceVersion = context.version;
-          const packets = Array.from({ length: 32 }, (_, offset) => ({
+          const count = MAX_TRANSCRIPT_REPORT_BATCH_SIZE;
+          const packets = Array.from({ length: count }, (_, offset) => ({
             receipt,
             text: projection(receipt, `Synthetic segment ${offset}.`),
             offset,
@@ -180,23 +182,23 @@ describe("native retained conversation knowledge packets", () => {
               reader,
               packets: batch,
             });
-          expect((await retain(packets)).appended).toBe(32);
+          expect((await retain(packets)).appended).toBe(count);
           expect(firstPrepare).toHaveBeenCalledOnce();
           expect(secondPrepare).not.toHaveBeenCalled();
           // Each serialization guard still checks the prepared owner, without
           // re-running unprepared cohort reads once per report.
-          expect(firstPreparedCurrent.mock.calls.length).toBeGreaterThanOrEqual(64);
+          expect(firstPreparedCurrent.mock.calls.length).toBeGreaterThanOrEqual(count * 2);
           expect(firstCurrent.mock.calls.length).toBeLessThan(32);
           expect(prefixChecks.at(-1)).toHaveLength(1);
           firstPrepare.mockClear();
           prefixChecks.length = 0;
           const mixed = packets.map((packet, index) => ({
             ...packet,
-            offset: packet.offset + 32,
-            nextOffset: packet.nextOffset + 32,
-            source: index === 31 ? second : first,
+            offset: packet.offset + count,
+            nextOffset: packet.nextOffset + count,
+            source: index === count - 1 ? second : first,
           }));
-          expect((await retain(mixed)).appended).toBe(32);
+          expect((await retain(mixed)).appended).toBe(count);
           expect(firstPrepare).toHaveBeenCalledOnce();
           expect(secondPrepare).toHaveBeenCalledOnce();
           expect(prefixChecks.at(-1)).toHaveLength(1);
@@ -213,16 +215,16 @@ describe("native retained conversation knowledge packets", () => {
           prefixChecks.length = 0;
           const versions = packets.map((packet, index) => ({
             ...packet,
-            offset: packet.offset + 64,
-            nextOffset: packet.nextOffset + 64,
-            sourceVersion: index === 31 ? nextVersion : packet.sourceVersion,
+            offset: packet.offset + count * 2,
+            nextOffset: packet.nextOffset + count * 2,
+            sourceVersion: index === count - 1 ? nextVersion : packet.sourceVersion,
           }));
-          expect((await retain(versions)).appended).toBe(32);
+          expect((await retain(versions)).appended).toBe(count);
           expect(prefixChecks.at(-1)).toHaveLength(2);
           // Every packet's donor identity is checked before predicates can coalesce.
           const invalid = [...packets];
-          invalid[31] = {
-            ...packets[31]!,
+          invalid[count - 1] = {
+            ...packets[count - 1]!,
             receipt: { ...receipt, source: { ...donor, sessionId: "replaced-donor" } },
           };
           await expect(retain(invalid)).rejects.toThrow(
@@ -238,7 +240,7 @@ describe("native retained conversation knowledge packets", () => {
             (await loadTranscriptEvents(branch))
               .map(asOptionalRecord)
               .filter((event) => event?.customType === CONVERSATION_KNOWLEDGE_CONTEXT),
-          ).toHaveLength(96);
+          ).toHaveLength(3 * count);
         } finally {
           preparation.mockRestore();
           await databaseClaim.release();

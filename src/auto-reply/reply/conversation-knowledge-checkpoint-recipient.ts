@@ -13,7 +13,7 @@ import { conversationKnowledgeContributionId } from "../../config/sessions/conve
 import { selectConversationKnowledgeReceipts } from "../../config/sessions/conversation-knowledge-selection.js";
 import {
   prepareConversationKnowledgeRootSubset,
-  readPreparedConversationKnowledgeRoot,
+  readPreparedConversationKnowledgeRootEvidence,
   type PreparedKnowledgeRootCandidates,
 } from "../../config/sessions/conversation-knowledge-store.js";
 import type { ConversationKnowledgeReference } from "../../config/sessions/conversation-knowledge.js";
@@ -110,7 +110,7 @@ export async function prepareRecipientConversationProjection(
       // Identical selection keeps its manifest and grouped custody across batches.
       manifest = publishPreparedConversationKnowledgeRoot({
         cache,
-        evidence: events.evidence,
+        evidence: inputs.evidence,
         branch,
         receipts: current,
         audienceIdentity: targetFacts.audienceIdentity,
@@ -122,9 +122,9 @@ export async function prepareRecipientConversationProjection(
       cache.clearPreparedRoot();
       return false;
     }
-    let selectedEvents: Awaited<ReturnType<typeof readPreparedConversationKnowledgeRoot>>;
+    let selectedEvidence: Awaited<ReturnType<typeof readPreparedConversationKnowledgeRootEvidence>>;
     try {
-      selectedEvents = await readPreparedConversationKnowledgeRoot({
+      selectedEvidence = await readPreparedConversationKnowledgeRootEvidence({
         ...params,
         branch,
         manifest,
@@ -209,7 +209,7 @@ export async function prepareRecipientConversationProjection(
       const retainedManifest =
         cachedGroup && cache.preparedContributionGroupManifest(sourceTarget, manifest);
       const subset = prepareConversationKnowledgeRootSubset({
-        evidence: selectedEvents.evidence,
+        evidence: selectedEvidence,
         branch,
         ...(retainedManifest
           ? { manifest: retainedManifest }

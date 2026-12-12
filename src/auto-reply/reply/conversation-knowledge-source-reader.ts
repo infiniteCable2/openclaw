@@ -37,7 +37,11 @@ import { readSessionTranscriptModelContextAsync } from "../../config/sessions/se
 import { SessionTranscriptReadFenceError } from "../../config/sessions/session-transcript-read-fence-error.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { preparePersonalConversationRead } from "../../gateway/session-transcript-personal-read.js";
+import { SessionMutationAuthorizationChangedError } from "../../gateway/session-mutation-authorization-error.js";
+import type {
+  PreparedPersonalConversationContributionGroup,
+  preparePersonalConversationRead,
+} from "../../gateway/session-transcript-personal-read.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ConversationPrivateAudience } from "../../sessions/conversation-private-audience.js";
 import {
@@ -339,6 +343,9 @@ export type ConversationKnowledgeSourceReaderParams = {
   readyOnly?: boolean;
   retainInHistory?: boolean;
   preparedManifest?: PreparedKnowledgeRootCandidates;
+  prepareWindow?(
+    references: readonly ConversationKnowledgeReference[],
+  ): Promise<PreparedPersonalConversationContributionGroup>;
   hasRetainedContribution(contributionId: string): boolean;
   reads: ConversationKnowledgeHeldSource[];
   drop: (read: ConversationKnowledgeHeldSource) => void;
@@ -444,12 +451,34 @@ export function createConversationKnowledgeSourceReader(
       }
       return preparation;
     },
-    async take(receipt: ConversationKnowledgeReference) {
+    async take(
+      receipt: ConversationKnowledgeReference,
+      successors?: readonly ConversationKnowledgeReference[],
+    ) {
       const contributionId = conversationKnowledgeContributionId(receipt);
       const prefetched = prepared.get(contributionId);
       prepared.delete(contributionId);
       if (prefetched && reads.includes(prefetched.source.read)) {
         return prefetched;
+      }
+      if (params.prepareWindow && successors?.length) {
+        try {
+          const window = await params.prepareWindow([receipt, ...successors]);
+          const source = await prepareSource(receipt, window);
+          if (source) {
+            return { source, projection: undefined };
+          }
+        } catch (error) {
+          params.signal?.throwIfAborted();
+          params.assertCurrent();
+          targetFacts.assertCurrent();
+          if (
+            !(error instanceof SessionTranscriptReadFenceError) &&
+            !(error instanceof SessionMutationAuthorizationChangedError)
+          ) {
+            throw error;
+          }
+        }
       }
       return { source: await prepareSource(receipt), projection: undefined };
     },
@@ -476,7 +505,7 @@ export function createConversationKnowledgeSourceReader(
           through,
           {
             ...CONVERSATION_KNOWLEDGE_SOURCE_LIMITS,
-            ...(grant.contributionRange ? { from: grant.contributionRange.from } : {}),
+            ...(preparedSource.from ? { from: preparedSource.from } : {}),
           },
         );
       if (preparedProjection) {
@@ -495,7 +524,7 @@ export function createConversationKnowledgeSourceReader(
           const id = conversationKnowledgeContributionId(next);
           return prepared.has(id) || params.hasRetainedContribution(id)
             ? undefined
-            : prepareSource(next);
+            : prepareSource(next, preparedSource.window);
         },
         drop: params.drop,
         assertCurrent: () => {

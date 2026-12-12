@@ -25,13 +25,20 @@ const rootCache = new ConversationKnowledgeRootCache();
 
 /** Only infrastructure roots opt in; recipients retain native compaction-aware reads. */
 export async function readConversationKnowledgeRootReports(
+  params: Parameters<typeof readConversationKnowledgeRootReportView>[0],
+) {
+  const view = await readConversationKnowledgeRootReportView(params);
+  return view.events;
+}
+
+export async function readConversationKnowledgeRootReportView(
   params: Omit<KnowledgeReportsRead, "modelContextOnly" | "detailsOnly"> & {
     source: CapturedSessionEntryReadSource;
     lifecycleRevision: string;
     revalidate(): Promise<void>;
     continuation?: ConversationKnowledgeRootContinuation;
   },
-): Promise<TranscriptEvent[]> {
+) {
   const target = { ...params.target, storePath: params.source.path };
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
@@ -42,7 +49,7 @@ export async function readConversationKnowledgeRootReports(
   return withSessionTranscriptDeltaReader(
     target,
     (reader) =>
-      rootCache.read({
+      rootCache.readView({
         ...params,
         ...target,
         assertCurrent,
