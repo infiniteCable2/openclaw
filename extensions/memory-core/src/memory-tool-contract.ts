@@ -107,6 +107,7 @@ const GET_READ_OUTCOME_GUIDANCE =
 
 export const MEMORY_SEARCH_TOOL_CONTRACT = {
   label: "Memory Search",
+  publicActivity: { actions: { en: "Search memory", de: "Erinnerungen durchsuchen" } },
   name: "memory_search",
   parameters: MemorySearchSchema,
   prepareArguments: (args: unknown) => {
@@ -135,6 +136,7 @@ export const MEMORY_SEARCH_TOOL_CONTRACT = {
 
 export const MEMORY_GET_TOOL_CONTRACT = {
   label: "Memory Get",
+  publicActivity: { actions: { en: "Read memory", de: "Erinnerung lesen" } },
   name: "memory_get",
   parameters: MemoryGetSchema,
   describe: ({ files, citationsMode }: MemorySourceContract) =>

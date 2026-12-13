@@ -520,6 +520,7 @@ export function createWebFetchTool(options?: {
       : undefined;
   const tool: AnyAgentTool = {
     label: "Web Fetch",
+    publicActivity: { actions: { en: "Fetch web page", de: "Webseite abrufen" } },
     name: "web_fetch",
     resultContentSource: "network",
     description: "Fetch URL; extract readable markdown/text. Lightweight; no browser automation.",

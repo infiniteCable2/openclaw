@@ -14,6 +14,7 @@ import {
   parseAssistantTextSignature,
 } from "../shared/chat-message-content.js";
 import { isDeliverableMessageChannel } from "../utils/message-channel-normalize.js";
+import { captureRequested } from "./activity-evidence.js";
 import { sanitizeForConsole } from "./console-sanitize.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import type {
@@ -404,8 +405,12 @@ export function handleToolExecutionStart(
       evt.lifecycleProvenance === "nested"
         ? evt.activityTool
         : ctx.params.activityTools?.get(rawToolName);
+    if (!hideFromChannelProgress && nativeTool) {
+      captureRequested(runId, toolCallId, args);
+    }
     const itemData = {
       [activityOrigin]: {
+        runId,
         parentToolCallId: evt.parentToolCallId,
         details: projectToolStart(nativeTool, args),
       },

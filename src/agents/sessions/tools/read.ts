@@ -488,6 +488,7 @@ function createReadToolDefinitionInternal(
   const definition: ToolDefinition<typeof readToolInputSchema, ReadToolDetails> = {
     name: "read",
     label: "read",
+    publicActivity: { actions: { en: "Read file", de: "Datei lesen" } },
     description: `Read text/image file (jpg/png/gif/webp/bmp); images attach to model context. Text caps ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB. Continue with offset/limit, or cursor within a long line. Totals are absent until EOF is reached.`,
     promptSnippet: "Read file contents",
     promptGuidelines: ["Use read to examine files and its offset, limit, or cursor to continue."],

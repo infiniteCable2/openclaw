@@ -93,6 +93,7 @@ export function createInstalledSkillTools(
       {
         name: "skills_search",
         label: "Search Installed Skills",
+        publicActivity: { actions: { en: "Find skills", de: "Skills suchen" } },
         description:
           "Find relevant installed, eligible skills by task or exact name, including skills omitted from the prompt directory. Searches names and descriptions, plus bounded instruction text when skill reads are allowed. Returns metadata only; coverage reports any incomplete body indexing. Read the selected skill's whole instructions before applying it. Does not search ClawHub or install anything.",
         parameters: SkillsSearchSchema,
@@ -127,6 +128,7 @@ export function createInstalledSkillTools(
       {
         name: "skills_read",
         label: "Read Installed Skill",
+        publicActivity: { actions: { en: "Read skill", de: "Skill lesen" } },
         description:
           "Load complete SKILL.md instructions for an exact installed skill name; search is not required first. Optional relativePath reads a UTF-8 text companion (up to 256 KiB) inside a local skill directory. Restricted placements are instruction-only. Does not execute files or grant command permissions.",
         parameters: SkillsReadSchema,

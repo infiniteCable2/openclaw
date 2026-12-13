@@ -227,6 +227,7 @@ function* createMessageToolSteps(
 
   return {
     label: "Message",
+    publicActivity: { actions: { en: "Handle message", de: "Nachricht bearbeiten" } },
     name: "message",
     displaySummary: "Send and manage messages across configured channels.",
     description,

@@ -227,6 +227,7 @@ export function createSessionsSearchTool(opts?: {
   const callGateway = opts?.callGateway ?? callAgentToolGatewayRequest;
   return {
     label: "Sessions Search",
+    publicActivity: { actions: { en: "Search sessions", de: "Sitzungen durchsuchen" } },
     name: "sessions_search",
     displaySummary: SESSIONS_SEARCH_TOOL_DISPLAY_SUMMARY,
     description: describeSessionsSearchTool({ sessionLinkBase: opts?.sessionLinkBase }),

@@ -550,3 +550,99 @@ it("tees tool events while preserving the channel callback results", async () =>
   ).resolves.toBe(false);
   expect(onItemEvent).toHaveBeenCalledWith({ itemId: "i1", status: "completed" });
 });
+
+it("only narrates public actions via an explicit isolated utility route", async () => {
+  const pinned = "ollama-cloud/gpt-oss:20b";
+  const generate = vi.mocked(generateNarration).mockResolvedValue({ text: "Aktivität prüfen" });
+  const onUpdate = vi.fn();
+  const attach = (
+    utilityModel?: { primary: string; fallbacks: string[] },
+    activityNarratorModel?: string,
+  ) =>
+    attachNarrator({
+      cfg: {
+        agents: {
+          entries: { main: { activityNarratorModel } },
+          defaults: { model: { primary: "openai/main" }, utilityModel },
+        },
+      },
+      agentId: "main",
+      userMessage: "PRIVATE_INPUT",
+      opts: {
+        publicNarration: () => ({ phase: 2, actions: ["Webseite abrufen"] }),
+        onItemEvent: () => true,
+        onNarrationUpdate: onUpdate,
+      },
+    });
+  for (const value of [
+    undefined,
+    { primary: "openai/main", fallbacks: [] },
+    { primary: pinned, fallbacks: ["openai/main"] },
+    { primary: pinned, fallbacks: [] },
+  ]) {
+    await attach(value)?.onItemEvent?.({
+      kind: "tool",
+      phase: "start",
+      origin: { details: { action_de: "Webseite abrufen" } },
+    });
+  }
+  await flushNarrations();
+  expect(generate).not.toHaveBeenCalled();
+  modelMocks.prepare.mockResolvedValue({ provider: "ollama-cloud", model: "gpt-oss:20b" });
+  const opts = attach({ primary: "openai/other", fallbacks: ["openai/main"] }, pinned);
+  await opts?.onItemEvent?.({
+    kind: "tool",
+    phase: "start",
+    title: "PRIVATE_TITLE",
+    origin: { details: { action_de: "Webseite abrufen" } },
+  });
+  await flushNarrations();
+  expect(modelMocks.prepare).toHaveBeenCalledWith(expect.objectContaining({ pinned }));
+  expect(generate).toHaveBeenCalledOnce();
+  const input = generate.mock.calls[0]?.[0].input;
+  expect(input?.activityNotes).toEqual(["Webseite abrufen"]);
+  expect(JSON.stringify(input)).not.toContain("PRIVATE");
+  expect(onUpdate).toHaveBeenCalledWith({ text: "Aktivität prüfen", phase: 2 });
+});
+
+it("waits for one prolonged public action and discards a late title on phase change", async () => {
+  vi.useFakeTimers();
+  const began = Date.now();
+  let phase = 1;
+  const reply = createDeferred<string>();
+  const generate = vi
+    .mocked(generateNarration)
+    .mockImplementation(async () => ({ text: await reply.promise }));
+  modelMocks.prepare.mockResolvedValue({ provider: "ollama-cloud", model: "gpt-oss:20b" });
+  const onUpdate = vi.fn();
+  const opts = attachNarrator({
+    cfg: {
+      agents: {
+        entries: { main: { activityNarratorModel: "ollama-cloud/gpt-oss:20b" } },
+      },
+    },
+    agentId: "main",
+    opts: {
+      publicNarration: () => ({
+        phase,
+        elapsedMs: Date.now() - began,
+        actions: ["Webseite abrufen"],
+      }),
+      onItemEvent: () => true,
+      onNarrationUpdate: onUpdate,
+    },
+  });
+  await opts?.onItemEvent?.({
+    kind: "tool",
+    phase: "start",
+    origin: { details: { action_de: "Webseite abrufen" } },
+  });
+  await vi.advanceTimersByTimeAsync(11999);
+  expect(generate).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(generate).toHaveBeenCalledOnce();
+  phase++;
+  reply.resolve("Überholter Titel");
+  await flushNarrations();
+  expect(onUpdate).not.toHaveBeenCalled();
+});

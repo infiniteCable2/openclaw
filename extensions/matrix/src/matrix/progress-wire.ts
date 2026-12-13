@@ -1,32 +1,40 @@
 import type { ActivitySnapshot } from "openclaw/plugin-sdk/channel-outbound";
-export const PROGRESS_EVENT = "io.openclaw.progress.v1";
-export const PROGRESS_EVENT_V2 = "io.openclaw.progress.v2";
 export const PROGRESS_EVENT_V3 = "io.openclaw.progress.v3";
-export type ProgressVersion = 1 | 2 | 3;
-export function progressEvent(v: ProgressVersion) {
-  return v === 3 ? PROGRESS_EVENT_V3 : v === 2 ? PROGRESS_EVENT_V2 : PROGRESS_EVENT;
-}
 type Base = {
+  v: 3;
   room_id: string;
   subscription_id: string;
 };
-export type Cancel = Base & {
-  v: 2 | 3;
-  kind: "cancel";
-  turn_id: string;
-  request_event_id: string;
-  thread_id?: string;
-  cancel_id: string;
+type Target = Base & { turn_id: string; request_event_id: string; thread_id?: string };
+export type Cancel = Target & { kind: "cancel"; cancel_id: string };
+export type Details = Target & {
+  kind: "details";
+  detail_id: string;
+  step_id: string;
+  phase: number;
+  offset: number;
+};
+export type DetailsResult = Omit<Details, "kind"> & {
+  kind: "details_result";
+  status: "ok" | "unavailable" | "expired" | "denied";
+  entries?: {
+    kind: "requested" | "effective" | "started" | "result" | "output" | "finished" | "warning";
+    at_ms: number;
+    text: string;
+    masked?: true;
+  }[];
+  next_offset?: number;
+  truncated?: true;
 };
 export type CancelStatus = "requested" | "cancelled" | "finished" | "denied" | "unavailable";
 export type CancelResult = Omit<Cancel, "kind"> & { kind: "cancel_result"; status: CancelStatus };
-export type ProgressRequest = Subscription | Cancel;
+export type ProgressRequest = Subscription | Cancel | Details;
 export type Subscription = Base & {
-  v: ProgressVersion;
+  v: 3;
   kind: "subscribe" | "unsubscribe";
 };
 export type ProgressContent = ActivitySnapshot & {
-  v: ProgressVersion;
+  v: 3;
   room_id: string;
   request_event_id: string;
   thread_id?: string;
@@ -38,111 +46,67 @@ export type LiveProgress = ProgressContent & {
   subscription_id: string;
   cancellable?: boolean;
 };
-export function readProgressSubscription(
-  content: Record<string, unknown>,
-  version: ProgressVersion = 1,
-): Subscription | undefined {
-  if (
-    !content ||
-    Object.keys(content).length !== 4 ||
-    content.v !== version ||
-    (content.kind !== "subscribe" && content.kind !== "unsubscribe") ||
-    typeof content.room_id !== "string" ||
-    !/^![^\s]{1,511}$/u.test(content.room_id) ||
-    typeof content.subscription_id !== "string" ||
-    !/^[a-f0-9]{32}$/u.test(content.subscription_id)
-  ) {
-    return;
-  }
-  return {
-    v: version,
-    kind: content.kind,
-    room_id: content.room_id,
-    subscription_id: content.subscription_id,
-  };
-}
-
 function isHex(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{32}$/u.test(value);
 }
 function eventId(value: unknown): value is string {
   return typeof value === "string" && /^\$[^\s\p{Cc}]{1,511}$/u.test(value);
 }
-export function readProgressV2(content: Record<string, unknown>) {
-  return readProgressRequest(content, 2);
-}
-export function readProgressV3(content: Record<string, unknown>) {
-  return readProgressRequest(content, 3);
-}
-function readProgressRequest(
-  content: Record<string, unknown>,
-  version: 2 | 3,
-): ProgressRequest | undefined {
-  if (content?.kind !== "cancel") {
-    return readProgressSubscription(content, version);
+export function readProgressV3(content: Record<string, unknown>): ProgressRequest | undefined {
+  if (!content || typeof content !== "object" || Array.isArray(content)) {
+    return;
   }
-  const { v, room_id, subscription_id, turn_id, request_event_id, thread_id, cancel_id } = content;
+  const { v, kind, room_id, subscription_id, turn_id, request_event_id, thread_id } = content;
   if (
-    v !== version ||
-    Object.keys(content).length !== (thread_id === undefined ? 7 : 8) ||
+    v !== 3 ||
     typeof room_id !== "string" ||
     !/^![^\s\p{Cc}]{1,511}$/u.test(room_id) ||
-    !isHex(subscription_id) ||
+    !isHex(subscription_id)
+  ) {
+    return;
+  }
+  const count = Object.keys(content).length;
+  if (kind === "subscribe" || kind === "unsubscribe") {
+    if (count === 4) {
+      return { v, kind, room_id, subscription_id };
+    }
+    return;
+  }
+  if (
     !isHex(turn_id) ||
-    !isHex(cancel_id) ||
     !eventId(request_event_id) ||
     (thread_id !== undefined && !eventId(thread_id))
   ) {
     return;
   }
-  return {
-    v: version,
-    kind: "cancel",
+  const target = {
+    v: 3 as const,
     room_id,
     subscription_id,
     turn_id,
     request_event_id,
-    cancel_id,
     ...(thread_id ? { thread_id } : {}),
   };
-}
-
-export function projectProgress(data: ProgressContent, v: ProgressVersion): ProgressContent {
-  const { omitted_count = 0, steps, ...base } = data;
-  const limit = v === 1 ? 24 : 64;
-  const visible = steps.slice(-limit);
-  if (v !== 1) {
-    return {
-      ...base,
-      v,
-      steps:
-        v === 3
-          ? visible
-          : visible.map(
-              ({ id, kind, state, duration_ms, exit_code, tool, action, detail, language }) => ({
-                id,
-                kind,
-                state,
-                duration_ms,
-                exit_code,
-                tool,
-                action,
-                detail,
-                language,
-              }),
-            ),
-      omitted_count: omitted_count + steps.length - visible.length,
-    };
+  const fields = count - (thread_id ? 1 : 0);
+  if (kind === "cancel" && fields === 7 && isHex(content.cancel_id)) {
+    return { ...target, kind, cancel_id: content.cancel_id };
   }
-  return {
-    ...base,
-    v,
-    steps: visible.map(({ id, kind, state, duration_ms, exit_code }) => ({
-      id,
-      kind,
-      state: state === "blocked" ? "rejected" : state === "unknown" ? "running" : state,
-      duration_ms,
-      exit_code,
-    })),
-  };
+  const { detail_id, phase, step_id, offset } = content;
+  if (
+    kind === "details" &&
+    fields === 10 &&
+    isHex(detail_id) &&
+    typeof phase === "number" &&
+    Number.isSafeInteger(phase) &&
+    phase > 0 &&
+    typeof step_id === "string" &&
+    /^s[1-9]\d{0,14}$/u.test(step_id) &&
+    typeof offset === "number" &&
+    Number.isInteger(offset) &&
+    offset >= 0 &&
+    offset < 128
+  ) {
+    return { ...target, kind, detail_id, phase, step_id, offset };
+  }
+  return undefined;
 }

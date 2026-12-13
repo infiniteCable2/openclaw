@@ -76,7 +76,7 @@ describe("personal Matrix avatar reply", () => {
         { kind: "render", state: success ? "completed" : "failed" },
       ]);
       const content = await progress.attachment(payload, "final")?.prepare("!room:example");
-      expect(content?.["io.openclaw.progress.v1"]?.steps).toHaveLength(2);
+      expect(content?.["io.openclaw.progress.v3"]?.steps).toHaveLength(2);
     },
   );
   it("requires the marked input, a current private audience, and the exact per-agent source", () => {

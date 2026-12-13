@@ -23,6 +23,7 @@ import {
   getPluginValueInstance,
 } from "../plugins/plugin-instance-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { captureAttempt } from "./activity-evidence.js";
 import { copyBeforeToolCallWrapperMetadata } from "./agent-tool-metadata.js";
 import {
   captureAgentToolExecutionBudget,
@@ -394,6 +395,7 @@ export function wrapToolWithBeforeToolCallHook(
       }
       const hookParams = normalizeCodeModeExecBeforeHookParams({ tool, params: preparedParams });
       const hookMetadata = getCodeModeExecBeforeHookMetadata({ tool, params: preparedParams });
+      const evidence = captureAttempt(ctx?.runId, toolCallId);
       const attempt = ctx ? prepareToolAttempt(ctx, normalizedToolName, toolCallId) : undefined;
       let outcome: HookOutcome;
       try {
@@ -424,6 +426,7 @@ export function wrapToolWithBeforeToolCallHook(
         throw tagBeforeToolCallFailure(error, signal, "before_tool_call");
       }
       if (outcome.blocked) {
+        evidence?.blocked();
         if (outcome.kind !== "veto") {
           recordPreExecutionDisposition(
             outcome.params ?? hookParams,
@@ -533,7 +536,8 @@ export function wrapToolWithBeforeToolCallHook(
                 }
                 return skillUseScope.run(() => {
                   attempt?.start();
-                  return (execute as ForwardedToolExecution)(...args);
+                  const perform = () => (execute as ForwardedToolExecution)(...args);
+                  return evidence ? evidence.run(executeParams, perform) : perform();
                 });
               });
             });
@@ -568,6 +572,7 @@ export function wrapToolWithBeforeToolCallHook(
           rememberPendingTerminalPresentation(preparedTerminalPresentation, ctx?.runId, toolCallId);
         }
         const terminalDiagnostic = resolveToolResultTerminalDiagnostic(result, durationMs);
+        evidence?.result(result);
         attempt?.finishResult(terminalDiagnostic, result, signal);
         if (terminalDiagnostic.type === "tool.execution.completed" && !signal?.aborted) {
           recordProgress?.();
@@ -602,6 +607,7 @@ export function wrapToolWithBeforeToolCallHook(
         return result;
       } catch (err) {
         const errorDiagnostic = resolveToolErrorDiagnostic(err, signal);
+        evidence?.failed(errorDiagnostic, err);
         attempt?.finishError(errorDiagnostic.terminalReason, err);
         if (hookOptions.emitDiagnostics) {
           emitTrustedDiagnosticEventWithPrivateData(

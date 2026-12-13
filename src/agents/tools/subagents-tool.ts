@@ -103,6 +103,7 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
   };
   const tool: AnyAgentTool = {
     label: "Subagents",
+    publicActivity: { actions: { en: "Manage subagents", de: "Unteragenten verwalten" } },
     name: "subagents",
     parameters: SubagentsToolSchema,
     repeatable: { actions: ["list"] },

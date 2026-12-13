@@ -1,5 +1,9 @@
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import type { SecretEgressProxyHandle, SecretEgressSentinelBinding } from "./proxy-server.js";
+import type {
+  EgressObservation,
+  SecretEgressProxyHandle,
+  SecretEgressSentinelBinding,
+} from "./proxy-server.js";
 import type { SecretEgressProxyWorkerHandle } from "./proxy-worker.js";
 
 type RegisteredProxy = SecretEgressProxyHandle | SecretEgressProxyWorkerHandle;
@@ -38,10 +42,15 @@ export function getSecretEgressCertificateStatus() {
 }
 
 /** The exec supervisor owns this grant until cancellation or process exit. */
-export function registerSecretEgressProxyProcess(bindings: readonly SecretEgressSentinelBinding[]) {
+export function registerSecretEgressProxyProcess(
+  bindings: readonly SecretEgressSentinelBinding[],
+  observe?: (event: EgressObservation) => void,
+) {
   const proxy = getSecretEgressProxyRegistry().activeProxy;
   if (!proxy) {
     throw new Error("Secret egress proxy is not active in this Gateway process");
   }
-  return proxy.registerProcess(bindings);
+  return observe
+    ? proxy.registerProcess(bindings, undefined, observe)
+    : proxy.registerProcess(bindings);
 }

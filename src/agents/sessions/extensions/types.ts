@@ -413,6 +413,7 @@ export interface ToolDefinition<
   | "interruptible"
   | "executionMode"
 > {
+  publicActivity?: import("../../tool-public-activity.js").PublicActivityPolicy;
   /** Optional one-line snippet for the Available tools section in the default system prompt. Custom tools are omitted from that section when this is not provided. */
   promptSnippet?: string;
   /** Optional guideline bullets appended to the default system prompt Guidelines section when this tool is active. */

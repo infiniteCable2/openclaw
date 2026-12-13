@@ -509,6 +509,7 @@ export function createAskUserTool(params: {
   const runtimeRefresh = captureAgentPluginRuntimeRefresh();
   return {
     label: "Ask User",
+    publicActivity: { actions: { en: "Ask a question", de: "Rückfrage stellen" } },
     name: "ask_user",
     displaySummary: ASK_USER_TOOL_DISPLAY_SUMMARY,
     description: describeAskUserTool(),

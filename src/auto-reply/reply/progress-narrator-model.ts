@@ -38,13 +38,53 @@ function buildNarrationUserPrompt(input: ProgressNarrationInput): string {
   ].join("\n\n");
 }
 
-export async function prepareNarrationModel(params: { cfg: OpenClawConfig; agentId: string }) {
+export function explicitNarrationModel(cfg: OpenClawConfig, agentId: string) {
+  const model = cfg.agents?.entries?.[agentId]?.activityNarratorModel;
+  return model && /^ollama-cloud\/[a-zA-Z0-9._:-]+$/u.test(model) ? model : undefined;
+}
+
+// Scope the native utility routing override to this one status call. In particular,
+// never change other utility tasks, the operator policy or the global model catalog.
+export function narrationConfig(
+  cfg: OpenClawConfig,
+  agentId: string,
+  pinned: string,
+): OpenClawConfig {
+  const entry = cfg.agents?.entries?.[agentId];
+  if (!entry || explicitNarrationModel(cfg, agentId) !== pinned) {
+    throw new Error("Unconfigured activity model");
+  }
+  return {
+    ...cfg,
+    agents: {
+      ...cfg.agents,
+      entries: {
+        ...cfg.agents?.entries,
+        [agentId]: { ...entry, utilityModel: { primary: pinned, fallbacks: [] } },
+      },
+    },
+  };
+}
+export async function prepareNarrationModel(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  pinned?: string;
+}) {
   try {
-    return await prepareUtilityCompletionForAgent({
+    const prepared = await prepareUtilityCompletionForAgent({
       cfg: params.cfg,
       agentId: params.agentId,
-      useUtilityModel: true,
+      useUtilityModel: params.pinned ? "required" : true,
+      ...(params.pinned ? { modelRef: params.pinned } : {}),
     });
+    if (
+      params.pinned &&
+      (prepared.provider + "/" + prepared.model !== params.pinned ||
+        prepared.agentHarnessRuntimeOverride)
+    ) {
+      return null;
+    }
+    return prepared;
   } catch (err) {
     logVerbose(`progress-narrator: model preparation failed: ${String(err)}`);
     return null;

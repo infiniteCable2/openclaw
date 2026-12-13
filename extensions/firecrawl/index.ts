@@ -123,6 +123,11 @@ export default definePluginEntry({
     api.registerTool({
       name: "firecrawl_search",
       label: "Firecrawl Search",
+      publicActivity: {
+        actions: { en: "Search with Firecrawl", de: "Mit Firecrawl suchen" },
+        params: { count: "number" },
+        labels: { count: { en: "Results", de: "Ergebnisse" } },
+      },
       resultContentSource: "network" as const,
       description:
         "Search the web using Firecrawl v2/search. Supports includeDomains/excludeDomains filtering and tbs time filters (day/week/month/year). Can optionally include scraped content from result pages.",
@@ -158,6 +163,9 @@ export default definePluginEntry({
     api.registerTool({
       name: "firecrawl_scrape",
       label: "Firecrawl Scrape",
+      publicActivity: {
+        actions: { en: "Read page with Firecrawl", de: "Webseite mit Firecrawl lesen" },
+      },
       resultContentSource: "network" as const,
       description:
         "Scrape a page using Firecrawl v2/scrape. Useful for JS-heavy or bot-protected pages where a plain URL fetch is weak.",

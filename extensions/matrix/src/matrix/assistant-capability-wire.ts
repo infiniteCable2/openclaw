@@ -12,8 +12,6 @@ export type MatrixAssistantCapabilityResponse = Omit<MatrixAssistantCapabilityRe
   assistant: true;
   agent_id?: string;
   ordered_input_v1?: true;
-  progress_v1?: true;
-  progress_v2?: true;
   progress_v3?: true;
 };
 

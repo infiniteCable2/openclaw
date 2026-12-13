@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { captureAttempt, captureProcess, captureRequested } from "../agents/activity-evidence.js";
 import { handleToolExecutionStart } from "../agents/embedded-agent-subscribe.handlers.tools.start.js";
 import {
   createTestContext,
@@ -88,6 +89,7 @@ describe("public tool projection", () => {
         .map(([evt]) => evt)
         .find((evt) => evt.stream === "item" && evt.data.toolCallId === toolCallId).data;
       expect(readActivityOrigin(data)).toEqual({
+        runId: "run-test",
         parentToolCallId: nested ? "wrap" : undefined,
         details: { tool: tool.name, action: tool.label, params: { set_point: 22 }, redacted: true },
       });
@@ -181,5 +183,125 @@ describe("public tool projection", () => {
       { id: "s2", state: "failed", tool: tool.name },
       { id: "s3", state: "blocked", error_kind: "denied" },
     ]);
+  });
+});
+
+describe("private turn evidence", () => {
+  it("attaches sanitized evidence to the native item and retains its exact phase", async () => {
+    const activity = createTurnActivity(() => {});
+    const { ctx, onAgentEvent } = createTestContext();
+    const run = ctx.params.runId;
+    activity.bindEvidence(run);
+    ctx.params.activityTools = new Map([[tool.name, tool]]);
+    const secret = "synthetic-private-value";
+    await handleToolExecutionStart(ctx, {
+      type: "tool_execution_start",
+      toolName: tool.name,
+      toolCallId: "owned",
+      args: { command: "git status --short", apiKey: secret },
+    });
+    const data = onAgentEvent.mock.calls
+      .map(([evt]) => evt)
+      .find((evt) => evt.stream === "item" && evt.data.toolCallId === "owned")!.data;
+    activity.callbacks.onItemEvent({
+      kind: "tool",
+      toolCallId: "owned",
+      phase: "start",
+      origin: readActivityOrigin(data),
+    });
+    expect(activity.snapshot().steps[0]?.has_details).toBe(true);
+    const attempt = captureAttempt(run, "owned")!;
+    expect(attempt).toBeDefined();
+    const finish = attempt.run({ command: "git diff --stat" }, () =>
+      captureProcess("git diff --stat", "host"),
+    )!;
+    attempt.result({ status: "running", text: secret });
+    finish("completed", 0, "token=" + secret);
+    const detail = activity.readDetails(1, "s1", 0)!;
+    expect(detail.entries.map((e) => e.kind)).toEqual([
+      "warning",
+      "requested",
+      "effective",
+      "effective",
+      "started",
+      "result",
+      "warning",
+      "output",
+    ]);
+    expect(JSON.stringify(detail)).toContain("git status --short");
+    expect(JSON.stringify(detail)).not.toContain(secret);
+    expect(activity.readDetails(1, "s1", 8)?.entries[0]?.text).toContain("exit=0");
+    expect(activity.readDetails(2, "s1", 0)).toBeUndefined();
+    expect(JSON.stringify(activity.snapshot())).not.toMatch(
+      /git status|git diff|synthetic-private/u,
+    );
+    activity.finish("completed");
+    expect(captureAttempt(run, "owned")).toBeUndefined();
+  });
+  it("isolates concurrent runs, denied attempts and retries even with identical call IDs", () => {
+    const a = createTurnActivity(() => {}),
+      b = createTurnActivity(() => {});
+    for (const [turn, id] of [
+      [a, "first"],
+      [b, "second"],
+    ] as const) {
+      turn.bindEvidence(id);
+      captureRequested(id, "call", { command: id === "first" ? "git status" : "ls" });
+      turn.callbacks.onItemEvent({
+        kind: "tool",
+        phase: "start",
+        toolCallId: "call",
+        origin: { details: { tool: "exec" }, runId: id },
+      });
+    }
+    captureAttempt("first", "call")!.blocked();
+    captureAttempt("second", "call")!.run({ command: "ls" }, () =>
+      captureProcess("ls", "sandbox")?.("completed", 0, "ok"),
+    );
+    expect(JSON.stringify(a.readDetails(1, "s1", 0))).not.toContain("started");
+    expect(JSON.stringify(b.readDetails(1, "s1", 0))).not.toContain("git status");
+    captureAttempt("first", "call")!.failed();
+    expect(JSON.stringify(a.readDetails(1, "s1", 0))).toContain("#2");
+    a.finish("cancelled");
+    b.finish("completed");
+  });
+  it("prefers a sole public plan and discards stale or credential-bearing titles", () => {
+    const a = createTurnActivity(() => {});
+    const plan = (step: string) =>
+      a.callbacks.onPlanUpdate({
+        phase: "update",
+        source: "openclaw",
+        steps: [{ step, status: "in_progress" }],
+      });
+    plan("Apfelsorten vergleichen");
+    a.updateNarration("Spät", 1);
+    expect(a.snapshot().title).toBe("Apfelsorten vergleichen");
+    a.seal(() => {});
+    a.updateNarration("Spät", 1);
+    expect(a.snapshot().title).toBeUndefined();
+    plan("Token abc123");
+    expect(a.snapshot().title).toBeUndefined();
+  });
+  it("exposes localized labels only for actual safe parameters", () => {
+    expect(
+      projectToolStart(
+        {
+          name: "test",
+          publicActivity: {
+            actions: { en: "Adjust thermostat", de: "Thermostat einstellen" },
+            params: { temperatureC: "number" },
+            labels: { temperatureC: { en: "Temperature", de: "Temperatur", unit: "°C" } },
+          },
+        },
+        { temperatureC: 20.5, token: "synthetic" },
+      ),
+    ).toEqual({
+      tool: "test",
+      action: "Adjust thermostat",
+      action_de: "Thermostat einstellen",
+      redacted: true,
+      params: { temperature_c: 20.5 },
+      params_labels: { temperature_c: { en: "Temperature", de: "Temperatur", unit: "°C" } },
+    });
   });
 });

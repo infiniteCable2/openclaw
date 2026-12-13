@@ -3,6 +3,8 @@ import { FailoverError } from "../../agents/failover-error.js";
 import {
   generateNarrationWithUtilityModel,
   prepareNarrationModel,
+  narrationConfig,
+  explicitNarrationModel,
 } from "./progress-narrator-model.js";
 
 const complete = vi.hoisted(() => vi.fn());
@@ -70,3 +72,45 @@ it.each(["fallback", "exhausted", "direct", "aborted"] as const)(
     }
   },
 );
+
+it("keeps a failed explicit Matrix utility request on its one approved provider and model", async () => {
+  const pinned = "ollama-cloud/gpt-oss:20b";
+  const original = {
+    agents: {
+      entries: {
+        example_owner: {
+          activityNarratorModel: pinned,
+          utilityModel: { primary: "utility-test/other", fallbacks: ["utility-test/backup"] },
+        },
+      },
+      defaults: { model: { primary: "utility-test/main", fallbacks: ["utility-test/backup"] } },
+    },
+    plugins: { enabled: false },
+  };
+  const before = structuredClone(original);
+  const cfg = narrationConfig(original, "example_owner", pinned);
+  expect(explicitNarrationModel(original, "other")).toBeUndefined();
+  expect(
+    explicitNarrationModel(
+      { agents: { entries: { example_owner: { activityNarratorModel: "openai/main" } } } },
+      "example_owner",
+    ),
+  ).toBeUndefined();
+  expect(cfg.agents?.entries?.example_owner?.utilityModel).toEqual({ primary: pinned, fallbacks: [] });
+  const selected = await prepareNarrationModel({ cfg, agentId: "example_owner", pinned });
+  expect(selected).toMatchObject({ provider: "ollama-cloud", model: "gpt-oss:20b" });
+  complete.mockRejectedValue(new FailoverError("Unavailable", { reason: "server_error" }));
+  const result = await generateNarrationWithUtilityModel({
+    cfg,
+    prepared: selected!,
+    timeoutMs: 6000,
+    input: { userMessage: "Arbeitstitel", activityNotes: ["Thermostat prüfen"], previousText: "" },
+    abortSignal: new AbortController().signal,
+  });
+  expect(result.text).toBeNull();
+  expect(original).toEqual(before);
+  expect(complete).toHaveBeenCalledOnce();
+  expect(complete).toHaveBeenCalledWith(
+    expect.objectContaining({ agentId: "example_owner", provider: "ollama-cloud", model: "gpt-oss:20b" }),
+  );
+});

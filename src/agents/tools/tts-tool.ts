@@ -37,6 +37,7 @@ export function createTtsTool(opts?: {
 }): AnyAgentTool {
   return {
     label: "TTS",
+    publicActivity: { actions: { en: "Generate speech", de: "Sprache erzeugen" } },
     name: "tts",
     displaySummary: "Text to speech audio.",
     description:

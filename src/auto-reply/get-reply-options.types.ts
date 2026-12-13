@@ -418,7 +418,8 @@ export type GetReplyOptions = {
    * An empty text clears narration; a retained model preamble still wins before
    * the channel falls back to raw tool progress.
    */
-  onNarrationUpdate?: (payload: { text: string }) => Promise<void> | void;
+  publicNarration?: () => { phase: number; elapsedMs?: number; actions: string[] } | undefined;
+  onNarrationUpdate?: (payload: { text: string; phase?: number }) => Promise<void> | void;
   /** Channel-owned final and queued-turn boundaries for the current narrator. */
   onProgressNarratorLifecycle?: (lifecycle: {
     beginTurn: () => void;

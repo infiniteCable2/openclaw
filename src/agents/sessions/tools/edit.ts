@@ -130,6 +130,7 @@ export function createEditTool(
   return wrapToolDefinition<typeof editSchema, EditToolDetails>({
     name: "edit",
     label: "edit",
+    publicActivity: { actions: { en: "Edit file", de: "Datei bearbeiten" } },
     description:
       "Exact single-file replacements. oldText unique/non-overlapping against original. Merge nearby changes; omit large unchanged spans.",
     parameters: editSchema,

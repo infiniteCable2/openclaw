@@ -97,6 +97,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.defaults.utilityModel.primary": "Primary utility model (provider/model or alias).",
   "agents.defaults.utilityModel.fallbacks":
     "Ordered utility fallback models (provider/model or alias), independent of the main model fallback list.",
+  "agents.entries.*.activityNarratorModel":
+    "Optional direct Ollama Cloud model for private Matrix activity titles only. No fallback or inherited utility selection.",
   "agents.entries.*.utilityModel":
     "Per-agent utility model string or { primary, fallbacks }. Unset inherits agents.defaults.utilityModel. An explicit primary without fallbacks clears inherited fallbacks; an empty string disables utility routing.",
   "agents.entries.*.utilityModel.primary":

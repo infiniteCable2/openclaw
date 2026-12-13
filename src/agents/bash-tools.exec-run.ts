@@ -145,6 +145,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
   const tool: AgentToolWithMeta<typeof execSchema, ExecToolDetails> = {
     name: "exec",
     label: "exec",
+    publicActivity: { actions: { en: "Run command", de: "Befehl ausführen" } },
     displaySummary: EXEC_TOOL_DISPLAY_SUMMARY,
     get description() {
       return describeExecTool({

@@ -31,6 +31,9 @@ export function createLazyProcessTool(defaults?: ProcessToolDefaults): AnyAgentT
   return {
     name: "process",
     label: "process",
+    publicActivity: {
+      actions: { en: "Check background process", de: "Hintergrundprozess prüfen" },
+    },
     displaySummary: PROCESS_TOOL_DISPLAY_SUMMARY,
     description: describeProcessTool({ hasCronTool: defaults?.hasCronTool === true }),
     parameters: processSchema,

@@ -53,6 +53,7 @@ export async function resolveMatrixIngressContent(config: {
     agentId: string;
     threadId?: string;
     eventId: string;
+    sourceDeviceId?: string;
     assertSource?: () => void;
   }) => MatrixProgressTurn | undefined;
   onOrderedStop?: OrderedInputStop;
@@ -291,7 +292,7 @@ export async function resolveMatrixIngressContent(config: {
       : undefined);
   const verified =
     subscribed &&
-    (progressProof ||
+    (progressProof?.sourceDeviceId ||
       (isDirectMessage &&
         (await client.getVerifiedMessageDeviceId(roomId, event).catch(() => undefined))));
   const activity =
@@ -305,6 +306,7 @@ export async function resolveMatrixIngressContent(config: {
           agentId: _route.agentId,
           threadId: thread.threadId,
           eventId: messageId,
+          sourceDeviceId: verified,
           assertSource: progressProof?.assertCurrent,
         })
       : undefined;

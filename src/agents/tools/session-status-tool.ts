@@ -217,6 +217,7 @@ export function createSessionStatusTool(opts?: {
 }): AnyAgentTool {
   return {
     label: "Session Status",
+    publicActivity: { actions: { en: "Check session status", de: "Sitzungsstatus prüfen" } },
     name: "session_status",
     displaySummary: SESSION_STATUS_TOOL_DISPLAY_SUMMARY,
     description: describeSessionStatusTool(),

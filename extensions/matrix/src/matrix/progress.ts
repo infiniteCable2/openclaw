@@ -5,11 +5,8 @@ import type { CoreConfig } from "../types.js";
 import type { registerMatrixAssistantCapability } from "./assistant-capability.js";
 import { resolveEnabledMatrixRtcAccount } from "./node-carrier-admission.js";
 import {
-  PROGRESS_EVENT,
-  PROGRESS_EVENT_V2,
   PROGRESS_EVENT_V3,
-  type ProgressVersion,
-  projectProgress,
+  type Details,
   type ProgressContent,
   type Cancel,
   type CancelStatus,
@@ -44,11 +41,13 @@ type Request = Binding & {
   eventId: string;
   threadId?: string;
   sessionKey: string;
+  sourceDeviceId?: string;
   assertSource?: () => void;
 };
 type Control = { available(): boolean; cancel(check: () => void): Promise<CancelStatus> };
 type Subscriber = {
-  v: ProgressVersion;
+  v: 3;
+  pageIds: Set<string>;
   ready?: Promise<void>;
   cancellations: Map<string, string>;
   peer: MatrixNodePeer;
@@ -68,6 +67,7 @@ type Access = Omit<
     | "verifiedPeer"
     | "subscribeProgress"
     | "sendProgress"
+    | "sendDetailsResult"
     | "sendCancelResult"
   >;
   resolveRoute(
@@ -99,6 +99,15 @@ export function registerProgress(owner: object, params: Access) {
   const { client, signal, accountId } = params;
   const subs = new Map<string, Subscriber>();
   const latest = new Map<string, Current>();
+  const readers = new WeakMap<
+    Request,
+    {
+      peer: MatrixNodePeer;
+      release: () => void;
+      read: ReturnType<typeof createTurnActivity>["readDetails"];
+      valid: () => boolean;
+    }
+  >();
   const epochs = new Map<string, object>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   let stopped = false;
@@ -174,12 +183,12 @@ export function registerProgress(owner: object, params: Access) {
         }
         sent = current;
         const live = {
-          ...projectProgress(current.data, s.v),
+          ...current.data,
           kind: "snapshot" as const,
           subscription_id: s.id,
-          ...(s.v !== 1 ? { cancellable: current.control?.available() === true } : {}),
+          cancellable: current.control?.available() === true,
         };
-        const message = s.v === 1 ? live : fitProgress(live);
+        const message = fitProgress(live);
         if (message) {
           await client.sendProgress(s.peer, message, assertCurrent);
         }
@@ -200,6 +209,7 @@ export function registerProgress(owner: object, params: Access) {
     }
     for (const [key, c] of latest) {
       if (c.expires <= Date.now()) {
+        readers.get(c.request)?.release();
         latest.delete(key);
       }
     }
@@ -251,10 +261,78 @@ export function registerProgress(owner: object, params: Access) {
     }
     await client.sendCancelResult(s.peer, { ...m, kind: "cancel_result", status }, check);
   }
+  async function details(s: Subscriber, m: Details) {
+    if (
+      !active(s) ||
+      !s.confirmed ||
+      s.id !== m.subscription_id ||
+      s.pageIds.has(m.detail_id) ||
+      s.pageIds.size >= 128
+    ) {
+      return;
+    }
+    s.pageIds.add(m.detail_id);
+    const item = latest.get(m.turn_id);
+    const now = Date.now();
+    if (!item || item.expires <= now) {
+      const check = await authorize(s);
+      if (check) {
+        await client.sendDetailsResult(
+          s.peer,
+          { ...m, kind: "details_result", status: "expired" },
+          check,
+        );
+      }
+      return;
+    }
+    const request = item.request;
+    const reader = readers.get(request);
+    if (
+      !reader ||
+      !same(s.binding, request) ||
+      request.eventId !== m.request_event_id ||
+      request.threadId !== m.thread_id ||
+      reader.peer.deviceId !== s.peer.deviceId ||
+      reader.peer.deviceKey !== s.peer.deviceKey ||
+      !reader.valid()
+    ) {
+      return;
+    }
+    const check = await authorize(s, request);
+    if (!check) {
+      return;
+    }
+    const assertCurrent = () => {
+      check();
+      const current = latest.get(m.turn_id);
+      if (!reader.valid() || current?.request !== request || current.expires <= Date.now()) {
+        throw new Error("Inactive details");
+      }
+    };
+    assertCurrent();
+    const page = reader.read(m.phase, m.step_id, m.offset);
+    const result = {
+      ...m,
+      kind: "details_result" as const,
+      ...(page ? { status: "ok" as const, ...page } : { status: "unavailable" as const }),
+    };
+    if (Buffer.byteLength(JSON.stringify(result)) <= 20480) {
+      await client.sendDetailsResult(s.peer, result, assertCurrent);
+    }
+  }
   const remove = client.subscribeProgress((peer, m) => {
+    if (m.v !== 3) {
+      return;
+    }
     sweep();
     const key = JSON.stringify([peer.userId, peer.deviceId, m.room_id]);
     const previous = subs.get(key);
+    if (m.kind === "details") {
+      if (previous && previous.peer.deviceKey === peer.deviceKey) {
+        void details(previous, m).catch(() => {});
+      }
+      return;
+    }
     if (m.kind === "cancel") {
       if (previous && previous.peer.deviceKey === peer.deviceKey) {
         void stop(previous, m).catch(() => {});
@@ -288,6 +366,7 @@ export function registerProgress(owner: object, params: Access) {
     const s: Subscriber = {
       v: m.v,
       cancellations: new Map(),
+      pageIds: new Set(),
       binding,
       peer,
       id: m.subscription_id,
@@ -322,6 +401,10 @@ export function registerProgress(owner: object, params: Access) {
     if (latest.size >= 64 && !latest.has(id)) {
       const first = latest.keys().next().value;
       if (first) {
+        const expired = latest.get(first);
+        if (expired) {
+          readers.get(expired.request)?.release();
+        }
         latest.delete(first);
         clearTimeout(timers.get(first));
         timers.delete(first);
@@ -364,6 +447,7 @@ export function registerProgress(owner: object, params: Access) {
     }
     for (const [key, c] of latest) {
       if (!roomId || c.request.roomId === roomId) {
+        readers.get(c.request)?.release();
         latest.delete(key);
       }
     }
@@ -413,7 +497,8 @@ export function registerProgress(owner: object, params: Access) {
         },
       };
 
-      return createProgressTurn(
+      const ownerSub = subscribers().find((s) => s.peer.deviceId === request.sourceDeviceId);
+      const turn = createProgressTurn(
         scopedRequest,
         (data, control) => {
           if (valid()) {
@@ -428,9 +513,9 @@ export function registerProgress(owner: object, params: Access) {
           // A renewal during an upload replaces the subscriber object. Resolve
           // from the live set at attachment, including an in-flight renewal.
           for (let attempt = 0; attempt < 2; attempt++) {
-            const candidates = Array.from(subs.values())
-              .filter((s) => same(s.binding, request) && active(s))
-              .toSorted((a, b) => b.v - a.v);
+            const candidates = Array.from(subs.values()).filter(
+              (s) => same(s.binding, request) && active(s),
+            );
             for (const s of candidates) {
               await s.ready;
               if (!s.confirmed) {
@@ -438,7 +523,7 @@ export function registerProgress(owner: object, params: Access) {
               }
               const check = await authorize(s, scopedRequest).catch(() => undefined);
               if (check) {
-                return Object.assign(check, { version: s.v });
+                return check;
               }
             }
             if (candidates.every(active)) {
@@ -448,7 +533,17 @@ export function registerProgress(owner: object, params: Access) {
           return undefined;
         },
         () => valid() && admittedConfig === params.currentConfig(),
+        Boolean(ownerSub),
       );
+      if (ownerSub) {
+        readers.set(scopedRequest, {
+          peer: ownerSub.peer,
+          release: turn.releaseDetails,
+          read: (...args) => turn.readDetails(...args),
+          valid: () => valid() && admittedConfig === params.currentConfig(),
+        });
+      }
+      return turn;
     },
   };
   hubs.set(owner, hub);
@@ -465,8 +560,9 @@ export type MatrixProgressTurn = ReturnType<typeof createProgressTurn>;
 export function createProgressTurn(
   request: Request,
   publish: (data: ProgressContent, control?: Control) => void,
-  authorize: () => Promise<((() => void) & { version?: ProgressVersion }) | undefined>,
+  authorize: () => Promise<(() => void) | undefined>,
   current: () => boolean = () => true,
+  enableDetails = false,
 ) {
   const turn_id = randomBytes(16).toString("hex");
   let after_event_id: string | undefined;
@@ -474,7 +570,7 @@ export function createProgressTurn(
   function project(s: ActivitySnapshot): ProgressContent {
     return {
       ...s,
-      v: 1,
+      v: 3,
       room_id: request.roomId,
       request_event_id: request.eventId,
       turn_id,
@@ -527,6 +623,9 @@ export function createProgressTurn(
   function observeRun(runId?: string) {
     if (run && run !== runId) {
       permitted = false;
+    }
+    if (enableDetails && current() && runId) {
+      activity.bindEvidence(runId);
     }
     run = runId;
     running = Boolean(runId);
@@ -593,23 +692,12 @@ export function createProgressTurn(
             : step,
         );
         const data = project({ ...s, steps, rev: s.rev + 1 });
-        const v1 = projectProgress(data, 1);
-        const summary =
-          check.version === 2 || check.version === 3
-            ? { ...projectProgress(data, 2), kind: "summary" as const }
-            : undefined;
-        const v2 = summary && fitProgress(summary);
-        const extended =
-          check.version === 3
-            ? { ...projectProgress(data, 3), kind: "summary" as const }
-            : undefined;
-        const v3 = extended && fitProgress(extended);
-        delivered = v3 ?? v2 ?? { ...s, steps: s.steps.slice(-24), omitted_count: 0 };
-        return {
-          [PROGRESS_EVENT]: { ...v1, kind: "summary" },
-          ...(v2 ? { [PROGRESS_EVENT_V2]: v2 } : {}),
-          ...(v3 ? { [PROGRESS_EVENT_V3]: v3 } : {}),
-        };
+        const summary = fitProgress({ ...data, kind: "summary" as const });
+        if (!summary) {
+          return;
+        }
+        delivered = summary;
+        return { [PROGRESS_EVENT_V3]: summary };
       },
       accepted(eventId: string) {
         if (settled || attached || !eventId.startsWith("$")) {
@@ -642,6 +730,32 @@ export function createProgressTurn(
     },
     callbacks: {
       ...activity.callbacks,
+      ...(enableDetails
+        ? {
+            publicNarration() {
+              if (!current() || !running || queued || submitted || activity.isEnded()) {
+                return;
+              }
+              const state = activity.snapshot();
+              if (state.title || abort.signal.aborted) {
+                return;
+              }
+              return {
+                phase: state.phase,
+                elapsedMs: state.duration_ms,
+                actions: state.steps
+                  .flatMap((step) => (step.action_de ? [step.action_de] : []))
+                  .slice(-12),
+              };
+            },
+            narrationHideCommandText: true,
+            onNarrationUpdate({ text, phase }: { text: string; phase?: number }) {
+              if (current() && running && !submitted && phase !== undefined) {
+                activity.updateNarration(text, phase);
+              }
+            },
+          }
+        : {}),
       onPreparedAgentRunStart({ runId }: { runId: string }) {
         observeRun(runId);
       },

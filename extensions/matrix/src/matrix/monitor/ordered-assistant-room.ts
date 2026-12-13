@@ -47,7 +47,10 @@ export async function prepareOrderedAssistantRoom(params: {
     candidate.route.matchedBy === "binding.peer" &&
     candidate.route.agentId === route.route.agentId &&
     candidate.route.sessionKey === route.route.sessionKey;
-  if (!eligible(route) || !(await client.getVerifiedMessageDeviceId(roomId, event))) {
+  const sourceDeviceId = eligible(route)
+    ? await client.getVerifiedMessageDeviceId(roomId, event)
+    : undefined;
+  if (!sourceDeviceId) {
     return denied();
   }
   const carrier = client.createNodeCarrier();
@@ -102,5 +105,5 @@ export async function prepareOrderedAssistantRoom(params: {
     assertCurrent();
     return personal?.discloseAgentId === true;
   };
-  return (await stillAuthorized()) ? { assertCurrent, stillAuthorized } : denied();
+  return (await stillAuthorized()) ? { assertCurrent, stillAuthorized, sourceDeviceId } : denied();
 }

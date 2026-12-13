@@ -74,8 +74,6 @@ describe("Matrix Assistant capability", () => {
         assistant: true,
         agent_id: "example",
         ordered_input_v1: true,
-        progress_v1: true,
-        progress_v2: true,
         progress_v3: true,
       },
       expect.any(Function),

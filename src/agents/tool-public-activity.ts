@@ -2,6 +2,8 @@
 export type PublicActivityPolicy = {
   /** Explicit opt-in for labels which convey more than the technical name. */
   useLabel?: boolean;
+  actions?: { en: string; de: string };
+  labels?: Readonly<Record<string, { en: string; de: string; unit?: string }>>;
   params?: Readonly<Record<string, "boolean" | "number">>;
 };
 export type ActivityTool = {
@@ -12,11 +14,15 @@ export type ActivityTool = {
 export type ToolActivityDetails = {
   tool?: string;
   action?: string;
+  action_de?: string;
+  params_labels?: Record<string, { en: string; de: string; unit?: string }>;
+  has_details?: true;
   params?: Record<string, number | boolean>;
   redacted?: true;
   error_kind?: "timeout" | "denied" | "unavailable" | "invalid_input" | "failed";
 };
 export type ActivityOrigin = {
+  runId?: string;
   parentToolCallId?: string;
   details: ToolActivityDetails;
 };
@@ -28,6 +34,14 @@ export function readActivityOrigin(data: object): ActivityOrigin | undefined {
   return (data as { [activityOrigin]?: ActivityOrigin })[activityOrigin];
 }
 
+function publicLabel(value: unknown, limit: number): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= limit &&
+    /^[\p{L}\p{N} °%._+():-]+$/u.test(value)
+  );
+}
 export function projectToolStart(
   tool: ActivityTool | undefined,
   input: unknown,
@@ -45,6 +59,11 @@ export function projectToolStart(
       (tool.publicActivity?.useLabel ?? normalize(tool.label) === normalize(tool.name))
     ) {
       details.action = tool.label;
+    }
+    const titles = tool.publicActivity?.actions;
+    if (titles && publicLabel(titles.en, 64) && publicLabel(titles.de, 64)) {
+      details.action = titles.en;
+      details.action_de = titles.de;
     }
   }
   if (input == null) {
@@ -84,6 +103,19 @@ export function projectToolStart(
           Math.abs(value) <= 10000)
       ) {
         params[wireKey] = value;
+        const label = tool?.publicActivity?.labels?.[key];
+        if (
+          label &&
+          publicLabel(label.en, 48) &&
+          publicLabel(label.de, 48) &&
+          (!label.unit || publicLabel(label.unit, 12))
+        ) {
+          (details.params_labels ??= {})[wireKey] = {
+            en: label.en,
+            de: label.de,
+            ...(label.unit ? { unit: label.unit } : {}),
+          };
+        }
         count++;
       }
     }

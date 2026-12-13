@@ -97,6 +97,11 @@ export const AgentEntryBaseSchema = z.strictObject({
   agentDir: z.string().optional(),
   model: AgentModelSchema.optional(),
   utilityModel: AgentModelSchema.optional(),
+  activityNarratorModel: z
+    .string()
+    .max(128)
+    .regex(/^ollama-cloud\/[a-zA-Z0-9._:-]+$/u)
+    .optional(),
   decisionModel: DecisionModelSchema.optional(),
   models: AgentModelMapSchema.optional(),
   modelPolicy: AgentModelPolicySchema.optional(),

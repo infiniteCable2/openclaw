@@ -250,7 +250,9 @@ describe("secret egress Worker boundary", () => {
     expect(observed).toHaveLength(1);
   });
   it("acknowledges usable grants while keeping bindings, host policy, and audit data scoped", async () => {
-    const grant = await register();
+    const observe = vi.fn();
+    const grant = await proxy.registerProcess(bindings, undefined, observe);
+    grants.add(grant);
     expect(await readResponse(await openRequest(grant, { body: `${sentinel}:body` }))).toEqual({
       status: 200,
       body: "ok",
@@ -264,6 +266,10 @@ describe("secret egress Worker boundary", () => {
       state: "ready",
       failedCertificates: 0,
     });
+    expect(observe.mock.calls).toEqual([
+      [{ kind: "forwarded", substituted: true }],
+      [{ kind: "refused", reason: "host-not-allowed", substituted: false }],
+    ]);
     expect(auditEvents).toEqual([
       { kind: "forwarded", host: "localhost", substituted: true },
       { kind: "refused", host: "localhost", substituted: false, reason: "unresolved-sentinel" },

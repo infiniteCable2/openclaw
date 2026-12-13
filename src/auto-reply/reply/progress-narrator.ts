@@ -16,6 +16,8 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { compactProgressText } from "../../shared/text-truncate.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import {
+  explicitNarrationModel,
+  narrationConfig,
   generateNarrationWithUtilityModel,
   prepareNarrationModel,
   type ProgressNarrationInput,
@@ -58,18 +60,24 @@ export function attachProgressNarratorToReplyOptions(params: {
   if (!opts || !onNarrationUpdate || params.disabled === true) {
     return opts;
   }
-  // Explicit config or a provider-declared default both enable narration;
-  // utilityModel: "" and providers without a default keep it off, and so does a
-  // turn whose role refuses every utility model: no narration attempt is made.
-  const utility = resolveUtilityModelSelectionForAgent({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    modelPolicy: opts.operatorAuthority?.modelPolicy,
-  });
-  if (!("modelRef" in utility)) {
+  const { agentId } = params;
+  const publicView = opts.publicNarration;
+  const pinned = publicView ? explicitNarrationModel(params.cfg, agentId) : undefined;
+  if (publicView && !pinned) {
     return opts;
   }
-  const { cfg, agentId } = params;
+  const cfg = pinned ? narrationConfig(params.cfg, agentId, pinned) : params.cfg;
+  const utility = resolveUtilityModelSelectionForAgent({
+    cfg,
+    agentId,
+    modelPolicy: opts.operatorAuthority?.modelPolicy,
+  });
+  if (
+    !("modelRef" in utility) ||
+    (pinned && (utility.source !== "config" || utility.modelRef !== pinned))
+  ) {
+    return opts;
+  }
   const { abortSignal, isProgressDraftVisible } = opts;
   const hideCommandText = opts.narrationHideCommandText === true;
   const onUpdate = onNarrationUpdate;
@@ -91,7 +99,7 @@ export function attachProgressNarratorToReplyOptions(params: {
   // Each turn owns cancellation; replacing it fences old continuations without
   // discarding the model selection shared by queued turns.
   let turnController = new AbortController();
-  let userMessage = params.userMessage ?? "";
+  let userMessage = publicView ? "" : (params.userMessage ?? "");
 
   const clearRetryTimer = () => {
     if (retryTimer !== undefined) {
@@ -155,13 +163,18 @@ export function attachProgressNarratorToReplyOptions(params: {
       const prepared = await (preparedPromise ??= prepareNarrationModel({
         cfg,
         agentId,
+        ...(pinned ? { pinned } : {}),
       }));
       // Failed or borrowed routes recheck credentials on the next narration.
       if (!prepared || prepared.agentHarnessRuntimeOverride) {
         preparedPromise = undefined;
       }
       const remainingTimeoutMs = deadline - performance.now();
-      if (signal.aborted || remainingTimeoutMs <= 0) {
+      if (
+        signal.aborted ||
+        remainingTimeoutMs <= 0 ||
+        (pinned && explicitNarrationModel(params.cfg, agentId) !== pinned)
+      ) {
         return null;
       }
       if (!prepared) {
@@ -234,6 +247,17 @@ export function attachProgressNarratorToReplyOptions(params: {
       clearRetryTimer();
       return;
     }
+    const view = publicView?.();
+    if (
+      publicView &&
+      (!view?.actions.length || explicitNarrationModel(params.cfg, agentId) !== pinned)
+    ) {
+      return;
+    }
+    if (view?.elapsedMs !== undefined && view.elapsedMs < MIN_INTERVAL_MS) {
+      scheduleRetry(MIN_INTERVAL_MS - view.elapsedMs, immediate);
+      return;
+    }
     let visible: boolean | undefined;
     try {
       visible = isProgressDraftVisible?.();
@@ -286,9 +310,11 @@ export function attachProgressNarratorToReplyOptions(params: {
     noteSequenceAtLastRun = activity.noteSequence;
     lastRunAt = Date.now();
     const input: ProgressNarrationInput = {
-      userMessage,
-      activityNotes: activity.notes.map((note) => note.text),
-      previousText: lastText,
+      userMessage: view
+        ? "Kurzer deutscher Arbeitstitel im Infinitiv. Keine Ergebnisbehauptungen."
+        : userMessage,
+      activityNotes: view?.actions ?? activity.notes.map((note) => note.text),
+      previousText: view ? "" : lastText,
     };
     void (async () => {
       try {
@@ -317,7 +343,10 @@ export function attachProgressNarratorToReplyOptions(params: {
           return;
         }
         lastText = text;
-        await onUpdate({ text });
+        if (view && publicView?.()?.phase !== view.phase) {
+          return;
+        }
+        await onUpdate({ text, ...(view ? { phase: view.phase } : {}) });
       } catch (err) {
         logVerbose(`progress-narrator: update failed: ${String(err)}`);
       } finally {
@@ -338,6 +367,9 @@ export function attachProgressNarratorToReplyOptions(params: {
     beginTurn: resetTurnState,
     stopTurn,
     noteToolStart(payload: Parameters<NonNullable<InternalGetReplyOptions["onToolStart"]>>[0]) {
+      if (publicView) {
+        return;
+      }
       if (payload.phase !== "start" || !isChannelProgressDraftWorkToolName(payload.name)) {
         return;
       }
@@ -349,6 +381,9 @@ export function attachProgressNarratorToReplyOptions(params: {
       });
     },
     noteCommandOutput(payload: CommandOutputPayload) {
+      if (publicView) {
+        return;
+      }
       if (payload.phase !== "end") {
         return;
       }
@@ -374,6 +409,17 @@ export function attachProgressNarratorToReplyOptions(params: {
       );
     },
     noteItemEvent(payload: Parameters<NonNullable<InternalGetReplyOptions["onItemEvent"]>>[0]) {
+      if (publicView) {
+        if (
+          payload.phase === "start" &&
+          payload.origin?.details.action_de &&
+          !payload.hideFromChannelProgress &&
+          !payload.suppressChannelProgress
+        ) {
+          recordEvent("tool", { phase: "start", name: "work" });
+        }
+        return;
+      }
       if (payload.kind === "preamble") {
         const preambleText = sanitizeProgressStatusText(payload.progressText ?? "")
           .replace(/\s+/g, " ")
@@ -418,8 +464,14 @@ export function attachProgressNarratorToReplyOptions(params: {
     },
     ...(opts.onItemEvent && {
       onItemEvent: async (payload) => {
-        narrator.noteItemEvent(payload);
-        return await opts.onItemEvent?.(payload);
+        if (!publicView) {
+          narrator.noteItemEvent(payload);
+        }
+        const result = await opts.onItemEvent?.(payload);
+        if (publicView) {
+          narrator.noteItemEvent(payload);
+        }
+        return result;
       },
     }),
   };

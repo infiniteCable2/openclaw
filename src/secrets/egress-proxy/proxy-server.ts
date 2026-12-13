@@ -61,6 +61,10 @@ export type SecretEgressSentinelBinding = Readonly<{
   allowedHosts: readonly string[];
 }>;
 
+export type EgressObservation = Pick<
+  SecretEgressProxyAuditEvent,
+  "kind" | "reason" | "substituted"
+>;
 export type SecretEgressProcessGrant = {
   env: Record<string, string>;
   revoke: () => void;
@@ -73,12 +77,14 @@ export type SecretEgressProxyHandle = {
   registerProcess: (
     bindings?: readonly SecretEgressSentinelBinding[],
     isActive?: () => boolean,
+    observe?: (event: EgressObservation) => void,
   ) => SecretEgressProcessGrant;
   stop: () => Promise<void>;
 };
 
 type ConnectTarget = { hostname: string; port: number };
 type RegisteredProcess = {
+  observe?: (event: EgressObservation) => void;
   sentinelBindings: Map<string, { allowedHosts: Set<string>; name: string }>;
   token: Buffer;
   isActive: () => boolean;
@@ -322,12 +328,19 @@ export async function startSecretEgressProxyServer(params: {
     registered.tlsServers.clear();
   };
 
-  const audit = (event: SecretEgressProxyAuditEvent) => params.onAudit(event);
+  const audit = (event: SecretEgressProxyAuditEvent, grant?: RegisteredProcess) => {
+    params.onAudit(event);
+    if (grant?.observe && grant.isActive()) {
+      const { kind, substituted, reason } = event;
+      grant.observe({ kind, substituted, ...(reason ? { reason } : {}) });
+    }
+  };
   const auditUnsubstitutedRequest = (
     host: string,
     reason: NonNullable<SecretEgressProxyAuditEvent["reason"]>,
     kind: SecretEgressProxyAuditEvent["kind"] = "refused",
-  ) => audit({ kind, host, substituted: false, reason });
+    grant?: RegisteredProcess,
+  ) => audit({ kind, host, substituted: false, reason }, grant);
   const hostAllowed = (host: string, registered: RegisteredProcess): boolean => {
     if (allowedHosts === undefined || allowedHosts.has(host) || bypassHosts.has(host)) {
       return true;
@@ -414,13 +427,13 @@ export async function startSecretEgressProxyServer(params: {
       forward.target.protocol === "http:" &&
       isLiteralLoopbackHost(host);
     if (forward.target.protocol !== "https:" && !loopbackHttp) {
-      auditUnsubstitutedRequest(host, "non-https-request");
+      auditUnsubstitutedRequest(host, "non-https-request", "refused", forward.registered);
       sendHttpRefusal(forward.response);
       forward.request.resume();
       return;
     }
     if (!hostAllowed(host, forward.registered)) {
-      auditUnsubstitutedRequest(host, "host-not-allowed");
+      auditUnsubstitutedRequest(host, "host-not-allowed", "refused", forward.registered);
       sendHttpRefusal(forward.response, 403, hostNotAllowedBody(host));
       forward.request.resume();
       return;
@@ -460,7 +473,7 @@ export async function startSecretEgressProxyServer(params: {
         forward.registered.resources.delete(forward.response);
       },
       resolveSentinel,
-      audit,
+      audit: (event) => audit(event, forward.registered),
     });
   };
 
@@ -609,7 +622,7 @@ export async function startSecretEgressProxyServer(params: {
               upstream.write(head);
             }
             clientSocket.pipe(upstream).pipe(clientSocket);
-            auditUnsubstitutedRequest(target.hostname, "bypass", "forwarded");
+            auditUnsubstitutedRequest(target.hostname, "bypass", "forwarded", authorization);
           };
           clientSocket.once("close", () => upstream.destroy());
           upstream.once("close", () => clientSocket.destroy());
@@ -621,7 +634,7 @@ export async function startSecretEgressProxyServer(params: {
           }
         } catch {
           if (authorization.isActive() && !clientSocket.destroyed) {
-            auditUnsubstitutedRequest(target.hostname, "upstream-error");
+            auditUnsubstitutedRequest(target.hostname, "upstream-error", "refused", authorization);
             clientSocket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
           }
         } finally {
@@ -631,7 +644,7 @@ export async function startSecretEgressProxyServer(params: {
       }
       if (!hostAllowed(target.hostname, authorization)) {
         const body = hostNotAllowedBody(target.hostname);
-        auditUnsubstitutedRequest(target.hostname, "host-not-allowed");
+        auditUnsubstitutedRequest(target.hostname, "host-not-allowed", "refused", authorization);
         clientSocket.end(
           `HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}`,
         );
@@ -668,7 +681,7 @@ export async function startSecretEgressProxyServer(params: {
         if (!authorization.isActive() || clientSocket.destroyed) {
           return;
         }
-        auditUnsubstitutedRequest(target.hostname, "certificate-error");
+        auditUnsubstitutedRequest(target.hostname, "certificate-error", "refused", authorization);
         const body = `${error instanceof SecretEgressCertificateError ? error.message : "Secret egress TLS certificate unavailable. Check Gateway logs, then retry."}\n`;
         clientSocket.end(
           `HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
@@ -693,11 +706,12 @@ export async function startSecretEgressProxyServer(params: {
     caCertPath: certificates.caCertPath,
     proxyOrigin,
     getCertificateStatus: certificates.getStatus,
-    registerProcess: (bindings = [], isActive = () => true) => {
+    registerProcess: (bindings = [], isActive = () => true, observe = undefined) => {
       if (stopped) {
         throw new Error("Secret egress proxy has stopped");
       }
       const registered: RegisteredProcess = {
+        observe,
         sentinelBindings: new Map(
           bindings.map((binding) => [
             binding.sentinel,

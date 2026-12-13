@@ -35,6 +35,7 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
   );
   return {
     label: "Session Send",
+    publicActivity: { actions: { en: "Send to session", de: "An Sitzung senden" } },
     name: "sessions_send",
     displaySummary: SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
     description: opts?.workerPlacement

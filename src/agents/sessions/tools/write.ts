@@ -163,6 +163,7 @@ export function createWriteTool(
   return wrapToolDefinition<typeof writeSchema, WriteToolDetails>({
     name: "write",
     label: "write",
+    publicActivity: { actions: { en: "Write file", de: "Datei schreiben" } },
     description: "Write/overwrite file; creates parent directories.",
     parameters: writeSchema,
     outputSchema: WriteToolOutputSchema,

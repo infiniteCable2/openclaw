@@ -40,6 +40,7 @@ import {
   type DeliveryContext,
 } from "../utils/delivery-context.shared.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
+import { captureProcess, observeProcessEgress } from "./activity-evidence.js";
 import { createProcessSessionId } from "./bash-process-id.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
@@ -611,7 +612,7 @@ export async function runExecProcess({
     assertCurrent();
     assertHostPolicyCurrent?.();
     const grant = opts.secretEgressBindings
-      ? await registerSecretEgressProxyProcess(opts.secretEgressBindings)
+      ? await registerSecretEgressProxyProcess(opts.secretEgressBindings, observeProcessEgress())
       : undefined;
     secretEgressGrant = grant;
     try {
@@ -748,6 +749,7 @@ export async function runExecProcess({
     assertSandboxCurrent = undefined;
     prepareSandboxCurrent = undefined;
   }
+  const recordExit = captureProcess(execCommand, diagnosticTarget);
   session.processActivity = managedRun.activity;
   if (session.notifySessionTarget) {
     armExecStallNotice(session, opts.subagentSession === true);
@@ -786,6 +788,7 @@ export async function runExecProcess({
         onUpdate = undefined;
       }
       const finalOutcome = await finalizeAndSettleSession(outcome, stopFailure);
+      recordExit?.(finalOutcome.status, finalOutcome.exitCode, finalOutcome.aggregated);
       emitCompleted(finalOutcome);
       return finalOutcome;
     } finally {

@@ -48,6 +48,7 @@ export function createMemoryTool(params: {
   }
   return {
     label: params.contract.label,
+    publicActivity: params.contract.publicActivity,
     name: params.contract.name,
     description: params.contract.describe(ctx.sources),
     parameters: params.contract.parameters,

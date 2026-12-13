@@ -7,11 +7,12 @@ import { copyAgentToolReplaySafety } from "../../tool-replay-safety.js";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.js";
 
 function toolDefinitionMetadata<TParams extends TSchema>(
-  tool: Omit<AgentTool<TParams>, "execute">,
+  tool: Omit<AgentTool<TParams>, "execute"> & Pick<ToolDefinition, "publicActivity">,
 ): Omit<AgentTool<TParams>, "execute"> {
   return {
     name: tool.name,
     label: tool.label,
+    ...(tool.publicActivity ? { publicActivity: tool.publicActivity } : {}),
     ...(tool.hideFromChannelProgress === true ? { hideFromChannelProgress: true } : {}),
     ...(tool.resultContentSource ? { resultContentSource: tool.resultContentSource } : {}),
     description: tool.description,

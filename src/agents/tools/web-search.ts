@@ -93,6 +93,7 @@ export function createWebSearchTool(options?: {
 
   return {
     label: "Web Search",
+    publicActivity: { actions: { en: "Search the web", de: "Im Web suchen" } },
     name: "web_search",
     resultContentSource: "network",
     description:

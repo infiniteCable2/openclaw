@@ -1,5 +1,9 @@
 import type { SecretEgressCertificateStatus } from "./certificates.js";
-import type { SecretEgressProxyAuditEvent, SecretEgressSentinelBinding } from "./proxy-server.js";
+import type {
+  EgressObservation,
+  SecretEgressProxyAuditEvent,
+  SecretEgressSentinelBinding,
+} from "./proxy-server.js";
 
 export type SecretEgressWorkerData = {
   caDir: string;
@@ -12,6 +16,7 @@ export type SecretEgressWorkerData = {
 export type SecretEgressWorkerCommand =
   | {
       kind: "register";
+      observe?: boolean;
       id: number;
       bindings: readonly SecretEgressSentinelBinding[];
       authority: Int32Array;
@@ -32,5 +37,6 @@ export type SecretEgressWorkerReply =
 export type SecretEgressWorkerMessage =
   | SecretEgressWorkerReady
   | SecretEgressWorkerReply
+  | { kind: "observation"; id: number; event: EgressObservation }
   | { kind: "audit"; event: SecretEgressProxyAuditEvent }
   | { kind: "fatal" };

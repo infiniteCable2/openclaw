@@ -73,6 +73,7 @@ export function createLazyExecTool(
     {
       name: "exec",
       label: "exec",
+      publicActivity: { actions: { en: "Run command", de: "Befehl ausführen" } },
       interruptible: (args) => canInterruptExec(args, { ...defaults, processToolAvailabilityRef }),
       displaySummary: presentation?.displaySummary ?? EXEC_TOOL_DISPLAY_SUMMARY,
       getExecutionTimeoutMs: createExecToolExecutionTimeoutResolver(defaults),

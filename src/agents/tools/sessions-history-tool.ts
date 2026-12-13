@@ -509,6 +509,7 @@ export function createSessionsHistoryTool(opts?: {
 }): AnyAgentTool {
   return {
     label: "Session History",
+    publicActivity: { actions: { en: "Read session history", de: "Sitzungsverlauf lesen" } },
     name: "sessions_history",
     displaySummary: SESSIONS_HISTORY_TOOL_DISPLAY_SUMMARY,
     description: describeSessionsHistoryTool({ sessionLinkBase: opts?.sessionLinkBase }),

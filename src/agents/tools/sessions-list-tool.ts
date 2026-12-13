@@ -139,6 +139,7 @@ export function createSessionsListTool(opts?: {
 }): AnyAgentTool {
   return {
     label: "Sessions",
+    publicActivity: { actions: { en: "List sessions", de: "Sitzungen auflisten" } },
     name: "sessions_list",
     displaySummary: SESSIONS_LIST_TOOL_DISPLAY_SUMMARY,
     description: describeSessionsListTool({

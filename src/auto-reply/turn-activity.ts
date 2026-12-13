@@ -1,3 +1,4 @@
+import { createEvidenceScope, safeActivityTitle } from "../agents/activity-evidence.js";
 import { isToolCallDispatcherName } from "../agents/tool-display-call.js";
 import { publicFailure, type ToolActivityDetails } from "../agents/tool-public-activity.js";
 import type { GetReplyOptions } from "./get-reply-options.types.js";
@@ -38,6 +39,7 @@ type Step = ToolActivityDetails & {
   language?: string;
 };
 export type ActivitySnapshot = {
+  title?: string;
   phase: number;
   rev: number;
   duration_ms: number;
@@ -104,6 +106,29 @@ function status(value?: string): ActivityState | undefined {
   }
 }
 export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void) {
+  const evidence = createEvidenceScope();
+  const links = new Map<
+    string,
+    { trace: NonNullable<ReturnType<typeof evidence.lookup>>; first: number; last: number }
+  >();
+  let planned: string | undefined, narration: string | undefined;
+  function readDetails(phaseId: number, id: string, offset: number) {
+    const link = links.get(id);
+    if (!link || phaseId < link.first || phaseId > link.last) {
+      return;
+    }
+    const { entries, truncated } = link.trace;
+    if (offset >= entries.length) {
+      return;
+    }
+    const page = entries.slice(offset, offset + 8);
+    const end = offset + page.length;
+    return {
+      entries: page,
+      ...(truncated ? { truncated } : {}),
+      ...(end < entries.length ? { next_offset: end } : {}),
+    };
+  }
   let began = Date.now();
   let phase = 1,
     rev = 0,
@@ -132,6 +157,7 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
       .map(({ step }) => Object.assign({}, step));
     return {
       phase,
+      ...(planned || narration ? { title: planned || narration } : {}),
       rev,
       duration_ms: Math.max(0, Date.now() - began),
       state: state ?? (steps.some((s) => s.state === "waiting") ? "waiting" : "running"),
@@ -181,6 +207,7 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
     state: ActivityState,
     transient = false,
     details?: Partial<Step>,
+    trace?: ReturnType<typeof evidence.lookup>,
   ) {
     if (ended) {
       return;
@@ -227,6 +254,10 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
     }
     if (details) {
       Object.assign(row.step, details);
+    }
+    if (trace?.entries.length && links.size < 128) {
+      links.set(row.step.id, { trace, first: phase, last: phase });
+      row.step.has_details = true;
     }
     for (const key of keys) {
       if (byKey.size < 256) {
@@ -367,6 +398,7 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
       known ?? (p.phase === "end" ? "unknown" : kind === "question" ? "waiting" : "running"),
       p.suppressDurableProgress,
       details,
+      p.origin?.runId && p.toolCallId ? evidence.lookup(p.origin.runId, p.toolCallId) : undefined,
     );
     const row = byKey.get(first);
     if (row && p.phase !== "end") {
@@ -388,6 +420,7 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
       return;
     }
     ended = true;
+    evidence.close();
     for (const { step } of records) {
       if (active(step.state)) {
         step.state = state === "completed" ? "unknown" : state;
@@ -418,6 +451,13 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
     omitted = Math.max(0, omitted - (receipt.omitted_count ?? 0));
     advance();
     phase++;
+    planned = narration = undefined;
+    for (const row of records) {
+      const link = links.get(row.step.id);
+      if (link) {
+        link.last = phase;
+      }
+    }
     began = Date.now();
     rev = 0;
     if (records.size) {
@@ -515,6 +555,12 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
         return;
       }
       const key = "plan";
+      const activeSteps = p.steps.filter((step) => step.status === "in_progress");
+      planned =
+        p.source === "openclaw" && activeSteps.length === 1
+          ? safeActivityTitle(activeSteps[0]?.step)
+          : undefined;
+      narration = undefined;
       if (p.steps.some((step) => step.status === "in_progress")) {
         const previous = byKey.get(key);
         if (previous && !active(previous.step.state)) {
@@ -537,6 +583,20 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
   } satisfies Partial<GetReplyOptions>;
   return {
     callbacks,
+    readDetails,
+    releaseDetails: evidence.close,
+    bindEvidence: (id: string) => {
+      if (!ended) {
+        evidence.bind(id);
+      }
+    },
+    updateNarration: (text: string, expectedPhase: number) => {
+      if (ended || planned || phase !== expectedPhase) {
+        return;
+      }
+      narration = safeActivityTitle(text);
+      emit();
+    },
     start,
     finish,
     seal,

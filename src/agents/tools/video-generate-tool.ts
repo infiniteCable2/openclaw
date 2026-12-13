@@ -317,6 +317,7 @@ export function createVideoGenerateTool(
 
   return {
     label: "Video Generation",
+    publicActivity: { actions: { en: "Generate video", de: "Video erzeugen" } },
     name: "video_generate",
     displaySummary: "Generate videos",
     description:

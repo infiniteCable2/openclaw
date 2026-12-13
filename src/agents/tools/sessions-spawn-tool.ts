@@ -174,6 +174,7 @@ export function createSessionsSpawnTool(
       });
   const tool: AnyAgentTool = {
     label: "Sessions",
+    publicActivity: { actions: { en: "Start session", de: "Sitzung starten" } },
     name: "sessions_spawn",
     displaySummary: acpAvailable
       ? SESSIONS_SPAWN_TOOL_DISPLAY_SUMMARY

@@ -288,6 +288,7 @@ export function createImageTool(options?: {
 
   return {
     label: "View Image",
+    publicActivity: { actions: { en: "Inspect image", de: "Bild untersuchen" } },
     name: "view_image",
     description,
     ...(modelHasVision ? { catalogMode: "direct-only" as const } : {}),

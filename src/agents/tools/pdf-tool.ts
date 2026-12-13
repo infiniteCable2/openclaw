@@ -571,6 +571,7 @@ export function createPdfTool(options?: {
 
   return {
     label: "PDF",
+    publicActivity: { actions: { en: "Read PDF", de: "PDF lesen" } },
     name: "pdf",
     description,
     parameters: PdfToolSchema,

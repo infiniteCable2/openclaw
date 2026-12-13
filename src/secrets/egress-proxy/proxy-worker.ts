@@ -5,6 +5,7 @@ import { createCpuTrackedWorker } from "../../infra/worker-cpu.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { copySecretSentinelDecryptionKey } from "../sentinel.js";
 import type {
+  EgressObservation,
   SecretEgressProcessGrant,
   SecretEgressProxyAuditEvent,
   SecretEgressSentinelBinding,
@@ -51,6 +52,7 @@ export async function startSecretEgressProxyWorker(params: {
   const ready = createDeferredCore<SecretEgressWorkerReady>();
   const exited = createDeferredCore();
   const pending = new Map<number, Deferred<SecretEgressWorkerReply>>();
+  const observers = new Map<number, (event: EgressObservation) => void>();
   let nextId = 0;
   let failure: Error | undefined;
   let stopping: Promise<void> | undefined;
@@ -66,6 +68,7 @@ export async function startSecretEgressProxyWorker(params: {
       request.reject(failure);
     }
     pending.clear();
+    observers.clear();
     if (!stopping) {
       params.onFailure?.();
     }
@@ -82,6 +85,8 @@ export async function startSecretEgressProxyWorker(params: {
       ready.resolve(message);
     } else if (message.kind === "fatal") {
       fail();
+    } else if (message.kind === "observation") {
+      observers.get(message.id)?.(message.event);
     } else if (message.kind === "audit") {
       params.onAudit(message.event);
     } else {
@@ -119,19 +124,31 @@ export async function startSecretEgressProxyWorker(params: {
     proxyOrigin: address.proxyOrigin,
     registerProcess: async (
       bindings: readonly SecretEgressSentinelBinding[] = [],
+      _active?: undefined,
+      observe?: (event: EgressObservation) => void,
     ): Promise<SecretEgressProcessGrant> => {
       if (Atomics.load(authority, 0) !== 0) {
         throw failure ?? new Error("Secret egress proxy has stopped");
       }
       const grantAuthority = new Int32Array(new SharedArrayBuffer(4));
       const id = ++nextId;
-      const reply = await request({ kind: "register", id, bindings, authority: grantAuthority });
+      const reply = await request({
+        kind: "register",
+        id,
+        bindings,
+        authority: grantAuthority,
+        observe: Boolean(observe),
+      });
       if (reply.kind !== "registered" || Atomics.load(authority, 0) !== 0) {
         throw failure ?? new Error("Secret egress proxy has stopped");
+      }
+      if (observe) {
+        observers.set(id, observe);
       }
       return {
         env: reply.env,
         revoke: () => {
+          observers.delete(id);
           // Fence egress synchronously, even while the Worker is busy before cleanup delivery.
           if (Atomics.exchange(grantAuthority, 0, 1) === 0 && !failure && !stopping) {
             worker.postMessage({ kind: "revoke", id } satisfies SecretEgressWorkerCommand, []);
@@ -150,6 +167,7 @@ export async function startSecretEgressProxyWorker(params: {
       return reply.status;
     },
     stop: () => {
+      observers.clear();
       Atomics.store(authority, 0, 1);
       return (stopping ??= (async () => {
         try {

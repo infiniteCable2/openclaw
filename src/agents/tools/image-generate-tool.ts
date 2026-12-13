@@ -343,6 +343,7 @@ export function createImageGenerateTool(
 
   return {
     label: "Image Generation",
+    publicActivity: { actions: { en: "Generate image", de: "Bild erzeugen" } },
     name: "image_generate",
     description:
       'Create/edit images. Batch via count; aspectRatio and resolution up to 4K. Session chat runs in background: call once/request; the result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. Transparent: outputFormat png|webp + background="transparent"; OpenAI also openai.background, default gpt-image-1.5. action=list providers/readiness/auth; status active task. ' +

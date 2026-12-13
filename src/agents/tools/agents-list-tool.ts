@@ -53,6 +53,7 @@ export function createAgentsListTool(opts?: {
 }): AnyAgentTool {
   return {
     label: "Agents",
+    publicActivity: { actions: { en: "List agents", de: "Agenten auflisten" } },
     name: "agents_list",
     description: describeAgentsListTool(false),
     parameters: AgentsListToolSchema,

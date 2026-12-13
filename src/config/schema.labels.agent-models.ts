@@ -23,6 +23,7 @@ export const AGENT_MODEL_FIELD_LABELS: Record<string, string> = {
   "agents.defaults.utilityModel": "Utility Model",
   "agents.defaults.utilityModel.primary": "Primary Utility Model",
   "agents.defaults.utilityModel.fallbacks": "Utility Model Fallbacks",
+  "agents.entries.*.activityNarratorModel": "Activity title model",
   "agents.entries.*.utilityModel": "Agent Utility Model",
   "agents.entries.*.utilityModel.primary": "Agent Primary Utility Model",
   "agents.entries.*.utilityModel.fallbacks": "Agent Utility Model Fallbacks",
