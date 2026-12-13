@@ -273,7 +273,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
           isEncryptedDirectRoom: () => true,
           verifiedPeer: async () => peer,
           subscribeProgress(fn) {
-            fn(peer, { v: 3, kind: "subscribe", room_id: roomId, subscription_id: "a".repeat(32) });
+            fn(peer, { v: 1, kind: "subscribe", room_id: roomId, subscription_id: "a".repeat(32) });
             return () => {};
           },
           sendCancelResult: vi.fn(),
@@ -323,7 +323,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
       },
     };
     const subscription = {
-      v: 3,
+      v: 1,
       kind: "subscribe",
       room_id: roomId,
       subscription_id: "a".repeat(32),

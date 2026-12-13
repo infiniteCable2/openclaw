@@ -60,6 +60,14 @@ export function createAvailablePortalTools(
     {
       label: "Portal",
       name: "portal",
+      publicActivity: {
+        actions: { de: "Webfreigaben verwalten", en: "Manage web shares" },
+        operations: {
+          list: { en: "List web shares", de: "Webfreigaben auflisten" },
+          open: { en: "Open web share", de: "Webfreigabe öffnen" },
+          close: { en: "Close web share", de: "Webfreigabe schließen" },
+        },
+      },
       description: options.workerScoped ? SESSION_PORTAL_TOOL_DESCRIPTION : PORTAL_TOOL_DESCRIPTION,
       parameters: options.workerScoped ? SessionPortalToolSchema : PortalToolSchema,
       outputSchema: PortalOutputSchema,

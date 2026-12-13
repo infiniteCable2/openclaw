@@ -28,7 +28,6 @@ import {
   resolvePathFromInput,
   resolveSandboxPathMapping,
 } from "./path-policy.js";
-import type { AgentTool } from "./runtime/index.js";
 import { assertSandboxPath, markHostRootEscape } from "./sandbox-paths.js";
 import { resolveSandboxFileMutationQueueKey } from "./sandbox/file-mutation-identity.js";
 import {
@@ -36,6 +35,7 @@ import {
   withFileMutationQueueKeysResolution,
 } from "./sessions/tools/file-mutation-queue.js";
 import { ToolInputError } from "./tool-input-error.js";
+import type { AgentToolWithMeta } from "./tools/common.js";
 
 export type ApplyPatchSummary = {
   added: string[];
@@ -96,7 +96,7 @@ export function createApplyPatchTool(
     memoryWriteProvenance?: MemoryWriteProvenanceObserver;
     prepareHostFileMutation?: ApplyPatchFileOptions["prepareHostFileMutation"];
   } = {},
-): AgentTool<typeof applyPatchSchema, ApplyPatchToolDetails> {
+): AgentToolWithMeta<typeof applyPatchSchema, ApplyPatchToolDetails> {
   const cwd = options.cwd ?? process.cwd();
   const root = options.root ?? cwd;
   const sandbox = options.sandbox;
@@ -104,6 +104,7 @@ export function createApplyPatchTool(
 
   return {
     name: "apply_patch",
+    publicActivity: { actions: { en: "Apply file changes", de: "Dateiänderungen anwenden" } },
     label: "apply_patch",
     description: "Patch one/many files. Input requires *** Begin Patch and *** End Patch.",
     parameters: applyPatchSchema,

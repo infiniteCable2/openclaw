@@ -35,6 +35,7 @@ import { ProcessToolOutputSchema } from "./bash-tools.process-schema.js";
 import {
   isProcessObservationAction,
   PROCESS_OBSERVATION_REPEATABLE,
+  processActivity,
   processSchema,
 } from "./bash-tools.schemas.js";
 import {
@@ -303,9 +304,7 @@ export function createProcessTool(
   const tool: AgentToolWithMeta<typeof processSchema, unknown> = {
     name: "process",
     label: "process",
-    publicActivity: {
-      actions: { en: "Check background process", de: "Hintergrundprozess prüfen" },
-    },
+    publicActivity: processActivity,
     displaySummary: PROCESS_TOOL_DISPLAY_SUMMARY,
     description: describeProcessTool({ hasCronTool: defaults?.hasCronTool === true }),
     parameters: processSchema,

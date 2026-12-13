@@ -98,11 +98,23 @@ export const NodeRenameParamsSchema = closedObject({
 
 export const NodeListParamsSchema = closedObject({});
 
+// Only static translations travel from devices. Parameter policies stay local.
+const NodeToolAction = Type.String({
+  minLength: 1,
+  maxLength: 64,
+  pattern: "^[A-Za-z0-9ÄÖÜäöüßẞ][A-Za-z0-9ÄÖÜäöüßẞ °%._+():-]*$",
+});
+
 /** Agent-visible tool descriptor advertised by a connected node. */
 export const NodePluginToolDescriptorSchema = closedObject({
   pluginId: NonEmptyString,
   name: NodePluginToolNameSchema,
   description: NonEmptyString,
+  publicActivity: Type.Optional(
+    closedObject({
+      actions: closedObject({ en: NodeToolAction, de: NodeToolAction }),
+    }),
+  ),
   parameters: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
   command: Type.Optional(NonEmptyString),
   mcp: Type.Optional(

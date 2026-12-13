@@ -23,6 +23,9 @@ export function createCodeExecutionToolDefinition(
   return {
     label: "Code Execution",
     name: "code_execution",
+    publicActivity: {
+      actions: { de: "Analyse in isolierter Umgebung ausführen", en: "Run analysis in sandbox" },
+    },
     description:
       "Run sandboxed Python analysis with xAI. Use for calculations, tabulation, summaries, and chart-style analysis without local machine access.",
     parameters: CodeExecutionParameters,

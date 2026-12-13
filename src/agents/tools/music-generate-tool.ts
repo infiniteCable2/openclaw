@@ -129,6 +129,7 @@ export function createMusicGenerateTool(
   return {
     label: "Music Generation",
     name: "music_generate",
+    publicActivity: { actions: { de: "Musik erzeugen", en: "Generate music" } },
     displaySummary: "Generate music",
     description:
       "Create song/jingle/beat/loop/soundtrack/anthem/instrumental. Make/generate music => call; lyrics-only request => text only. prompt: style/genre/mood/tempo/instruments/purpose; lyrics: exact sung words; image/images condition on reference image(s). " +

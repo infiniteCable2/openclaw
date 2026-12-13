@@ -1,7 +1,8 @@
 import type { ActivitySnapshot } from "openclaw/plugin-sdk/channel-outbound";
-export const PROGRESS_EVENT_V3 = "io.openclaw.progress.v3";
+export const PROGRESS_VERSION = 1;
+export const PROGRESS_EVENT = "io.openclaw.progress";
 type Base = {
-  v: 3;
+  v: typeof PROGRESS_VERSION;
   room_id: string;
   subscription_id: string;
 };
@@ -30,11 +31,11 @@ export type CancelStatus = "requested" | "cancelled" | "finished" | "denied" | "
 export type CancelResult = Omit<Cancel, "kind"> & { kind: "cancel_result"; status: CancelStatus };
 export type ProgressRequest = Subscription | Cancel | Details;
 export type Subscription = Base & {
-  v: 3;
+  v: typeof PROGRESS_VERSION;
   kind: "subscribe" | "unsubscribe";
 };
 export type ProgressContent = ActivitySnapshot & {
-  v: 3;
+  v: typeof PROGRESS_VERSION;
   room_id: string;
   request_event_id: string;
   thread_id?: string;
@@ -52,13 +53,13 @@ function isHex(value: unknown): value is string {
 function eventId(value: unknown): value is string {
   return typeof value === "string" && /^\$[^\s\p{Cc}]{1,511}$/u.test(value);
 }
-export function readProgressV3(content: Record<string, unknown>): ProgressRequest | undefined {
+export function readProgressRequest(content: Record<string, unknown>): ProgressRequest | undefined {
   if (!content || typeof content !== "object" || Array.isArray(content)) {
     return;
   }
   const { v, kind, room_id, subscription_id, turn_id, request_event_id, thread_id } = content;
   if (
-    v !== 3 ||
+    v !== PROGRESS_VERSION ||
     typeof room_id !== "string" ||
     !/^![^\s\p{Cc}]{1,511}$/u.test(room_id) ||
     !isHex(subscription_id)
@@ -79,8 +80,8 @@ export function readProgressV3(content: Record<string, unknown>): ProgressReques
   ) {
     return;
   }
-  const target = {
-    v: 3 as const,
+  const target: Target = {
+    v: PROGRESS_VERSION,
     room_id,
     subscription_id,
     turn_id,

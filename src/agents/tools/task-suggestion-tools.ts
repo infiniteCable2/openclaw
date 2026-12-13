@@ -71,6 +71,7 @@ export function createTaskSuggestionTools(params: {
     {
       label: "Suggest Task",
       name: "suggest_task",
+      publicActivity: { actions: { de: "Aufgabe vorschlagen", en: "Suggest task" } },
       displaySummary: SUGGEST_TASK_TOOL_DISPLAY_SUMMARY,
       description: [
         "Flag an out-of-scope issue as a separate follow-up task instead of ignoring it, fixing it inline, or only mentioning it in your reply — a follow-up described in prose is lost; recording it here is what surfaces it to the operator.",
@@ -116,6 +117,9 @@ export function createTaskSuggestionTools(params: {
     {
       label: "Dismiss Task",
       name: "dismiss_task",
+      publicActivity: {
+        actions: { de: "Aufgabenvorschlag verwerfen", en: "Dismiss task suggestion" },
+      },
       displaySummary: DISMISS_TASK_TOOL_DISPLAY_SUMMARY,
       description: [
         "Withdraw a pending suggestion card you created when it is now stale, superseded, or already handled in this session.",

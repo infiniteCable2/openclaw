@@ -206,6 +206,22 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
   return {
     label: "Sessions",
     name: "sessions",
+    publicActivity: {
+      actions: { de: "Sitzungen verwalten", en: "Manage sessions" },
+      operations: {
+        stop: { en: "Stop session", de: "Sitzung beenden" },
+        reset: { en: "Reset session", de: "Sitzung zurücksetzen" },
+        delete: { en: "Delete session", de: "Sitzung löschen" },
+        assign_owner: { en: "Assign session owner", de: "Sitzungsinhaber zuweisen" },
+        group_list: { en: "List session groups", de: "Sitzungsgruppen auflisten" },
+        group_set: { en: "Assign session group", de: "Sitzungsgruppe zuweisen" },
+        group_rename: { en: "Rename session group", de: "Sitzungsgruppe umbenennen" },
+        group_delete: { en: "Delete session group", de: "Sitzungsgruppe löschen" },
+        patch: { en: "Change session settings", de: "Sitzungseinstellungen ändern" },
+        owner_profiles: { en: "List owner profiles", de: "Inhaberprofile auflisten" },
+        cloud_profiles: { en: "List cloud profiles", de: "Cloud-Profile auflisten" },
+      },
+    },
     // Only session-stable facts pick the definition, so every turn of a session
     // offers the same tool; per-turn authority is enforced when it runs.
     description: sandboxRenameOnly

@@ -4,8 +4,8 @@ import {
   type ProgressRequest,
   type DetailsResult,
   type CancelResult,
-  readProgressV3,
-  PROGRESS_EVENT_V3,
+  readProgressRequest,
+  PROGRESS_EVENT,
   type Subscription,
   type ProgressContent,
   type LiveProgress,
@@ -25,7 +25,7 @@ const request = {
   sessionKey: "private",
 };
 const subscription: Subscription = {
-  v: 3,
+  v: 1,
   kind: "subscribe",
   subscription_id: "a".repeat(32),
   room_id: request.roomId,
@@ -98,14 +98,16 @@ function setup(pause?: Promise<void>) {
 afterEach(() => vi.useRealTimers());
 describe("private Matrix progress", () => {
   it("validates the opt-in shape separately", () => {
-    expect(readProgressV3(subscription)).toEqual(subscription);
+    expect(readProgressRequest(subscription)).toEqual(subscription);
     for (const invalid of [
+      { ...subscription, v: 3 },
+      { ...subscription, v: 2 },
       { ...subscription, extra: "x" },
       { ...subscription, subscription_id: "A".repeat(32) },
       { ...subscription, kind: "snapshot" },
       { ...subscription, room_id: "not a room" },
     ]) {
-      expect(readProgressV3(invalid)).toBeUndefined();
+      expect(readProgressRequest(invalid)).toBeUndefined();
     }
   });
   it("keeps live fanout device-bound, resumes the last snapshot and expires", async () => {
@@ -171,7 +173,7 @@ describe("private Matrix progress", () => {
     expect(sent).toHaveLength(1);
     const answer = turn.attachment({ text: "safe" }, "final")!;
     const summary = await answer.prepare(request.roomId, request.threadId);
-    expect(summary?.[PROGRESS_EVENT_V3]?.steps).toHaveLength(64);
+    expect(summary?.[PROGRESS_EVENT]?.steps).toHaveLength(64);
     expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThan(20480);
     answer.accepted("$accepted");
     turn.finish("completed");
@@ -229,7 +231,7 @@ describe("private Matrix progress", () => {
     const comment = turn.attachment({ text: "ok", isCommentary: true }, "block")!;
     expect(await comment.prepare(request.roomId, "$wrong")).toBeUndefined();
     const content = await comment.prepare(request.roomId, request.threadId);
-    expect(content?.[PROGRESS_EVENT_V3]).toMatchObject({
+    expect(content?.[PROGRESS_EVENT]).toMatchObject({
       state: "sealed",
       phase: 1,
       steps: [
@@ -248,7 +250,7 @@ describe("private Matrix progress", () => {
     expect(turn.attachment({ text: "x", isReasoning: true }, "block")).toBeUndefined();
     const answer = turn.attachment({ mediaUrl: "voice.ogg", audioAsVoice: true }, "final")!;
     expect(await answer.prepare(request.roomId, request.threadId)).toHaveProperty(
-      [PROGRESS_EVENT_V3, "phase"],
+      [PROGRESS_EVENT, "phase"],
       2,
     );
     answer.accepted("$voice");
@@ -327,17 +329,17 @@ async function subscribed() {
 describe("private Matrix progress subscription", () => {
   it("accepts only exact subscription envelopes", () => {
     const m = cancel("d".repeat(32));
-    expect(readProgressV3(m)).toEqual(m);
-    expect(readProgressV3(subscription)).toEqual(subscription);
+    expect(readProgressRequest(m)).toEqual(m);
+    expect(readProgressRequest(subscription)).toEqual(subscription);
     for (const bad of [
-      { ...m, v: 1 },
+      { ...m, v: 0 },
       { ...m, cancel_id: "UPPER" },
       { ...m, thread_id: "!" },
       { ...m, extension: true },
       { ...m, turn_id: "bad" },
       { ...m, request_event_id: "room" },
     ]) {
-      expect(readProgressV3(bad)).toBeUndefined();
+      expect(readProgressRequest(bad)).toBeUndefined();
     }
   });
   it("tracks parallel calls sharing one item through a receipt race and a renewal", async () => {
@@ -361,7 +363,7 @@ describe("private Matrix progress subscription", () => {
     const comment = turn.attachment({ text: "ok", isCommentary: true }, "block")!;
     receive(peer, subscription);
     const first = await comment.prepare(request.roomId, request.threadId);
-    expect(first?.[PROGRESS_EVENT_V3]?.steps.map((p) => p.state)).toEqual([
+    expect(first?.[PROGRESS_EVENT]?.steps.map((p) => p.state)).toEqual([
       "completed",
       "running",
       "running",
@@ -372,7 +374,7 @@ describe("private Matrix progress subscription", () => {
     const answer = await turn
       .attachment({ audioAsVoice: true, mediaUrl: "voice.ogg" }, "final")
       ?.prepare(request.roomId, request.threadId);
-    expect(answer?.[PROGRESS_EVENT_V3]).toMatchObject({
+    expect(answer?.[PROGRESS_EVENT]).toMatchObject({
       after_event_id: "$comment",
       phase: 2,
       steps: [
@@ -401,8 +403,8 @@ describe("private Matrix progress subscription", () => {
     const file = turn.attachment({ mediaUrl: "image.jpg" }, "final")!;
     file.sending();
     const answer = await file.prepare(request.roomId, request.threadId);
-    expect(answer?.[PROGRESS_EVENT_V3]?.steps).toHaveLength(64);
-    expect(answer?.[PROGRESS_EVENT_V3]?.omitted_count).toBe(3);
+    expect(answer?.[PROGRESS_EVENT]?.steps).toHaveLength(64);
+    expect(answer?.[PROGRESS_EVENT]?.omitted_count).toBe(3);
     expect(JSON.stringify(answer)).not.toContain("delivery");
     hub.dispose();
   });
@@ -419,7 +421,7 @@ describe("private Matrix progress subscription", () => {
     cb.onCommandOutput({ phase: "end", toolCallId: "a", exitCode: 0 });
     await vi.advanceTimersByTimeAsync(150);
     const answer = await pending;
-    expect(answer?.[PROGRESS_EVENT_V3]?.steps).toMatchObject([
+    expect(answer?.[PROGRESS_EVENT]?.steps).toMatchObject([
       { state: "completed", exit_code: 0 },
       { state: "unknown" },
     ]);
@@ -532,7 +534,7 @@ describe("progress receipts", () => {
       const data = await turn
         .attachment({ text: "ok" }, "final")!
         .prepare(request.roomId, request.threadId);
-      expect(data?.[PROGRESS_EVENT_V3]?.steps.map((step) => step.id)).toEqual(
+      expect(data?.[PROGRESS_EVENT]?.steps.map((step) => step.id)).toEqual(
         ids.map((_, i) => "s" + (i + 1)),
       );
       hub.dispose();
@@ -550,25 +552,24 @@ describe("progress receipts", () => {
     file.accepted("$voice");
     turn.finish("completed");
     await vi.advanceTimersByTimeAsync(1);
-    expect(frozen?.[PROGRESS_EVENT_V3]?.steps[0]?.state).toBe("unknown");
+    expect(frozen?.[PROGRESS_EVENT]?.steps[0]?.state).toBe("unknown");
     expect(sent.at(-1)?.steps[0]).toMatchObject({ state: "failed", exit_code: 1 });
-    expect(sent.at(-1)?.rev).toBeGreaterThan(frozen![PROGRESS_EVENT_V3]!.rev);
+    expect(sent.at(-1)?.rev).toBeGreaterThan(frozen![PROGRESS_EVENT]!.rev);
     expect(turn.attachment({ text: "mirror" }, "final")).toBeUndefined();
     hub.dispose();
   });
 });
-describe("private Matrix progress v3", () => {
-  const v3 = { ...subscription, v: 3 } as const;
+describe("private Matrix progress contract", () => {
   it("binds the request and cancellation to the negotiated version", () => {
-    const stop = { ...cancel("d".repeat(32)), v: 3 };
-    expect(readProgressV3(v3)).toEqual(v3);
-    expect(readProgressV3(stop)).toEqual(stop);
-    expect(readProgressV3({ ...stop, extra: 1 })).toBeUndefined();
+    const stop = { ...cancel("d".repeat(32)), v: 1 };
+    expect(readProgressRequest(subscription)).toEqual(subscription);
+    expect(readProgressRequest(stop)).toEqual(stop);
+    expect(readProgressRequest({ ...stop, extra: 1 })).toBeUndefined();
   });
-  it("keeps a single stable step for a failed dispatch and emits only v3", async () => {
+  it("keeps a single stable step for a failed dispatch and emits only the current contract", async () => {
     vi.useFakeTimers();
     const { receive, begin, sent, hub } = setup();
-    receive(peer, v3);
+    receive(peer, subscription);
     await vi.advanceTimersByTimeAsync(1);
     const turn = begin()!;
     const cb = turn.callbacks;
@@ -595,7 +596,7 @@ describe("private Matrix progress v3", () => {
     });
     await vi.advanceTimersByTimeAsync(501);
     const live = sent.at(-1)!;
-    expect(live.v).toBe(3);
+    expect(live.v).toBe(1);
     expect(live.steps).toEqual([
       {
         id: "s1",
@@ -613,7 +614,7 @@ describe("private Matrix progress v3", () => {
     const answer = await turn
       .attachment({ text: "done" }, "final")!
       .prepare(request.roomId, request.threadId);
-    expect(answer?.[PROGRESS_EVENT_V3]?.steps).toMatchObject([
+    expect(answer?.[PROGRESS_EVENT]?.steps).toMatchObject([
       {
         id: "s1",
         state: "failed",
@@ -622,7 +623,7 @@ describe("private Matrix progress v3", () => {
         redacted: true,
       },
     ]);
-    expect(Object.keys(answer ?? {})).toEqual([PROGRESS_EVENT_V3]);
+    expect(Object.keys(answer ?? {})).toEqual([PROGRESS_EVENT]);
     expect(JSON.stringify([sent, answer])).not.toContain("SECRET");
     hub.dispose();
   });
@@ -630,26 +631,26 @@ describe("private Matrix progress v3", () => {
   it("never downgrades stop authority across subscription versions", async () => {
     vi.useFakeTimers();
     const { receive, begin, sent, results, hub } = setup();
-    receive(peer, v3);
+    receive(peer, subscription);
     await vi.advanceTimersByTimeAsync(1);
     const turn = begin()!;
     const signal = turn.bindCancellation(true, undefined, async () => true);
-    turn.callbacks.onPreparedAgentRunStart({ runId: "v3" });
+    turn.callbacks.onPreparedAgentRunStart({ runId: "current" });
     await vi.advanceTimersByTimeAsync(260);
     const stop = cancel(sent[0]!.turn_id);
-    expect(readProgressV3({ ...stop, v: 2 })).toBeUndefined();
+    expect(readProgressRequest({ ...stop, v: 2 })).toBeUndefined();
     expect(signal.aborted).toBe(false);
     expect(results).toHaveLength(0);
     receive(peer, stop);
     await vi.advanceTimersByTimeAsync(1);
     expect(signal.aborted).toBe(true);
-    expect(results[0]).toMatchObject({ v: 3, status: "requested" });
+    expect(results[0]).toMatchObject({ v: 1, status: "requested" });
     hub.dispose();
   });
   it("keeps live and durable updates under the byte limit with explicit omissions", async () => {
     vi.useFakeTimers();
     const { receive, begin, sent, hub } = setup();
-    receive(peer, v3);
+    receive(peer, subscription);
     await vi.advanceTimersByTimeAsync(1);
     const turn = begin()!;
     const params = Object.fromEntries(["a", "b", "c", "d"].map((k) => [k.repeat(32), -10000]));
@@ -667,7 +668,7 @@ describe("private Matrix progress v3", () => {
     const answer = await turn
       .attachment({ text: "done" }, "final")!
       .prepare(request.roomId, request.threadId);
-    for (const frame of [sent.at(-1)!, answer![PROGRESS_EVENT_V3]!]) {
+    for (const frame of [sent.at(-1)!, answer![PROGRESS_EVENT]!]) {
       expect(Buffer.byteLength(JSON.stringify(frame))).toBeLessThanOrEqual(20 * 1024);
       expect(frame.omitted_count).toBeGreaterThan(0);
       expect(frame.steps.length + frame.omitted_count!).toBe(64);
@@ -677,7 +678,7 @@ describe("private Matrix progress v3", () => {
   });
 });
 
-describe("v3 detail access", () => {
+describe("personal detail access", () => {
   it("binds a page to the exact source peer, subscription, request, thread and turn", async () => {
     const { receive, begin, hub, policy, sent, pages } = await subscribed();
     const turn = begin()!;
@@ -698,7 +699,7 @@ describe("v3 detail access", () => {
       thread_id: request.threadId,
       detail_id: "a".repeat(32),
     };
-    expect(readProgressV3(q)).toEqual(q);
+    expect(readProgressRequest(q)).toEqual(q);
     for (const bad of [
       { ...q, offset: 128 },
       { ...q, step_id: "invalid" },
@@ -706,7 +707,7 @@ describe("v3 detail access", () => {
       { ...q, extra: 1 },
       { ...q, v: 2 },
     ]) {
-      expect(readProgressV3(bad)).toBeUndefined();
+      expect(readProgressRequest(bad)).toBeUndefined();
     }
     const other = { ...peer, deviceId: "other" };
     receive(other, subscription);
@@ -736,4 +737,53 @@ describe("v3 detail access", () => {
     turn.finish("completed");
     hub.dispose();
   });
+});
+
+it("projects timed work and the changing public goal on the neutral timeline event", async () => {
+  vi.useFakeTimers();
+  const { receive, begin, hub } = setup();
+  receive(peer, subscription);
+  await vi.advanceTimersByTimeAsync(1);
+  const turn = begin()!;
+  const cb = turn.callbacks;
+  cb.onPreparedAgentRunStart({ runId: "run" });
+  cb.onModelActivity({ phase: "start", id: "provider-secret" });
+  cb.onModelActivity({ phase: "end", id: "provider-secret", durationMs: 37 });
+  cb.onItemEvent({
+    kind: "tool",
+    name: "exec",
+    toolCallId: "exec",
+    phase: "start",
+    origin: { details: { tool: "exec", action_de: "Befehl ausführen", action: "Run command" } },
+  });
+  expect(cb.publicNarration?.()?.actions).toEqual(["Befehl ausführen"]);
+  cb.onNarrationUpdate?.({ text: "Wettervorhersage prüfen", phase: 1 });
+  expect(turn.snapshot().title).toBe("Wettervorhersage prüfen");
+  cb.onPlanUpdate({
+    phase: "update",
+    source: "openclaw",
+    steps: [{ step: "Regenwahrscheinlichkeit prüfen", status: "in_progress" }],
+  });
+  expect(cb.publicNarration?.()).toBeUndefined();
+  cb.onItemEvent({
+    kind: "tool",
+    name: "exec",
+    toolCallId: "exec",
+    phase: "end",
+    status: "completed",
+  });
+  const answer = await turn
+    .attachment({ text: "done" }, "final")!
+    .prepare(request.roomId, request.threadId);
+  expect(Object.keys(answer ?? {})).toEqual(["io.openclaw.progress"]);
+  const summary = answer?.[PROGRESS_EVENT];
+  expect(summary).toMatchObject({ v: 1, title: "Regenwahrscheinlichkeit prüfen" });
+  expect(summary?.steps[0]).toMatchObject({
+    kind: "work",
+    state: "completed",
+    duration_ms: 37,
+    action_de: "Modellverarbeitung",
+  });
+  expect(JSON.stringify(answer)).not.toContain("provider-secret");
+  hub.dispose();
 });

@@ -145,6 +145,7 @@ export function createSessionsYieldTool(opts?: {
   const tool: AnyAgentTool = {
     label: "Yield",
     name: "sessions_yield",
+    publicActivity: { actions: { de: "Auf Fortsetzung warten", en: "Wait for continuation" } },
     // Turn-lifecycle contract: spawn flows instruct the model to yield, so the
     // tool must stay visible even when tool search compacts the catalog.
     catalogMode: "direct-only",

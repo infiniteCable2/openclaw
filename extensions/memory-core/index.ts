@@ -64,6 +64,7 @@ function createLazyMemoryTool(params: {
   let toolPromise: Promise<AnyAgentTool | null> | undefined;
   return {
     label: params.contract.label,
+    publicActivity: params.contract.publicActivity,
     name: params.contract.name,
     description: params.contract.describe(initialContext.sources),
     parameters: params.contract.parameters,
@@ -132,6 +133,14 @@ function createLazyStandingIntentTool(
   return {
     label: "Standing Intent",
     name: "intent",
+    publicActivity: {
+      actions: { de: "Dauerhafte Anweisungen verwalten", en: "Manage standing instructions" },
+      operations: {
+        create: { en: "Save instruction", de: "Anweisung speichern" },
+        list: { en: "List instructions", de: "Anweisungen auflisten" },
+        cancel: { en: "Revoke instruction", de: "Anweisung widerrufen" },
+      },
+    },
     description:
       "Create, list, or explicitly cancel event-conditioned standing intents. A created intent is armed; the system injects the reminder automatically when it triggers. Do not deliver it early or cancel it unless the user asks. Use scheduled tasks for time-based reminders.",
     parameters: StandingIntentSchema,

@@ -149,6 +149,22 @@ export function isProcessObservationAction(args: unknown): boolean {
   );
 }
 
+export const processActivity = {
+  actions: { de: "Hintergrundprozesse verwalten", en: "Manage background processes" },
+  operations: {
+    list: { en: "List processes", de: "Prozesse auflisten" },
+    poll: { en: "Check process status", de: "Prozessstatus prüfen" },
+    log: { en: "Read process log", de: "Prozessprotokoll lesen" },
+    kill: { en: "Stop process", de: "Prozess beenden" },
+    clear: { en: "Clear process log", de: "Prozessprotokoll leeren" },
+    remove: { en: "Remove process entry", de: "Prozesseintrag entfernen" },
+    write: { en: "Send process input", de: "Prozesseingabe senden" },
+    submit: { en: "Submit input", de: "Eingabe bestätigen" },
+    paste: { en: "Paste input", de: "Eingabe einfügen" },
+    "send-keys": { en: "Send keystrokes", de: "Tasteneingaben senden" },
+  },
+} as const;
+
 export const processSchema = Type.Object({
   action: Type.String({
     enum: [...PROCESS_TOOL_ACTIONS],

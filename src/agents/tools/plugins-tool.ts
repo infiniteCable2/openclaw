@@ -141,6 +141,20 @@ export function createPluginsTool(options?: {
   });
   return {
     name: "plugins",
+    publicActivity: {
+      actions: { de: "Erweiterungen verwalten", en: "Manage plugins" },
+      operations: {
+        list: { en: "List plugins", de: "Erweiterungen auflisten" },
+        inspect: { en: "Inspect plugin", de: "Erweiterung prüfen" },
+        enable: { en: "Enable plugin", de: "Erweiterung aktivieren" },
+        disable: { en: "Disable plugin", de: "Erweiterung deaktivieren" },
+        install: { en: "Install plugin", de: "Erweiterung installieren" },
+        uninstall: { en: "Uninstall plugin", de: "Erweiterung entfernen" },
+        search: { en: "Find plugins", de: "Erweiterungen suchen" },
+        reload: { en: "Reload plugin", de: "Erweiterung neu laden" },
+        reloadAndResume: { en: "Reload and resume", de: "Neu laden und fortsetzen" },
+      },
+    },
     label: "Plugins",
     async: false,
     description:

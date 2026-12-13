@@ -438,6 +438,7 @@ export function createComputerTool(options?: {
   const tool: AnyAgentTool = {
     label: "Computer",
     name: "computer",
+    publicActivity: { actions: { de: "Computer bedienen", en: "Control computer" } },
     executionMode: "sequential",
     // Observing a desktop repeats by design; input actions still count.
     repeatable: { actions: ["screenshot", "wait"] },

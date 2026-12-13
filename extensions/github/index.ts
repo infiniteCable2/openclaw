@@ -71,6 +71,7 @@ export default definePluginEntry({
         contextVersion: 2,
         create: (context) => ({
           name: "github_read",
+          publicActivity: { actions: { de: "GitHub-Inhalt lesen", en: "Read GitHub content" } },
           label: "Read GitHub",
           description:
             "Read a known public GitHub issue, pull request, commit, or Actions workflow-job URL. Returns the description, bounded discussion and review comments, file changes, PR checks, or the bounded end of a completed job log with its run and commit identity. Inspect partial and truncation flags before treating the result as complete. The Gateway reads GitHub; no credentials or network access are needed in the sandbox. Does not search or modify GitHub.",
@@ -101,6 +102,7 @@ export default definePluginEntry({
         contextVersion: 2,
         create: (context) => ({
           name: "github_search",
+          publicActivity: { actions: { de: "Auf GitHub suchen", en: "Search GitHub" } },
           label: "Search GitHub",
           description:
             "Find public issues or pull requests in one chosen GitHub repository. Choose kind=issue or kind=pull; search each separately when you need both. Returns up to 20 matches, newest updated first, and nextPage, incomplete, and limited flags. Returns item URLs for further reading. The Gateway searches; sandbox credentials and network access are not needed. Does not search private repositories or modify GitHub.",

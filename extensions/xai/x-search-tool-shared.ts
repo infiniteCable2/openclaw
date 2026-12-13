@@ -55,6 +55,7 @@ export function createXSearchToolDefinition(
   return {
     label: "X Search",
     name: "x_search",
+    publicActivity: { actions: { de: "Beiträge auf X suchen", en: "Search posts on X" } },
     resultContentSource: "network" as const,
     description:
       "Search X (formerly Twitter) using xAI, including targeted post or thread lookups. For per-post stats like reposts, replies, bookmarks, or views, prefer the exact post URL or status ID.",

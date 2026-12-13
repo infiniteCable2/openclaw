@@ -133,6 +133,16 @@ export function createTerminalTool(opts: TerminalToolOptions = {}): AnyAgentTool
   return {
     label: "Terminal",
     name: "terminal",
+    publicActivity: {
+      actions: { de: "Terminal verwenden", en: "Use terminal" },
+      operations: {
+        list: { en: "List terminals", de: "Terminals auflisten" },
+        read: { en: "Read terminal", de: "Terminal lesen" },
+        input: { en: "Send terminal input", de: "Terminaleingabe senden" },
+        resize: { en: "Resize terminal", de: "Terminalgröße ändern" },
+        close: { en: "Close terminal", de: "Terminal schließen" },
+      },
+    },
     description:
       "Manage terminals the operator opened from this chat's Control UI panel. list discovers shared terminals; read returns a buffer snapshot; resize and close manage an existing terminal; input requires one-time operator approval unless the execution policy permits unrestricted access.",
     parameters: TerminalToolSchema,

@@ -61,6 +61,7 @@ export function createDecisionTool(
   const capabilities = resolveCapabilities(selected);
   return {
     name: "decision_evaluate",
+    publicActivity: { actions: { de: "Entscheidungsgrundlage prüfen", en: "Evaluate evidence" } },
     label: "Decision evaluation",
     description:
       "Evaluate supplied evidence with this agent's selected decision model. Prefer this tool for classification, routing, condition checks, or rubric scoring against explicit criteria, particularly repeated judgments. Gather the relevant evidence first; no ambient conversation or files are sent. Ask independent boolean (explicit answer and/or probabilityTrue), choice (competing alternatives), or score (fractional zero-based rubric position) questions. Use contractVersion 2 and tagged state for images, box (normalized image edges), sort (list IDs), or tags, when the provider supports them. A box does not prove presence; ask a companion boolean question. Instructions and criteria accept text, JSON objects/arrays, or null, except box instructions must be non-null. Preserve explicit answers, abstentions, per-question errors, distributions, metadata and usage; never infer missing probabilities or normalize estimates. Optional confidence is not demonstrated accuracy. Dependent questions require another call with the previous result explicitly supplied. Hosted providers may charge. Results never authorize actions." +

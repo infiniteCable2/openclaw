@@ -124,7 +124,20 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const { callerScoped, selfRemoveOnly } = resolveCronToolListing(opts, config);
   const tool: AnyAgentTool = {
     label: "Automations",
-    publicActivity: { actions: { en: "Manage automations", de: "Automatisierungen verwalten" } },
+    publicActivity: {
+      actions: { de: "Automatisierungen verwalten", en: "Manage automations" },
+      operations: {
+        add: { en: "Add scheduled task", de: "Geplante Aufgabe erstellen" },
+        list: { en: "List scheduled tasks", de: "Geplante Aufgaben auflisten" },
+        status: { en: "Check scheduler", de: "Zeitplanung prüfen" },
+        get: { en: "Read scheduled task", de: "Geplante Aufgabe lesen" },
+        remove: { en: "Remove scheduled task", de: "Geplante Aufgabe entfernen" },
+        runs: { en: "Check previous runs", de: "Bisherige Ausführungen prüfen" },
+        update: { en: "Edit scheduled task", de: "Geplante Aufgabe ändern" },
+        run: { en: "Run scheduled task", de: "Geplante Aufgabe ausführen" },
+        wake: { en: "Wake agent", de: "Agenten wecken" },
+      },
+    },
     name: AUTOMATIONS_TOOL_NAME,
     displaySummary: CRON_TOOL_DISPLAY_SUMMARY,
     description:

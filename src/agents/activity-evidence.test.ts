@@ -213,3 +213,60 @@ it("handles common test runner statistics and a fixed error code separately", ()
   const lines = "# tests 14\n# pass 12\n# fail 2\nEACCES";
   expect(preview("pnpm test", lines).find((e) => e.kind === "output")?.text).toBe("#1 " + lines);
 });
+
+it("projects long weather requests and client status without coordinates or response text", () => {
+  const entries = preview(
+    'curl -sS \\\n --max-time 10 "https://api.open-meteo.com/v1/forecast?latitude=PRIVATE&fields=' +
+      "x".repeat(900) +
+      '"',
+    "HTTP/2 200 OK\nPRIVATE",
+  );
+  expect(entries.find((e) => e.kind === "started")).toMatchObject({
+    text: "#1 sandbox curl -sS --max-time 10 https://api.open-meteo.com/[redacted]",
+    masked: true,
+  });
+  expect(entries.find((e) => e.kind === "output")?.text).toBe("#1 HTTP 200\n[redacted]");
+  expect(JSON.stringify(entries)).not.toMatch(/PRIVATE|latitude|fields/);
+  const proof = createEvidenceScope();
+  proof.request("run", "step", { method: "GET", url: "https://wttr.in/PRIVATE", action: "read" });
+  expect(proof.lookup("run", "step")?.entries).toEqual([
+    expect.objectContaining({
+      kind: "requested",
+      text: '{"method":"GET","url":"https://wttr.in/[redacted]","action":"read"}',
+    }),
+  ]);
+});
+it.each([
+  "https://api.open-meteo.com.private/",
+  "https://api.open-meteo.com@private/",
+  "https://private:123/",
+  "http://192.168.1.1/",
+  "https://private@wttr.in/",
+])("hides private or misleading endpoints %s", (url) => {
+  const entries = preview("curl -sS " + url, "curl: (28) PRIVATE");
+  expect(JSON.stringify(entries)).not.toMatch(/private|wttr|open-meteo|192\.168/iu);
+  expect(entries.find((e) => e.kind === "output")?.text).toBe("#1 curl error 28\n[redacted]");
+});
+it("never parses an interpreter body or a second command as another invocation", () => {
+  const entries = preview(
+    "python3 - <<'PY'\nprint('PRIVATE')\nPY\ncurl https://wttr.in",
+    "PRIVATE",
+  );
+  expect(entries.find((e) => e.kind === "started")?.text).toBe("#1 sandbox python3 [redacted]");
+  expect(JSON.stringify(entries)).not.toMatch(/PRIVATE|wttr/);
+  const guarded = preview("curl -H 'Authorization: Bearer PRIVATE' https://wttr.in", "PRIVATE");
+  expect(guarded.some((e) => e.kind === "warning")).toBe(true);
+  expect(JSON.stringify(guarded)).not.toMatch(/PRIVATE|wttr/);
+});
+
+it("keeps the approved weather host on an unambiguous request but treats a shell glob as ambiguous", () => {
+  const quoted = preview(
+    "curl -sS 'https://api.open-meteo.com/weather?city=PRIVATE'",
+    "HTTP/2 200 OK\nPRIVATE",
+  );
+  expect(quoted.find((e) => e.kind === "started")?.text).toBe(
+    "#1 sandbox curl -sS https://api.open-meteo.com/[redacted]",
+  );
+  const ambiguous = preview("curl -sS https://api.open-meteo.com/weather?city=PRIVATE", "PRIVATE");
+  expect(ambiguous.find((e) => e.kind === "started")?.text).toBe("#1 sandbox curl [redacted]");
+});

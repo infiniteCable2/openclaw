@@ -353,6 +353,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
   return [
     {
       name: TOOL_SEARCH_RAW_TOOL_NAME,
+      publicActivity: { actions: { de: "Werkzeuge suchen", en: "Find tools" } },
       label: "Tool Search",
       description: TOOL_SEARCH_DESCRIPTION,
       parameters: resolveSearchParameters(config.searchDefaultLimit),
@@ -390,6 +391,9 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
     },
     {
       name: TOOL_DESCRIBE_RAW_TOOL_NAME,
+      publicActivity: {
+        actions: { de: "Werkzeugbeschreibung abrufen", en: "Read tool description" },
+      },
       label: "Tool Describe",
       description:
         "Load the full input schema and metadata, including complete server instructions, for one tool id or name. Use this when the input is not already clear or when discovery returned instructionsHint.",
@@ -415,6 +419,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
     },
     {
       name: TOOL_CALL_RAW_TOOL_NAME,
+      publicActivity: { actions: { de: "Werkzeug aufrufen", en: "Invoke tool" } },
       label: "Tool Call",
       description:
         "Call an exact Tool Search result id or name through OpenClaw. Invalid arguments to OpenClaw and MCP tools return the input schema; retry from that error. Use tool_describe for a full description; do not invent values the task does not supply.",

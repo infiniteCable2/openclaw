@@ -3,6 +3,8 @@ export type PublicActivityPolicy = {
   /** Explicit opt-in for labels which convey more than the technical name. */
   useLabel?: boolean;
   actions?: { en: string; de: string };
+  /** Only literal action keys declared by this tool may select a public translation. */
+  operations?: Readonly<Record<string, { en: string; de: string }>>;
   labels?: Readonly<Record<string, { en: string; de: string; unit?: string }>>;
   params?: Readonly<Record<string, "boolean" | "number">>;
 };
@@ -60,7 +62,15 @@ export function projectToolStart(
     ) {
       details.action = tool.label;
     }
-    const titles = tool.publicActivity?.actions;
+    const policy = tool.publicActivity;
+    const action =
+      policy?.operations && input && typeof input === "object" && !Array.isArray(input)
+        ? Object.getOwnPropertyDescriptor(input, "action")?.value
+        : undefined;
+    const titles =
+      policy?.operations && typeof action === "string" && Object.hasOwn(policy.operations, action)
+        ? policy.operations[action]
+        : policy?.actions;
     if (titles && publicLabel(titles.en, 64) && publicLabel(titles.de, 64)) {
       details.action = titles.en;
       details.action_de = titles.de;

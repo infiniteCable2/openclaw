@@ -477,6 +477,18 @@ export function createTranscriptsTool(options: {
   };
   return {
     name: "transcripts",
+    publicActivity: {
+      actions: { de: "Transkripte verwalten", en: "Manage transcripts" },
+      operations: {
+        list: { en: "List transcripts", de: "Transkripte auflisten" },
+        show: { en: "Read transcript", de: "Transkript lesen" },
+        start: { en: "Start transcription", de: "Transkription starten" },
+        stop: { en: "Stop transcription", de: "Transkription beenden" },
+        status: { en: "Check transcription status", de: "Transkriptionsstatus prüfen" },
+        import: { en: "Import transcript", de: "Transkript importieren" },
+        summarize: { en: "Summarize transcript", de: "Transkript zusammenfassen" },
+      },
+    },
     label: "Transcripts",
     description:
       "Start, stop, import, summarize, or inspect meeting transcript captures; list past meetings and read their notes.",

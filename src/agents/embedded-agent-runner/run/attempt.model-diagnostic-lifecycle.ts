@@ -355,6 +355,33 @@ export function createModelLifecycle(params: {
   let reportedToolPreparation = false;
   const trackStatusDelivery = captureAsyncWorkTracker();
   const signal = params.options?.signal;
+  // Private callback only. Never copy a chunk, block text or model identifier.
+  let segment = 0;
+  let processing: { id: string; start: number } | undefined;
+  function processingBoundary(active: boolean) {
+    const deliver = params.ctx.onAgentEvent;
+    if (!deliver || active === Boolean(processing)) {
+      return;
+    }
+    const now = performance.now();
+    const span = processing ?? { id: callId + ":" + ++segment, start: now };
+    processing = active ? span : undefined;
+    const event = {
+      stream: "model_processing",
+      data: {
+        id: span.id,
+        phase: active ? "start" : "end",
+        ...(!active && { durationMs: Math.max(0, Math.round(now - span.start)) }),
+      },
+    };
+    void trackStatusDelivery(async () => {
+      try {
+        await deliver(event);
+      } catch {
+        log.warn("Model activity delivery failed");
+      }
+    });
+  }
   function reportStatus(data: Record<string, unknown>) {
     const event = { stream: "run_status" as const, data };
     emitAgentEvent({ runId: params.ctx.runId, sessionKey: params.ctx.sessionKey, ...event });
@@ -504,6 +531,7 @@ export function createModelLifecycle(params: {
       transportContext.onRateLimitWait = undefined;
       clearWait();
       signal?.removeEventListener("abort", clearWait);
+      processingBoundary(false);
       params.ctx.onFinished?.(callId);
     }
   };
@@ -524,6 +552,21 @@ export function createModelLifecycle(params: {
     observeChunk(chunk: unknown) {
       firstEventObserved = true;
       clearWait();
+      if (!signal?.aborted && !observer.state.terminalEventEmitted && isRecord(chunk)) {
+        if (
+          chunk.type === "thinking_start" ||
+          (chunk.type === "thinking_delta" && isModelOutputDelta(chunk))
+        ) {
+          processingBoundary(true);
+        } else if (
+          typeof chunk.type === "string" &&
+          /^(?:thinking_end|text_start|text_delta|toolcall_start|toolcall_delta|done|error)$/u.test(
+            chunk.type,
+          )
+        ) {
+          processingBoundary(false);
+        }
+      }
       // Tool arguments may stream for seconds before execution. Report the phase once,
       // without forwarding a proposed tool name, arguments or a fictitious tool start.
       if (

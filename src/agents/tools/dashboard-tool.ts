@@ -247,6 +247,19 @@ export function createDashboardTool(opts: DashboardToolOptions = {}): AnyAgentTo
   return {
     label: "Dashboard",
     name: "dashboard",
+    publicActivity: {
+      actions: { de: "Übersicht verwalten", en: "Manage dashboard" },
+      operations: {
+        tab_create: { en: "Create tab", de: "Tab erstellen" },
+        tab_update: { en: "Change tab", de: "Tab ändern" },
+        tab_delete: { en: "Delete tab", de: "Tab löschen" },
+        tabs_reorder: { en: "Reorder tabs", de: "Tabs anordnen" },
+        widget_put: { en: "Save widget", de: "Widget speichern" },
+        widget_move: { en: "Move widget", de: "Widget verschieben" },
+        widget_resize: { en: "Resize widget", de: "Widgetgröße ändern" },
+        widget_remove: { en: "Remove widget", de: "Widget entfernen" },
+      },
+    },
     description:
       "Read and arrange this session dashboard; widget_put updates plugin widgets only. Layout/plugin widgets, not HTML authoring or browser side panels. Use focus_tab with tabId for saved widgets; never create/expand a dashboard to open another panel. Inspect widgets in their chat/dashboard frame, not hosting URLs as browser pages; verify interaction or say unverified. Follow the widget authoring tool's current placement guidance. Actions: read snapshot; tab_create/tab_update/tab_delete/tabs_reorder; widget_put/widget_move/widget_resize/widget_remove; focus_tab opens the dashboard side panel; set_presentation shows the dashboard alongside chat (split) or across the task area (expanded). focus_tab and set_presentation require a connected Control UI and do not save a default. set_default_presentation saves split or expanded for subsequent opens without requiring a connected UI; read returns the effective defaultPresentation (split when unset). Personal viewer overrides still take precedence. Widgets use stable names. widget_put creates or updates trusted plugin widgets only; update other content through its owning authoring capability discovered in the tool catalog. Prefer session:report for data reports with text, metrics, tables, charts, and links; it renders directly without a document frame. Use session:progress props {sessionKey?} for live session progress (omit sessionKey for the current session). Use session:website props {url} for a live HTTPS website; size full and expanded presentation fill the task area. Other widget kinds are supplied by enabled plugins. Sizes: sm=3x3, md=6x4, lg=8x6, xl=12x8, full=12x8 single-widget emphasis.",
     parameters: DashboardToolSchema,

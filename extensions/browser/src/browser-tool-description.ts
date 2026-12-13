@@ -111,6 +111,7 @@ export function createBrowserToolDefinition(
     metadata: {
       label: "Browser",
       name: "browser",
+      publicActivity: { actions: { de: "Browser bedienen", en: "Control browser" } },
       resultContentSource: "network" as const,
       description: lines.filter(Boolean).join(" "),
       parameters: createBrowserToolSchema(capabilities),

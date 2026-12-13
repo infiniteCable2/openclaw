@@ -54,6 +54,13 @@ export function createSessionProjectTool(
   return {
     label: "Session Project",
     name: "session_project",
+    publicActivity: {
+      actions: { de: "Sitzungsprojekt verwalten", en: "Manage session project" },
+      operations: {
+        list: { en: "List projects", de: "Projekte auflisten" },
+        move: { en: "Move conversation to project", de: "Unterhaltung in Projekt verschieben" },
+      },
+    },
     // The move yields this turn, which a Code Mode exec cannot carry.
     async: false,
     catalogMode: "direct-only",

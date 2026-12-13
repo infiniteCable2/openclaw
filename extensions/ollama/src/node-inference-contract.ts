@@ -18,6 +18,7 @@ export const MAX_SYSTEM_PROMPT_CHARS = 32_000;
 
 export const ollamaNodeInferenceToolDefinition = {
   name: "node_inference",
+  publicActivity: { actions: { de: "Modell auf Gerät verwenden", en: "Use model on device" } },
   label: "Node Inference",
   description:
     "Discover and run chat-capable Ollama models installed on paired desktop/server nodes. Use action=discover first, then action=run with a node and model from that result. Inference stays on the selected node.",
@@ -38,4 +39,7 @@ export const ollamaNodeInferenceToolDefinition = {
     },
     { additionalProperties: false },
   ),
-} as const satisfies Pick<AnyAgentTool, "name" | "label" | "description" | "parameters">;
+} as const satisfies Pick<
+  AnyAgentTool,
+  "name" | "label" | "description" | "parameters" | "publicActivity"
+>;

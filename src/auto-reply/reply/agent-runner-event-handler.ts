@@ -74,6 +74,40 @@ export function createAgentRunEventHandler(params: {
 
   let questionPending = false;
   return async (evt) => {
+    if (evt.stream === "model_processing") {
+      const notify = params.turn.opts?.onModelActivity;
+      const { id, phase, durationMs } = evt.data;
+      if (
+        !notify ||
+        typeof id !== "string" ||
+        !id ||
+        shouldSuppressProgressAfterMessageToolDelivery()
+      ) {
+        return;
+      }
+      if (phase === "start") {
+        let closeWait;
+        if (modelWaitText) {
+          modelWaitText = undefined;
+          closeWait = params.turn.opts?.onItemEvent?.({
+            kind: "model-wait",
+            itemId: "model-wait",
+            phase: "end",
+            suppressDurableProgress: true,
+          });
+        }
+        notify({ id, phase });
+        await closeWait;
+      } else if (
+        phase === "end" &&
+        typeof durationMs === "number" &&
+        Number.isSafeInteger(durationMs) &&
+        durationMs >= 0
+      ) {
+        notify({ id, phase, durationMs });
+      }
+      return;
+    }
     params.turn.replyOperation?.recordActivity();
     params.lifecycleBackstop.note(evt);
     const hasLifecyclePhase = evt.stream === "lifecycle" && typeof evt.data.phase === "string";

@@ -646,3 +646,50 @@ it("waits for one prolonged public action and discards a late title on phase cha
   await flushNarrations();
   expect(onUpdate).not.toHaveBeenCalled();
 });
+
+it("drops changed goals within the same phase, never sends request text and rejects meta titles", async () => {
+  vi.useFakeTimers();
+  const reply = createDeferred<string>();
+  const generate = vi
+    .mocked(generateNarration)
+    .mockImplementationOnce(async () => ({ text: await reply.promise }))
+    .mockResolvedValue({
+      text: "Assistant is generating a short German working title in infinitive form.",
+    });
+  modelMocks.prepare.mockResolvedValue({ provider: "ollama-cloud", model: "gpt-oss:20b" });
+  let goalRevision = 0;
+  const update = vi.fn();
+  const opts = attachNarrator({
+    cfg: { agents: { entries: { main: { activityNarratorModel: "ollama-cloud/gpt-oss:20b" } } } },
+    agentId: "main",
+    userMessage: "Wetter für PRIVATE",
+    opts: {
+      publicNarration: () => ({ phase: 1, goalRevision, actions: ["Befehl ausführen"] }),
+      onItemEvent: () => true,
+      onNarrationUpdate: update,
+    },
+  });
+  const start = () =>
+    opts?.onItemEvent?.({
+      kind: "tool",
+      phase: "start",
+      origin: { details: { action_de: "Befehl ausführen" } },
+    });
+  await start();
+  await flushNarrations();
+  expect(generate).toHaveBeenCalledOnce();
+  expect(generate.mock.calls[0]![0].input).toMatchObject({
+    publicGoal: "weather",
+    userMessage: "",
+  });
+  goalRevision++;
+  reply.resolve("Wetterbericht abrufen");
+  await flushNarrations();
+  expect(update).not.toHaveBeenCalled();
+  await start();
+  await vi.advanceTimersByTimeAsync(12001);
+  expect(update).toHaveBeenCalledWith({ text: "Wettervorhersage prüfen", phase: 1 });
+  await start();
+  await vi.advanceTimersByTimeAsync(12001);
+  expect(generate).toHaveBeenCalledTimes(2);
+});

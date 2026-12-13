@@ -77,6 +77,7 @@ export function createGetGoalTool(options: GoalToolOptions): AnyAgentTool {
   return {
     label: "Get Goal",
     name: "get_goal",
+    publicActivity: { actions: { de: "Aktuelles Ziel abrufen", en: "Read current goal" } },
     displaySummary: "Get the current thread goal",
     description:
       "Get the current session goal, including its full objective, status, token usage, and optional budget. Inactive goal status stops automatic pursuit, not work authorized by the current user request; do not require Goal Resume before continuing that work within its actual permissions.",
@@ -103,6 +104,7 @@ export function createCreateGoalTool(options: GoalToolOptions): AnyAgentTool {
   return {
     label: "Create Goal",
     name: "create_goal",
+    publicActivity: { actions: { de: "Ziel anlegen", en: "Create goal" } },
     displaySummary: "Create a thread goal",
     description:
       "Create a goal only when explicitly requested by the user or system instructions. Set a positive token_budget only when a budget is explicitly requested; otherwise omit it or pass null. A completed goal is replaced with a fresh active goal and fresh accounting. Fails if an unfinished goal exists; clear it only on explicit request, never mark it complete just to replace it.",
@@ -131,6 +133,7 @@ export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
   return {
     label: "Update Goal",
     name: "update_goal",
+    publicActivity: { actions: { de: "Ziel aktualisieren", en: "Update goal" } },
     displaySummary: "Complete, block, resume, or clear the current goal",
     description:
       "Mark the session goal complete only when the full objective is verified and no required work remains. Keep working while you can make meaningful progress within the session's authorization. Mark the goal blocked immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. A failed capability check alone leaves authorization for the required action unknown. Follow the normal approval flow while an approval is pending. For other blockers, wait until the same blocker recurs on at least three consecutive goal turns and no meaningful progress is possible without user input or an external change. Count those turns from the most recent resume. Resume the same goal or clear it without marking it complete only on explicit user request. Asking to do other work does not authorize either action. If the intended action is unclear, ask and leave the goal unchanged until the user confirms. Resume renews an exhausted budget; it does not start a parallel run. Difficulty, incomplete work, or a nearly exhausted budget do not justify completion or blocking. After updating the goal, give the requested visible final response. If blocked, explain what would unblock the goal.",

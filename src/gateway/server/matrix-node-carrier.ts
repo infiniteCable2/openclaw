@@ -13,6 +13,7 @@ import {
   type MatrixNodeCarrierBinding,
 } from "./matrix-node-carrier-authority.js";
 import {
+  createMatrixCatalogBudget,
   isMatrixNodeCarrierCommand,
   MATRIX_NODE_CARRIER_MAX_BYTES,
 } from "./matrix-node-carrier-policy.js";
@@ -63,7 +64,9 @@ export type MatrixWakeOwner = Pick<
 
 export function createMatrixNodeWakeRoute(owner: MatrixWakeOwner) {
   const { wake, privateRequester } = owner;
-  if (!owner.expectedNodeId || !wake || !privateRequester) return undefined;
+  if (!owner.expectedNodeId || !wake || !privateRequester) {
+    return undefined;
+  }
   return {
     routeId: JSON.stringify([
       "matrix",
@@ -77,7 +80,9 @@ export function createMatrixNodeWakeRoute(owner: MatrixWakeOwner) {
     profileId: privateRequester.profileId,
     assertCurrent() {
       wake.assertCurrent();
-      if (!privateRequester.isCurrent()) throw new Error("Matrix Node requester changed");
+      if (!privateRequester.isCurrent()) {
+        throw new Error("Matrix Node requester changed");
+      }
     },
     send: wake.send,
   };
@@ -172,6 +177,7 @@ function attachMatrixCarrier(
   supportsProfileActions: boolean,
 ) {
   const binding = channel.kind === "matrix-node-carrier" ? channel.binding : undefined;
+  const catalog = binding ? createMatrixCatalogBudget(binding.expectedNodeId) : undefined;
   let responseParts = false;
   class Transport extends EventEmitter implements GatewayConnectionTransport {
     readyState = 1;
@@ -255,9 +261,7 @@ function attachMatrixCarrier(
         });
       }
       let bytes = Buffer.byteLength(json);
-      const maxOutputBytes = binding
-        ? MATRIX_NODE_CARRIER_MAX_BYTES
-        : MAX_MATRIX_OPERATOR_RESPONSE_BYTES;
+      const maxOutputBytes = catalog?.outputLimit(message) ?? MAX_MATRIX_OPERATOR_RESPONSE_BYTES;
       if (!binding && bytes > maxOutputBytes && message?.type === "res") {
         json = JSON.stringify({
           type: "res",
@@ -293,12 +297,14 @@ function attachMatrixCarrier(
       const invokeMetadata = invoke && {
         deadlineAtMs: invoke.deadlineAtMs,
         assertCurrent: () => {
-          const payload = asOptionalObjectRecord(message?.payload);
-          if (!binding) throw new Error("Matrix node binding required");
+          const invokePayload = asOptionalObjectRecord(message?.payload);
+          if (!binding) {
+            throw new Error("Matrix node binding required");
+          }
           assertMatrixNodeCarrierDispatch(
             binding,
-            payload?.nodeId,
-            payload?.command,
+            invokePayload?.nodeId,
+            invokePayload?.command,
             invoke.isDispatchAuthorized,
           );
           current();
@@ -316,8 +322,8 @@ function attachMatrixCarrier(
       try {
         delivery =
           !binding && message?.type === "res" && typeof message.id === "string"
-            ? sendMatrixOperatorResponse(json, message.id, responseParts, (frame) =>
-                owner.sendFrame(frame),
+            ? sendMatrixOperatorResponse(json, message.id, responseParts, (part) =>
+                owner.sendFrame(part),
               )
             : owner.sendFrame(json, invokeMetadata);
       } catch {
@@ -391,7 +397,11 @@ function attachMatrixCarrier(
       if (socket.readyState !== 1) {
         return;
       }
-      if (Buffer.byteLength(rawJson) > MATRIX_NODE_CARRIER_MAX_BYTES) {
+      if (
+        catalog
+          ? !catalog.acceptInput(rawJson)
+          : Buffer.byteLength(rawJson) > MATRIX_NODE_CARRIER_MAX_BYTES
+      ) {
         socket.close(1009, "Matrix node carrier frame limit");
         return;
       }

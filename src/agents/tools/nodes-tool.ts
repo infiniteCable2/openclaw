@@ -80,6 +80,31 @@ const NODES_TOOL_ACTIONS = [
   "invoke",
 ] as const;
 
+const nodeActivity = {
+  status: { en: "Check devices", de: "Gerätestatus prüfen" },
+  describe: { en: "Read device details", de: "Gerätedetails lesen" },
+  pending: { en: "List pairing requests", de: "Kopplungsanfragen auflisten" },
+  approve: { en: "Approve device pairing", de: "Gerätekopplung freigeben" },
+  reject: { en: "Reject device pairing", de: "Gerätekopplung ablehnen" },
+  notify: { en: "Send device notification", de: "Gerätebenachrichtigung senden" },
+  camera_snap: { en: "Take photo", de: "Foto aufnehmen" },
+  camera_list: { en: "List cameras", de: "Kameras auflisten" },
+  camera_clip: { en: "Record camera clip", de: "Kameraclip aufnehmen" },
+  camera_ptz: { en: "Control camera", de: "Kamera bedienen" },
+  photos_latest: { en: "Read recent photos", de: "Letzte Fotos abrufen" },
+  screen_record: { en: "Record screen", de: "Bildschirm aufnehmen" },
+  screen_snapshot: { en: "Take screenshot", de: "Bildschirmfoto aufnehmen" },
+  location_get: { en: "Read location", de: "Standort abrufen" },
+  notifications_list: { en: "List notifications", de: "Benachrichtigungen auflisten" },
+  notifications_action: { en: "Handle notification", de: "Benachrichtigung bearbeiten" },
+  device_status: { en: "Check device status", de: "Gerätestatus prüfen" },
+  device_info: { en: "Read device information", de: "Geräteinformationen lesen" },
+  device_permissions: { en: "Check device permissions", de: "Geräteberechtigungen prüfen" },
+  device_health: { en: "Check device health", de: "Gerätezustand prüfen" },
+  which: { en: "Find executable", de: "Programm suchen" },
+  invoke: { en: "Invoke device action", de: "Geräteaktion aufrufen" },
+} satisfies Record<(typeof NODES_TOOL_ACTIONS)[number], { en: string; de: string }>;
+
 const NOTIFY_PRIORITIES = ["passive", "active", "timeSensitive"] as const;
 const NOTIFY_DELIVERIES = ["system", "overlay", "auto"] as const;
 const NOTIFICATIONS_ACTIONS = ["open", "dismiss", "reply"] as const;
@@ -200,7 +225,10 @@ export function createNodesTool(options?: {
   const imageSanitization = resolveImageSanitizationLimits(options?.config);
   return {
     label: "Nodes",
-    publicActivity: { actions: { en: "Access paired devices", de: "Gekoppelte Geräte abfragen" } },
+    publicActivity: {
+      actions: { en: "Access paired devices", de: "Gekoppelte Geräte verwenden" },
+      operations: nodeActivity,
+    },
     name: "nodes",
     description:
       "Discover, configure, and control paired devices, including computers, phones, watches, dials, relays, and sensors. Use status to find nodes, describe to inspect advertised commands, and invoke for custom device commands. Status includes active-computer presence. Pairing lifecycle (pending/approve/reject), notify, camera_snap/camera_list/camera_clip (with audio), camera_ptz for physical camera pan/tilt/zoom, photos_latest, screen_snapshot, screen_record video, location_get, notifications_list + notifications_action (open/dismiss/reply), device_status/device_info/device_permissions/device_health, executable lookup (which + bins), generic invoke (fs.listDir returns sub-directories only). File transfer is a separate capability.",

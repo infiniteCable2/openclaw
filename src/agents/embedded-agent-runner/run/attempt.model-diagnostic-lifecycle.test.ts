@@ -1038,3 +1038,64 @@ describe("suppressed reasoning diagnostics", () => {
     expect(warning).toHaveBeenCalledTimes(16);
   });
 });
+
+it("reports only measured processing boundaries from actual provider blocks", async () => {
+  const events: unknown[] = [];
+  const message = makeAssistantMessageFixture({ stopReason: "stop", content: [] });
+  const response = await wrap(
+    () => {
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: "thinking_start", contentIndex: 0, partial: message });
+      stream.push({ type: "thinking_delta", contentIndex: 0, delta: "PRIVATE", partial: message });
+      stream.push({ type: "thinking_end", contentIndex: 0, content: "PRIVATE", partial: message });
+      stream.push({ type: "done", reason: "stop", message });
+      stream.end(message);
+      return stream;
+    },
+    {
+      onAgentEvent: (e) => {
+        if (e.stream === "model_processing") {
+          events.push(e.data);
+        }
+      },
+    },
+  )(
+    makeProviderModelFixture({
+      id: "test",
+      api: "openai-responses",
+      provider: "openai",
+      baseUrl: "https://example.invalid",
+      reasoning: true,
+    }),
+    { messages: [] },
+  );
+  await drain(response);
+  await response.result();
+  expect(events).toEqual([
+    { id: "call-1:1", phase: "start" },
+    { id: "call-1:1", phase: "end", durationMs: expect.any(Number) },
+  ]);
+});
+
+it("does not invent a processing interval for a text-only stream", async () => {
+  const events: unknown[] = [];
+  const response = await wrap(() => completedStream([{ type: "text", text: "PRIVATE" }]), {
+    onAgentEvent: (e) => {
+      if (e.stream === "model_processing") {
+        events.push(e.data);
+      }
+    },
+  })(
+    makeProviderModelFixture({
+      id: "test",
+      api: "openai-responses",
+      provider: "openai",
+      baseUrl: "https://example.invalid",
+      reasoning: false,
+    }),
+    { messages: [] },
+  );
+  await drain(response);
+  await response.result();
+  expect(events).toEqual([]);
+});

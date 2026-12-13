@@ -6,6 +6,7 @@ import type { ProcessToolDefaults } from "./bash-tools.process.js";
 import {
   isProcessObservationAction,
   PROCESS_OBSERVATION_REPEATABLE,
+  processActivity,
   processSchema,
 } from "./bash-tools.schemas.js";
 import { PROCESS_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
@@ -31,9 +32,7 @@ export function createLazyProcessTool(defaults?: ProcessToolDefaults): AnyAgentT
   return {
     name: "process",
     label: "process",
-    publicActivity: {
-      actions: { en: "Check background process", de: "Hintergrundprozess prüfen" },
-    },
+    publicActivity: processActivity,
     displaySummary: PROCESS_TOOL_DISPLAY_SUMMARY,
     description: describeProcessTool({ hasCronTool: defaults?.hasCronTool === true }),
     parameters: processSchema,

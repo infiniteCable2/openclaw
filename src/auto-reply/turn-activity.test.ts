@@ -18,6 +18,37 @@ const tool = {
   publicActivity: { useLabel: true, params: { setPoint: "number", enabled: "boolean" } },
 } as const;
 describe("public tool projection", () => {
+  it("selects only exact own operations without exposing the selector or executing accessors", () => {
+    const definition = {
+      name: "sample",
+      publicActivity: {
+        actions: { en: "Manage", de: "Verwalten" },
+        operations: { read: { en: "Read", de: "Lesen" } },
+      },
+    };
+    expect(projectToolStart(definition, { action: "read", secret: "private" })).toEqual({
+      tool: "sample",
+      action: "Read",
+      action_de: "Lesen",
+      redacted: true,
+    });
+    for (const input of [
+      { action: "constructor" },
+      { action: "Read" },
+      { action: { read: true } },
+      Object.create({ action: "read" }),
+      {
+        get action() {
+          throw new Error("must not access");
+        },
+      },
+    ]) {
+      expect(projectToolStart(definition, input)).toMatchObject({
+        action: "Manage",
+        action_de: "Verwalten",
+      });
+    }
+  });
   it("uses only the resolved instance's declared fields and never command strings", () => {
     expect(projectToolStart(tool, { setPoint: 21.5, enabled: true })).toEqual({
       tool: tool.name,

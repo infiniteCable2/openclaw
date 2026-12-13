@@ -39,7 +39,6 @@ import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js";
-import { resolveMessageToolSourceReplyFinal } from "../embedded-agent-message-tool-source-reply.js";
 import { isMessageToolConversationCreateActionName } from "../embedded-agent-messaging.js";
 import { writePrivateTempFile } from "../sessions/tools/private-temp-file.js";
 import { isToolResultError } from "../tool-result-error.js";
@@ -83,6 +82,7 @@ import {
   shouldRevalidateCompletedMessageAction,
 } from "./message-tool-scheduled-execution.js";
 import { MessageToolSchema } from "./message-tool-schema.js";
+import { resolveExecutingMessageSendFinal } from "./message-tool-send-final.js";
 import {
   enforceTrustedTurnExplicitAccount,
   resolveSourceReplySinkDeliveryMode,
@@ -227,7 +227,19 @@ function* createMessageToolSteps(
 
   return {
     label: "Message",
-    publicActivity: { actions: { en: "Handle message", de: "Nachricht bearbeiten" } },
+    publicActivity: {
+      actions: { de: "Nachricht bearbeiten", en: "Handle message" },
+      operations: {
+        send: { en: "Send message", de: "Nachricht senden" },
+        read: { en: "Read messages", de: "Nachrichten lesen" },
+        edit: { en: "Edit message", de: "Nachricht bearbeiten" },
+        delete: { en: "Delete message", de: "Nachricht löschen" },
+        react: { en: "React to message", de: "Auf Nachricht reagieren" },
+        search: { en: "Search messages", de: "Nachrichten suchen" },
+        pin: { en: "Pin message", de: "Nachricht anheften" },
+        unpin: { en: "Unpin message", de: "Anheftung lösen" },
+      },
+    },
     name: "message",
     displaySummary: "Send and manage messages across configured channels.",
     description,
@@ -311,7 +323,7 @@ function* createMessageToolSteps(
       assertActionCurrent();
       const sourceReplyFinal =
         action === "send"
-          ? resolveMessageToolSourceReplyFinal(params, options?.messageToolFinalByDefault)
+          ? resolveExecutingMessageSendFinal(params, options?.messageToolFinalByDefault)
           : typeof params.final === "boolean"
             ? params.final
             : undefined;

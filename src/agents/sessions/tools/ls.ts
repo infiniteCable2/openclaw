@@ -50,6 +50,9 @@ export function createLsTool(
   const resolvePath = options?.operations ? resolveToCwd : resolveLocalPathToCwd;
   const tool = wrapToolDefinition<typeof lsSchema, LsToolDetails>({
     name: "ls",
+    publicActivity: {
+      actions: { de: "Verzeichnisinhalt anzeigen", en: "List directory contents" },
+    },
     label: "ls",
     description:
       "List directory entries in binary filename order, including dotfiles and links. Names are JSON-quoted; / marks actual directories. Pass the returned after cursor with the same path to continue.",

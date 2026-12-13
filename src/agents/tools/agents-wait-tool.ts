@@ -481,6 +481,7 @@ export function createAgentsWaitTool(opts: {
     [NATIVE_COLLECTOR_IDENTITY]: identity,
     label: "Wait for Agents",
     name: "agents_wait",
+    publicActivity: { actions: { de: "Auf Agenten warten", en: "Wait for agents" } },
     displaySummary: "Wait for collector children.",
     repeatable: true,
     interruptible: true,

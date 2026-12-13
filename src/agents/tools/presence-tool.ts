@@ -16,6 +16,7 @@ export function createPresenceTool(options?: {
   const ownerAuthority = bindActiveOperatorTurnAuthority(options?.runId);
   return {
     name: "presence",
+    publicActivity: { actions: { de: "Anwesenheit prüfen", en: "Check presence" } },
     label: "Presence",
     description: PRESENCE_TOOL_DESCRIPTION,
     parameters: PresenceQueryParamsSchema,

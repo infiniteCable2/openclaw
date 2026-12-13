@@ -114,3 +114,23 @@ it("keeps a failed explicit Matrix utility request on its one approved provider 
     expect.objectContaining({ agentId: "example_owner", provider: "ollama-cloud", model: "gpt-oss:20b" }),
   );
 });
+
+it("uses a German system instruction and only fixed public categories in a title call", async () => {
+  complete.mockResolvedValue({ text: "Wettervorhersage prüfen" });
+  await generateNarrationWithUtilityModel({
+    cfg: {},
+    prepared,
+    timeoutMs: 1000,
+    abortSignal: new AbortController().signal,
+    input: {
+      publicGoal: "weather",
+      userMessage: "PRIVATE",
+      activityNotes: ["Befehl ausführen", "PRIVATE", "curl https://private"],
+      previousText: "PRIVATE",
+    },
+  });
+  expect(complete).toHaveBeenCalledOnce();
+  const request = complete.mock.calls[0]![0];
+  expect(request.systemPrompt).toContain("deutschen Vorhabenstitel");
+  expect(request.prompt).toBe("Wettervorhersage, Technische Abfrage");
+});

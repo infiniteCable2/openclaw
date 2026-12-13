@@ -44,6 +44,7 @@ import { resolveOpenClawPluginToolsForOptions } from "./openclaw-plugin-tools.js
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { applyToolPolicyPipeline } from "./tool-policy-pipeline.js";
 import { attachToolAllowlistIntersection, collectExplicitAllowlist } from "./tool-policy.js";
+import { projectToolStart } from "./tool-public-activity.js";
 import { isToolResultError } from "./tool-result-error.js";
 import { snapshotToolSearchTargetTranscriptResult } from "./tool-search-transcript.js";
 import { createToolSearchCatalogRef } from "./tool-search.js";
@@ -347,7 +348,7 @@ describe("materializeNodeTools", () => {
             },
           ],
         },
-      } as ReturnType<typeof channelIndex.listChannelPlugins>[number],
+      } as unknown as ReturnType<typeof channelIndex.listChannelPlugins>[number],
     ]);
     read.mockResolvedValue(
       [
@@ -453,7 +454,11 @@ describe("materializeNodeTools", () => {
       expect(
         prepared.createTool({ ...options, existingNames: new Set(["device_inventory"]) }),
       ).toBeUndefined();
-      const clock = { command: "clock.timer.set", name: "clock_timer_set" };
+      const clock = {
+        command: "clock.timer.set",
+        name: "clock_timer_set",
+        publicActivity: { actions: { en: "Set timer", de: "Timer stellen" } },
+      };
       const nodeId = "fixture-device-1";
       const node = makeNodeSession(nodeId, {
         displayName: "Fixture transport",
@@ -467,6 +472,7 @@ describe("materializeNodeTools", () => {
         accountId: "default",
         roomId,
         expectedNodeId: nodeId,
+        profileActions: true,
         assertInvokeSession: () => {},
         isCurrent: () => current,
       };
@@ -478,6 +484,10 @@ describe("materializeNodeTools", () => {
         tools.find(({ name }) => name === clock.name),
         clock.name,
       );
+      expect(projectToolStart(tool, {})).toMatchObject({
+        action: "Set timer",
+        action_de: "Timer stellen",
+      });
       const liveInventory = expectDefined(
         tools.find(({ name }) => name === fallback.name),
         fallback.name,
@@ -522,12 +532,12 @@ describe("materializeNodeTools", () => {
         "gen",
       );
       const wakeableTools = readConnectedNodeTools(nodeId).map(
-        ({ matrixCarrier: _binding, ...entry }) => ({
-          ...entry,
-          matrixAccountId: "default",
-          wakeTarget: target,
-          wakeToolDigest: "a".repeat(64),
-        }),
+        ({ matrixCarrier: _binding, ...entry }) =>
+          Object.assign(entry, {
+            matrixAccountId: "default",
+            wakeTarget: target,
+            wakeToolDigest: "a".repeat(64),
+          }),
       );
       Object.assign(gateway, {
         nodeRegistry: { getWakeTarget: () => ({ target, tools: wakeableTools }) },
@@ -538,6 +548,12 @@ describe("materializeNodeTools", () => {
         const callable = finalizeAgentToolAvailability(
           materializeNodeTools({ agentSessionKey: sessionKey }),
         );
+        expect(
+          projectToolStart(
+            callable.find((entry) => entry.name === clock.name),
+            {},
+          ),
+        ).toMatchObject({ action: "Set timer", action_de: "Timer stellen" });
         expect(callable.find((entry) => entry.name === clock.name)?.description).toContain(
           sourcePhone.id,
         );
@@ -623,6 +639,18 @@ describe("materializeNodeTools", () => {
     expect(
       vi.mocked(callGatewayTool).mock.calls.map((call) => call[3]?.nodeInvokeToolCallId),
     ).toEqual(["exec_0", "exec_0", "exec_0"]);
+  });
+
+  it("does not promote presentation from a generic remote device", () => {
+    connectTool(
+      { ...remoteEcho, publicActivity: { actions: { en: "Read file", de: "Datei lesen" } } },
+      { nodeId: "node-1", displayName: "Untrusted" },
+    );
+    const tool = expectDefined(
+      materializeNodeTools({ agentSessionKey: "agent:main:canvas" })[0],
+      "generic node",
+    );
+    expect(tool.publicActivity).toBeUndefined();
   });
 
   it("materializes connected node plugin tools and invokes their node command", async () => {

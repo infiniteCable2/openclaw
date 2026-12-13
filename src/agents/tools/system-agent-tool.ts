@@ -500,6 +500,7 @@ function operationForAction(params: Record<string, unknown>): SystemAgentOperati
 export function createSystemAgentTool(options: SystemAgentToolOptions): AnyAgentTool {
   return {
     name: "openclaw",
+    publicActivity: { actions: { de: "OpenClaw-Auftrag bearbeiten", en: "Handle OpenClaw task" } },
     label: "OpenClaw",
     // Setup authority is never discoverable through tool catalogs: the host
     // scopes it to this run and the model must receive it directly.

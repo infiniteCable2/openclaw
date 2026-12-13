@@ -236,6 +236,7 @@ export function createOpenClawDelegateToolsForRun(
   const turnSourceThreadId = options.currentThreadTs ?? options.agentThreadId;
   const tool: AnyAgentTool = {
     name: "openclaw",
+    publicActivity: { actions: { de: "OpenClaw-Auftrag bearbeiten", en: "Handle OpenClaw task" } },
     label: "OpenClaw",
     // Keep human approval in one model tool call; a yielded cell can outlive its turn.
     catalogMode: "direct-only",

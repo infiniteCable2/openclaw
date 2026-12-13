@@ -39,6 +39,21 @@ export function createSkillLibraryTool(capability: SkillLibraryAuthoringCapabili
   const schema = SkillLibraryWorkshopSchema;
   return {
     name: "skill_library",
+    publicActivity: {
+      actions: { de: "Skill-Bibliothek verwalten", en: "Manage skill library" },
+      operations: {
+        list: { en: "List skills", de: "Skills auflisten" },
+        read: { en: "Read skill", de: "Skill lesen" },
+        create: { en: "Create skill", de: "Skill erstellen" },
+        update: { en: "Update skill", de: "Skill aktualisieren" },
+        share: { en: "Share skill", de: "Skill teilen" },
+        unshare: { en: "Stop sharing skill", de: "Skill-Freigabe beenden" },
+        transfer: { en: "Transfer skill", de: "Skill übertragen" },
+        activate: { en: "Activate skill", de: "Skill aktivieren" },
+        remove: { en: "Remove skill", de: "Skill entfernen" },
+        rollback: { en: "Restore skill version", de: "Skill-Version wiederherstellen" },
+      },
+    },
     label: "Skill Library",
     displaySummary: "Author skills in the personal library",
     description: `Author skills in the requesting person's personal library. ${libraryArguments} Personal create/update publishes a revision only when the user requests the change; personal drafts are unsupported. Describe unsolicited improvements without publishing. Read before updating; name is the slug, not the command identity. Read artifact_path for a whole text support file. On update omit name/proposal_content to preserve them; files upserts named support files, delete_files removes explicit paths. Unmentioned files and omitted executable flags are preserved. Binary or oversized reads require My skills or the CLI. Ownership is bound by the Gateway. Publication affects new sessions; activate explicitly for the next turn in this session. Sharing or transfer requires explicit user intent and current permissions.${capability.multipleProfiles ? " This shared Gateway has personal and team libraries; sharing preserves authorship and ownership, while transfer makes a skill team managed." : ""}`,

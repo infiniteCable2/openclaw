@@ -247,12 +247,16 @@ export type GetReplyOptions = {
   /** Return "reply-dispatch" synchronously to accept the offered completion ownership. */
   onPreparedAgentRunStart?: (start: PreparedAgentRunStart) => unknown;
   onRestartResumeSaved?: RestartResumeNotice;
+  /** Measured stream boundaries only. No reasoning text or raw provider chunks. */
+  onModelActivity?: (
+    event: { id: string; phase: "start" } | { id: string; phase: "end"; durationMs: number },
+  ) => void;
+  onMediaActivity?: (kind: "stt" | "tts") => (outcome: "completed" | "failed") => void;
   /**
    * @deprecated Use onPreparedAgentRunStart with a prepared transcript boundary. Supported through 2026-12-31. Removal in the first January 2027 stable release.
    * Notifies when an agent run starts. Return "reply-dispatch" synchronously to accept
    * completion ownership offered in options; all other legacy callback results are ignored.
    */
-  onMediaActivity?: (kind: "stt" | "tts") => (outcome: "completed" | "failed") => void;
   onAgentRunStart?: (
     runId: string,
     executionIdentityToken?: ExecutionIdentityAdmissionToken,
@@ -418,7 +422,9 @@ export type GetReplyOptions = {
    * An empty text clears narration; a retained model preamble still wins before
    * the channel falls back to raw tool progress.
    */
-  publicNarration?: () => { phase: number; elapsedMs?: number; actions: string[] } | undefined;
+  publicNarration?: () =>
+    | { phase: number; goalRevision?: number; elapsedMs?: number; actions: string[] }
+    | undefined;
   onNarrationUpdate?: (payload: { text: string; phase?: number }) => Promise<void> | void;
   /** Channel-owned final and queued-turn boundaries for the current narrator. */
   onProgressNarratorLifecycle?: (lifecycle: {

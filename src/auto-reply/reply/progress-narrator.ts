@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { safeActivityTitle } from "../../agents/activity-evidence.js";
 import {
   createSessionActivityNoteState,
   flushSessionActivityAssistantNote,
@@ -44,6 +45,29 @@ function normalizeNarrationText(raw: string): string {
     .replace(/^["'`“”]+|["'`“”]+$/gu, "")
     .trim();
   return compactProgressText(collapsed, NARRATION_MAX_CHARS);
+}
+
+// Local topic extraction is deliberately closed. Never send a substring of the request.
+function publicTopic(message?: string): "weather" | "general" {
+  return /(?:^|[^\p{L}])(?:wetter(?:bericht|vorhersage|prognose)?|regenradar|weather|forecast)(?!\p{L})/iu.test(
+    message?.slice(0, 2048) ?? "",
+  )
+    ? "weather"
+    : "general";
+}
+function publicTitle(text: string, input: ProgressNarrationInput) {
+  const safe = safeActivityTitle(text);
+  if (
+    safe &&
+    /^[\p{L}-]+(?: [\p{L}-]+){0,6} [\p{Ll}]+(?:en|ern|eln)$/u.test(safe) &&
+    !/assistan|assisten|(?:arbeits)?titel|generier|infinitiv|deutsch|überschrift|formuliere|prompt|\b(?:the|is|working|generating|short|german|please|open|listen|when|then|written)\b/iu.test(
+      safe,
+    ) &&
+    (input.publicGoal !== "weather" || /wetter/iu.test(safe))
+  ) {
+    return safe;
+  }
+  return input.publicGoal === "weather" ? "Wettervorhersage prüfen" : "";
 }
 
 /** Requires onNarrationUpdate and a utility model; utilityModel: "" disables narration. */
@@ -99,6 +123,10 @@ export function attachProgressNarratorToReplyOptions(params: {
   // Each turn owns cancellation; replacing it fences old continuations without
   // discarding the model selection shared by queued turns.
   let turnController = new AbortController();
+  let topic: ReturnType<typeof publicTopic> = publicView
+    ? publicTopic(params.userMessage)
+    : "general";
+  let lastGoal: string | undefined;
   let userMessage = publicView ? "" : (params.userMessage ?? "");
 
   const clearRetryTimer = () => {
@@ -122,6 +150,8 @@ export function attachProgressNarratorToReplyOptions(params: {
     // Queued turns reuse the narrator lifecycle but not the primary request.
     // Empty context is safer than describing follow-up work with stale intent.
     userMessage = "";
+    topic = "general";
+    lastGoal = undefined;
     activity = createSessionActivityNoteState();
     disabled = false;
     noteSequenceAtLastRun = -1;
@@ -141,7 +171,7 @@ export function attachProgressNarratorToReplyOptions(params: {
       return;
     }
     disabled = true;
-    if (!lastText || abortSignal?.aborted) {
+    if (!lastText || abortSignal?.aborted || publicView) {
       return;
     }
     lastText = "";
@@ -254,6 +284,10 @@ export function attachProgressNarratorToReplyOptions(params: {
     ) {
       return;
     }
+    const goal = view && [view.phase, view.goalRevision ?? 0].join("/");
+    if (goal && lastGoal === goal) {
+      return;
+    }
     if (view?.elapsedMs !== undefined && view.elapsedMs < MIN_INTERVAL_MS) {
       scheduleRetry(MIN_INTERVAL_MS - view.elapsedMs, immediate);
       return;
@@ -309,10 +343,10 @@ export function attachProgressNarratorToReplyOptions(params: {
     narrationCount += 1;
     noteSequenceAtLastRun = activity.noteSequence;
     lastRunAt = Date.now();
+    lastGoal = goal;
     const input: ProgressNarrationInput = {
-      userMessage: view
-        ? "Kurzer deutscher Arbeitstitel im Infinitiv. Keine Ergebnisbehauptungen."
-        : userMessage,
+      ...(view ? { publicGoal: topic } : {}),
+      userMessage: view ? "" : userMessage,
       activityNotes: view?.actions ?? activity.notes.map((note) => note.text),
       previousText: view ? "" : lastText,
     };
@@ -322,7 +356,19 @@ export function attachProgressNarratorToReplyOptions(params: {
         if (runSignal.aborted) {
           return;
         }
-        const text = outcome?.text ? normalizeNarrationText(outcome.text) : "";
+        if (view) {
+          const latest = publicView?.();
+          if (
+            !latest ||
+            latest.phase !== view.phase ||
+            latest.goalRevision !== view.goalRevision ||
+            explicitNarrationModel(params.cfg, agentId) !== pinned
+          ) {
+            return;
+          }
+        }
+        const raw = outcome?.text ? normalizeNarrationText(outcome.text) : "";
+        const text = view ? publicTitle(raw, input) : raw;
         if (!text) {
           consecutiveFailures += 1;
           if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
@@ -339,13 +385,10 @@ export function attachProgressNarratorToReplyOptions(params: {
           return;
         }
         consecutiveFailures = 0;
-        if (text === lastText || abortSignal?.aborted) {
+        if ((!view && text === lastText) || abortSignal?.aborted) {
           return;
         }
         lastText = text;
-        if (view && publicView?.()?.phase !== view.phase) {
-          return;
-        }
         await onUpdate({ text, ...(view ? { phase: view.phase } : {}) });
       } catch (err) {
         logVerbose(`progress-narrator: update failed: ${String(err)}`);

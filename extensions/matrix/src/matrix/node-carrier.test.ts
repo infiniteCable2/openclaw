@@ -164,27 +164,20 @@ describe("Matrix Node carrier", () => {
     };
     for (const listener of listeners) {
       for (const verified of [false, true]) {
-        const event = envelope(subscription, verified);
-        listener({ ...event, message: { ...event.message, type: "io.openclaw.progress.v1" } });
+        for (const v of [1, 2, 3]) {
+          const event = envelope({ ...subscription, v }, verified);
+          for (const type of [
+            "io.openclaw.progress.v1",
+            "io.openclaw.progress.v2",
+            "io.openclaw.progress.v3",
+            "io.openclaw.progress",
+          ]) {
+            listener({ ...event, message: { ...event.message, type } });
+          }
+        }
       }
     }
-    const v2 = { ...subscription, v: 2 };
-    for (const listener of listeners) {
-      for (const verified of [false, true]) {
-        const event = envelope(v2, verified);
-        listener({ ...event, message: { ...event.message, type: "io.openclaw.progress.v1" } });
-        listener({ ...event, message: { ...event.message, type: "io.openclaw.progress.v2" } });
-      }
-    }
-    const v3 = { ...subscription, v: 3 };
-    for (const listener of listeners) {
-      for (const verified of [false, true]) {
-        const event = envelope(v3, verified);
-        listener({ ...event, message: { ...event.message, type: "io.openclaw.progress.v2" } });
-        listener({ ...event, message: { ...event.message, type: "io.openclaw.progress.v3" } });
-      }
-    }
-    expect(progress.mock.calls).toEqual([[peer, v3]]);
+    expect(progress.mock.calls).toEqual([[peer, subscription]]);
     stop();
     const unsubscribe = facade.subscribeOperator(receive);
     for (const listener of listeners) {
@@ -398,6 +391,35 @@ describe("Matrix Node carrier", () => {
     expect(() => sharedDuringCall?.assertCurrent()).toThrow("admission changed");
   });
 
+  it("only allows the larger UTF-8 envelope for node catalogs and their echoes", () => {
+    const tools = [
+      {
+        command: "device.status",
+        description: "ä".repeat(6400),
+        publicActivity: { actions: { en: "Read status", de: "Status prüfen" } },
+      },
+    ];
+    const wire = {
+      ...address,
+      kind: "frame",
+      seq: 0,
+      frame: { type: "req", id: "catalog", method: "node.pluginTools.update", params: { tools } },
+    };
+    const ack = {
+      ...wire,
+      frame: { type: "res", id: "catalog", ok: true, payload: { nodeId: "paired", tools } },
+    };
+    for (const msg of [wire, ack]) {
+      expect(readMatrixNodeCarrierMessage(msg)).toEqual(msg);
+      expect(readMatrixOperatorCarrierMessage(msg)).toBeUndefined();
+    }
+    expect(
+      readMatrixNodeCarrierMessage({ ...wire, frame: { ...wire.frame, method: "node.event" } }),
+    ).toBeUndefined();
+    tools.push({ ...tools[0]!, description: "ä".repeat(8192) });
+    expect(readMatrixNodeCarrierMessage(wire)).toBeUndefined();
+    expect(readMatrixNodeCarrierMessage(ack)).toBeUndefined();
+  });
   it("carries the original deadline exclusively on a native invoke frame", () => {
     const invoke = { type: "event", event: "node.invoke.request" };
     const wire = { ...address, kind: "frame", seq: 0, frame: invoke };

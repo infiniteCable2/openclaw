@@ -111,3 +111,45 @@ it("keeps the catalog identity through native dispatch and excludes MCP lookalik
     clearToolSearchCatalog({ catalogRef });
   }
 });
+
+it("separates model spans by call, closes the wait and omits provider data", async () => {
+  const progress = createTurnActivity(() => {});
+  const onAgentEvent = createAgentRunEventHandler({
+    turn: {
+      opts: progress.callbacks,
+      sessionCtx: {},
+      typingSignals: { signalToolStart: async () => {} },
+    } as unknown as AgentTurnParams,
+    lifecycleBackstop: createAgentLifecycleTerminalBackstop({
+      runId: "progress-test",
+      getLifecycleGeneration: () => "generation",
+      resolveTerminationFields: () => ({}),
+    }),
+    prepareAgentRunStart: () => {},
+    notifyAgentRunStart: () => {},
+    sourceRepliesAreToolOnly: false,
+    provider: "mock",
+    model: "fixture",
+    notifyUserAboutCompaction: false,
+    onCompactionCompleted: () => 0,
+    messageToolDeliveryState: { toolCallIds: new Set(), completed: false },
+  });
+
+  await onAgentEvent({
+    stream: "run_status",
+    data: { phase: "waiting_for_model", reason: "slot" },
+  });
+  const span = (id: string, phase: string, durationMs?: number) =>
+    onAgentEvent({ stream: "model_processing", data: { id, phase, durationMs, text: "PRIVATE" } });
+  await span("a", "start");
+  await span("b", "start");
+  await span("a", "end", 37);
+  await span("b", "end", 20);
+  await span("other", "end", 5);
+  expect(progress.snapshot().steps).toMatchObject([
+    { kind: "model.wait", state: "completed" },
+    { kind: "work", state: "completed", action_de: "Modellverarbeitung", duration_ms: 37 },
+    { kind: "work", state: "completed", duration_ms: 20 },
+  ]);
+  expect(JSON.stringify(progress.snapshot())).not.toContain("PRIVATE");
+});

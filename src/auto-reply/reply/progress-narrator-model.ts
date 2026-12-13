@@ -19,11 +19,42 @@ const NARRATION_SYSTEM_PROMPT = [
   "Reply with the status text only.",
 ].join(" ");
 
+const PUBLIC_TITLE_PROMPT = [
+  "Formuliere ausschließlich einen kurzen deutschen Vorhabenstitel für die gerade laufende Aufgabe.",
+  "Nenne den Gegenstand und am Ende ein Verb im Infinitiv. Höchstens acht Wörter.",
+  "Beschreibe weder dich noch die Titelerstellung. Keine Ergebnisse, Erklärungen oder Satzzeichen.",
+  "Verwende nur die vorgegebenen Kategorien. Erfinde keine Namen, Orte oder Details.",
+].join(" ");
+
 export type ProgressNarrationInput = {
+  publicGoal?: "weather" | "general";
   userMessage: string;
   activityNotes: readonly string[];
   previousText: string;
 };
+
+// Even a user-visible tool label can originate on another device. Only fixed
+// categories cross the model boundary, never the literal label or a plan.
+function publicTitlePrompt(input: ProgressNarrationInput) {
+  const hints = new Set<string>();
+  if (input.publicGoal === "weather") {
+    hints.add("Wettervorhersage");
+  }
+  for (const action of input.activityNotes.slice(-12)) {
+    if (/Webseite|Internet|Websuche|recherchieren/iu.test(action)) {
+      hints.add("Internetrecherche");
+    } else if (/Test|Prüflauf/iu.test(action)) {
+      hints.add("Softwaretests");
+    } else if (/Datei|Verzeichnis/iu.test(action)) {
+      hints.add("Dateiarbeit");
+    } else if (/Gerät|Thermostat|Heizung/iu.test(action)) {
+      hints.add("Geräteverwaltung");
+    } else if (/Befehl|Prozess/iu.test(action)) {
+      hints.add("Technische Abfrage");
+    }
+  }
+  return Array.from(hints).join(", ") || "Anfrage";
+}
 
 function buildNarrationUserPrompt(input: ProgressNarrationInput): string {
   const request = compactProgressText(
@@ -106,8 +137,10 @@ export async function generateNarrationWithUtilityModel(params: {
       ...params.prepared,
       purpose: "progress-narration",
       config: params.cfg,
-      systemPrompt: NARRATION_SYSTEM_PROMPT,
-      prompt: buildNarrationUserPrompt(params.input),
+      systemPrompt: params.input.publicGoal ? PUBLIC_TITLE_PROMPT : NARRATION_SYSTEM_PROMPT,
+      prompt: params.input.publicGoal
+        ? publicTitlePrompt(params.input)
+        : buildNarrationUserPrompt(params.input),
       timeoutMs: params.timeoutMs,
       abortSignal: params.abortSignal,
       ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),

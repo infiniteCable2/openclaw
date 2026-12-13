@@ -1,6 +1,21 @@
 export const MATRIX_NODE_CARRIER_EVENT = "io.openclaw.node";
 export const MATRIX_OPERATOR_CARRIER_EVENT = "io.openclaw.operator";
 const MAX_CARRIER_BYTES = 12 * 1024;
+const MAX_CATALOG_BYTES = 16 * 1024;
+
+function isCatalogFrame(frame: Record<string, unknown>) {
+  if (frame.type === "req" && frame.method === "node.pluginTools.update") {
+    return object(frame.params) && Array.isArray(frame.params.tools);
+  }
+  // The corresponding successful response echoes the accepted catalog.
+  return (
+    frame.type === "res" &&
+    frame.ok === true &&
+    object(frame.payload) &&
+    typeof frame.payload.nodeId === "string" &&
+    Array.isArray(frame.payload.tools)
+  );
+}
 const LINK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export type MatrixNodeCarrierAddress = {
@@ -101,7 +116,8 @@ function readCarrierMessage(
       (invoke
         ? typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || expiresAt < 1
         : Object.hasOwn(value, "expires_at_ms")) ||
-      Buffer.byteLength(JSON.stringify(value)) > MAX_CARRIER_BYTES
+      Buffer.byteLength(JSON.stringify(value)) >
+        (role === "node" && isCatalogFrame(value.frame) ? MAX_CATALOG_BYTES : MAX_CARRIER_BYTES)
     ) {
       return undefined;
     }

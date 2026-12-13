@@ -21,6 +21,7 @@ const CanvasToolSchema = Type.Object({
 export const canvasToolDefinition = {
   label: "Canvas",
   name: "canvas",
+  publicActivity: { actions: { de: "Geräteansicht bedienen", en: "Control device canvas" } },
   resultContentSource: "network",
   description: "Present, hide, or navigate the widget panel on a paired macOS node.",
   parameters: CanvasToolSchema,

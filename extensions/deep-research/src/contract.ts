@@ -129,6 +129,9 @@ export const researchToolSchema = Type.Union([
 
 export const researchToolDefinition = {
   name: "deep_research",
+  publicActivity: {
+    actions: { de: "Vertiefte Recherche durchführen", en: "Run in-depth research" },
+  },
   label: "Deep Research",
   description:
     "Start, inspect, resume or cancel evidence-backed research. Portable uses the configured isolated model runtime (explicit OAuth-only uses direct completion) and configured web tools; Google uses an explicitly activated managed research service. Reuse the same idempotency key for a retried start. Results include honest gaps and route-specific evidence.",

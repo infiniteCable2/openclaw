@@ -111,6 +111,7 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
     string,
     { trace: NonNullable<ReturnType<typeof evidence.lookup>>; first: number; last: number }
   >();
+  let goalRevision = 0;
   let planned: string | undefined, narration: string | undefined;
   function readDetails(phaseId: number, id: string, offset: number) {
     const link = links.get(id);
@@ -265,7 +266,7 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
       }
     }
     if (!active(state)) {
-      row.step.duration_ms = Math.min(86400000, Math.max(0, Date.now() - row.start));
+      row.step.duration_ms ??= Math.min(86400000, Math.max(0, Date.now() - row.start));
     }
     emit();
   }
@@ -556,11 +557,15 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
       }
       const key = "plan";
       const activeSteps = p.steps.filter((step) => step.status === "in_progress");
+      const previousGoal = planned;
       planned =
         p.source === "openclaw" && activeSteps.length === 1
           ? safeActivityTitle(activeSteps[0]?.step)
           : undefined;
-      narration = undefined;
+      if (previousGoal !== planned) {
+        goalRevision++;
+        narration = undefined;
+      }
       if (p.steps.some((step) => step.status === "in_progress")) {
         const previous = byKey.get(key);
         if (previous && !active(previous.step.state)) {
@@ -577,6 +582,24 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
         put(["approval:" + id], "approval", status(p.status) ?? status(p.phase) ?? "waiting");
       }
     },
+    onModelActivity(event) {
+      if (ended) {
+        return;
+      }
+      const key = "model:" + event.id;
+      const row = byKey.get(key);
+      if (event.phase === "start") {
+        if (!row) {
+          put([key], "work", "running", false, {
+            action: "Model processing",
+            action_de: "Modellverarbeitung",
+          });
+        }
+      } else if (row && active(row.step.state)) {
+        row.step.duration_ms = Math.min(86400000, event.durationMs);
+        close(key, "completed");
+      }
+    },
     onMediaActivity(kind) {
       return start(kind);
     },
@@ -590,6 +613,7 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
         evidence.bind(id);
       }
     },
+    narrationRevision: () => (planned ? undefined : goalRevision),
     updateNarration: (text: string, expectedPhase: number) => {
       if (ended || planned || phase !== expectedPhase) {
         return;

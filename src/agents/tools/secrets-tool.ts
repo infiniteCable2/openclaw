@@ -176,6 +176,14 @@ export function createSecretsTool(params: {
   return {
     label: "Secrets",
     name: "secrets",
+    publicActivity: {
+      actions: { de: "Zugangsdaten verwalten", en: "Manage credentials" },
+      operations: {
+        list: { en: "List credentials", de: "Zugangsdaten auflisten" },
+        request: { en: "Request credential", de: "Zugangsdaten anfordern" },
+        delete: { en: "Delete credential", de: "Zugangsdaten löschen" },
+      },
+    },
     description: describeSecretsTool(),
     parameters: SecretsToolSchema,
     execute: async (toolCallId, input, signal) => {

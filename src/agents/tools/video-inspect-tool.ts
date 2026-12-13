@@ -80,7 +80,15 @@ export function createVideoInspectTool(options: VideoInspectOptions): AnyAgentTo
   return {
     name: "video_inspect",
     label: "Inspect Video",
-    publicActivity: { actions: { en: "Inspect video", de: "Video untersuchen" } },
+    publicActivity: {
+      actions: { de: "Video untersuchen", en: "Inspect video" },
+      operations: {
+        info: { en: "Read video metadata", de: "Videodaten prüfen" },
+        frames: { en: "Inspect video frames", de: "Einzelbilder untersuchen" },
+        overview: { en: "Inspect video overview", de: "Videoübersicht prüfen" },
+        save: { en: "Save video frames", de: "Einzelbilder speichern" },
+      },
+    },
     catalogMode: "direct-only",
     description:
       "Inspect a local/media:// video without another model call: info returns metadata; overview samples frames; frames inspects exact times. save writes the selected frames to workspace media/video-frames independently of the live buffer, returning file paths without sending images. save defaults to source quality; other actions default to configured preview. detail/source revisit the original, not recovery of lost detail. A frameId revisits an exact retained live frame; expired references are not substituted. Retention metadata is a current estimate: unpinned frames may be evicted earlier under memory pressure or session close. Inspection images enter private model context, not user chat. This is not semantic video search.",

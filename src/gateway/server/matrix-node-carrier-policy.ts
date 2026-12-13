@@ -12,6 +12,58 @@ import {
 } from "../../infra/node-commands.js";
 
 export const MATRIX_NODE_CARRIER_MAX_BYTES = 12 * 1024;
+export const MATRIX_NODE_CATALOG_MAX_BYTES = 16 * 1024;
+
+/** One per link. Only a successful reply to a pending catalog gets the extra space. */
+export function createMatrixCatalogBudget(expectedNodeId?: string) {
+  const pending = new Set<string>();
+  return {
+    acceptInput(raw: string): boolean {
+      const bytes = Buffer.byteLength(raw);
+      if (bytes > MATRIX_NODE_CATALOG_MAX_BYTES) {
+        return false;
+      }
+      const ordinary = bytes <= MATRIX_NODE_CARRIER_MAX_BYTES;
+      let frame;
+      try {
+        frame = asOptionalObjectRecord(JSON.parse(raw));
+      } catch {
+        return ordinary; // The native handler rejects invalid JSON.
+      }
+      const id = frame?.id;
+      if (typeof id !== "string" || !id || Buffer.byteLength(id) > 128) {
+        return ordinary;
+      }
+      if (pending.has(id)) {
+        return false;
+      }
+      if (frame?.method !== "node.pluginTools.update" || !isMatrixNodeCarrierRequest(frame)) {
+        return ordinary;
+      }
+      if (pending.size >= 32) {
+        return false;
+      }
+      pending.add(id);
+      return true;
+    },
+    outputLimit(message: Record<string, unknown> | undefined): number {
+      if (
+        message?.type !== "res" ||
+        typeof message.id !== "string" ||
+        !pending.delete(message.id)
+      ) {
+        return MATRIX_NODE_CARRIER_MAX_BYTES;
+      }
+      const payload = message.ok === true ? asOptionalObjectRecord(message.payload) : undefined;
+      return typeof payload?.nodeId === "string" &&
+        (!expectedNodeId || payload.nodeId === expectedNodeId) &&
+        Array.isArray(payload.tools)
+        ? MATRIX_NODE_CATALOG_MAX_BYTES
+        : MATRIX_NODE_CARRIER_MAX_BYTES;
+    },
+  };
+}
+
 export const MATRIX_NODE_CARRIER_METHODS = [
   "node.invoke.result",
   "node.pluginTools.update",

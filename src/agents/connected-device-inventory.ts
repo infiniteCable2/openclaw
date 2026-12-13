@@ -207,11 +207,12 @@ export function prepareConnectedDeviceInventory(
       ...pairedDevices,
       ...inputDevices
         .filter((device) => requested === undefined || device.id === requested)
-        .map((device) => ({
-          ...device,
-          actions: [],
-          actionAvailability: "no_actions_available" as const,
-        })),
+        .map((device) =>
+          Object.assign({}, device, {
+            actions: [],
+            actionAvailability: "no_actions_available" as const,
+          }),
+        ),
     ];
   };
 
@@ -225,8 +226,9 @@ export function prepareConnectedDeviceInventory(
             !scope ||
             scope.agentId !== target.route.agentId ||
             scope.profileId !== target.route.profileId
-          )
+          ) {
             return false;
+          }
           const record = scope.gateway.nodeRegistry.getWakeTarget(entry.nodeId, target.generation);
           return record?.target === target && record.tools.includes(entry);
         };
@@ -267,7 +269,9 @@ export function prepareConnectedDeviceInventory(
       const reportedName = entry.displayName?.trim();
       const accountId = entry.matrixCarrier?.accountId ?? entry.matrixAccountId;
       if (!accountId) {
-        if (entry.wakeTarget) return `paired device: ${pairedDeviceInventoryId(entry.nodeId)}`;
+        if (entry.wakeTarget) {
+          return `paired device: ${pairedDeviceInventoryId(entry.nodeId)}`;
+        }
         return `node: ${reportedName || entry.nodeId}`;
       }
       if (!configuredNames) {
@@ -371,6 +375,9 @@ export function prepareConnectedDeviceInventory(
       return bindAgentToolAvailability(
         {
           name: CONNECTED_DEVICE_INVENTORY,
+          publicActivity: {
+            actions: { de: "Gekoppelte Geräte auflisten", en: "List paired devices" },
+          },
           label: "Connected Device Inventory",
           description:
             "List assigned paired or input-only devices, their action availability and callable tools. " +

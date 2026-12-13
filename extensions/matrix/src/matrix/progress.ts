@@ -5,7 +5,8 @@ import type { CoreConfig } from "../types.js";
 import type { registerMatrixAssistantCapability } from "./assistant-capability.js";
 import { resolveEnabledMatrixRtcAccount } from "./node-carrier-admission.js";
 import {
-  PROGRESS_EVENT_V3,
+  PROGRESS_EVENT,
+  PROGRESS_VERSION,
   type Details,
   type ProgressContent,
   type Cancel,
@@ -46,7 +47,7 @@ type Request = Binding & {
 };
 type Control = { available(): boolean; cancel(check: () => void): Promise<CancelStatus> };
 type Subscriber = {
-  v: 3;
+  v: typeof PROGRESS_VERSION;
   pageIds: Set<string>;
   ready?: Promise<void>;
   cancellations: Map<string, string>;
@@ -321,7 +322,7 @@ export function registerProgress(owner: object, params: Access) {
     }
   }
   const remove = client.subscribeProgress((peer, m) => {
-    if (m.v !== 3) {
+    if (m.v !== PROGRESS_VERSION) {
       return;
     }
     sweep();
@@ -570,7 +571,7 @@ export function createProgressTurn(
   function project(s: ActivitySnapshot): ProgressContent {
     return {
       ...s,
-      v: 3,
+      v: PROGRESS_VERSION,
       room_id: request.roomId,
       request_event_id: request.eventId,
       turn_id,
@@ -697,7 +698,7 @@ export function createProgressTurn(
           return;
         }
         delivered = summary;
-        return { [PROGRESS_EVENT_V3]: summary };
+        return { [PROGRESS_EVENT]: summary };
       },
       accepted(eventId: string) {
         if (settled || attached || !eventId.startsWith("$")) {
@@ -737,14 +738,18 @@ export function createProgressTurn(
                 return;
               }
               const state = activity.snapshot();
-              if (state.title || abort.signal.aborted) {
+              const goalRevision = activity.narrationRevision();
+              if (goalRevision === undefined || abort.signal.aborted) {
                 return;
               }
               return {
                 phase: state.phase,
+                goalRevision,
                 elapsedMs: state.duration_ms,
                 actions: state.steps
-                  .flatMap((step) => (step.action_de ? [step.action_de] : []))
+                  .flatMap((step) =>
+                    step.kind !== "work" && step.action_de ? [step.action_de] : [],
+                  )
                   .slice(-12),
               };
             },

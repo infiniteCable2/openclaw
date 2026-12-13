@@ -130,7 +130,21 @@ export function createGatewayTool(options?: {
   const allowManagementActions = options?.allowManagementActions !== false;
   return {
     label: "Gateway",
-    publicActivity: { actions: { en: "Manage gateway", de: "Gateway verwalten" } },
+    publicActivity: {
+      actions: { de: "Gateway verwalten", en: "Manage gateway" },
+      operations: {
+        "config.get": { en: "Read configuration", de: "Konfiguration lesen" },
+        "config.schema.lookup": {
+          en: "Check configuration schema",
+          de: "Konfigurationsschema prüfen",
+        },
+        "users.getRole": { en: "Check role", de: "Rolle prüfen" },
+        "users.setRole": { en: "Change role", de: "Rolle ändern" },
+        "update.run": { en: "Run update", de: "Aktualisierung ausführen" },
+        "update.cleanup": { en: "Clean up update files", de: "Aktualisierungsdateien bereinigen" },
+        restart: { en: "Restart gateway", de: "Gateway neu starten" },
+      },
+    },
     name: "gateway",
     description: allowManagementActions
       ? "Read Gateway config/schema. Local profile roles: users.getRole; users.setRole assigns or clears (admin). Owner request/operator schedule: update.run, restart, update.cleanup."

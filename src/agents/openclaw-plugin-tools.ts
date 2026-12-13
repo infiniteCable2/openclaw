@@ -643,6 +643,13 @@ function* resolveOpenClawPluginToolSteps(
     const tool: AnyAgentTool = {
       name: toolName,
       label: toolName,
+      // admits() has already verified the live profile or its generation-bound wake route.
+      ...(!entry.registered &&
+      !descriptor.mcp &&
+      descriptor.publicActivity &&
+      (entry.matrixCarrier?.profileActions || entry.wakeTarget)
+        ? { publicActivity: { actions: descriptor.publicActivity.actions } }
+        : {}),
       description: `${descriptor.description} (${connectedDevices.describeTarget(entry)})`,
       // SAFETY: normalized paired-node JSON schemas need no TypeBox-only metadata when forwarded.
       parameters: descriptor.parameters as never,

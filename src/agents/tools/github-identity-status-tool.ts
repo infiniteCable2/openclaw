@@ -21,6 +21,7 @@ export function createGitHubIdentityStatusTool(
   const tool: AnyAgentTool = {
     label: "GitHub Identity Status",
     name: "github_identity_status",
+    publicActivity: { actions: { de: "GitHub-Zugang prüfen", en: "Check GitHub access" } },
     description: githubIdentityStatusDescription(githubIdentitySettingsAvailable),
     parameters: GITHUB_IDENTITY_STATUS_PARAMETERS,
     execute: async () => {

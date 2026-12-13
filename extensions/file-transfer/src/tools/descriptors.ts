@@ -4,7 +4,7 @@ import { Type } from "typebox";
 
 export type FileTransferToolDescriptor = Pick<
   AnyAgentTool,
-  "label" | "name" | "description" | "parameters"
+  "label" | "name" | "description" | "parameters" | "publicActivity"
 >;
 
 // Keep fetched files in the managed tool-media namespace so sandboxed replies
@@ -34,6 +34,7 @@ const FileFetchToolSchema = Type.Object({
 export const FILE_FETCH_TOOL_DESCRIPTOR: FileTransferToolDescriptor = {
   label: "File Fetch",
   name: "file_fetch",
+  publicActivity: { actions: { de: "Datei abrufen", en: "Fetch file" } },
   description:
     "Retrieve a file from a paired node by absolute path. Saves all fetched bytes in the gateway's file-transfer media store and returns localPath and mediaId. Returns supported images as image content blocks and inlines small text files (≤8 KB). Use this for screenshots, photos, receipts, logs, source files. The mediaId can be reused as sourceMediaId for binary copies when node-write capability is available. Requires operator opt-in: gateway.nodes.commands.allow must include 'file.fetch', and file-transfer policy must authorize the path through allowReadPaths or a remembered exact approval. Without policy configured, every call is denied.",
   parameters: FileFetchToolSchema,
@@ -61,6 +62,7 @@ const DirListToolSchema = Type.Object({
 export const DIR_LIST_TOOL_DESCRIPTOR: FileTransferToolDescriptor = {
   label: "Directory List",
   name: "dir_list",
+  publicActivity: { actions: { de: "Verzeichniseinträge abrufen", en: "List directory entries" } },
   description:
     "Retrieve a directory listing from a paired node, not the local workspace. Text is limited to 8192 UTF-8 bytes and shows complete names, isDir and sizes under the resolved path when representable; full returned metadata stays in structured details. Use this to discover remote paths before requesting file content. For text pagination, pass the text's nextPageToken as pageToken with the same node and path; it resumes after the last displayed entry and may differ from the structured token. An unrepresentable first entry reports that pagination cannot advance. Requires operator opt-in: gateway.nodes.commands.allow must include 'dir.list', and file-transfer policy must authorize the path through allowReadPaths or a remembered exact approval. Without policy configured, every call is denied.",
   parameters: DirListToolSchema,
@@ -83,6 +85,7 @@ const DirFetchToolSchema = Type.Object({
 export const DIR_FETCH_TOOL_DESCRIPTOR: FileTransferToolDescriptor = {
   label: "Directory Fetch",
   name: "dir_fetch",
+  publicActivity: { actions: { de: "Verzeichnis abrufen", en: "Fetch directory" } },
   description:
     "Retrieve a whole directory tree, including dotfiles, from a paired node as a gzipped tarball. Unpack it on the gateway. Text is limited to 8192 UTF-8 bytes and shows rootDir, total fileCount and a prefix of complete saved relPath and size records when representable; full files and media metadata stay in structured details. Use rootDir plus relPath for local follow-up operations. Omitted files remain saved under rootDir; inspect them with available local file or directory capabilities. There is no fetch pagination. A denied descendant rejects the whole transfer. Rejects trees larger than 16 MB compressed. Requires operator opt-in: gateway.nodes.commands.allow must include 'dir.fetch', and file-transfer policy must authorize the path through allowReadPaths or a remembered exact approval.",
   parameters: DirFetchToolSchema,
@@ -126,6 +129,7 @@ const FileWriteToolSchema = Type.Object({
 export const FILE_WRITE_TOOL_DESCRIPTOR: FileTransferToolDescriptor = {
   label: "File Write",
   name: "file_write",
+  publicActivity: { actions: { de: "Datei speichern", en: "Save file" } },
   description:
     "Write file bytes to a paired node by absolute path. Atomic write (temp + rename). Refuses to overwrite by default; pass overwrite=true to replace. Refuses to write through symlink targets unless policy explicitly allows following symlinks. Pass contentBase64 for inline bytes, or sourceMediaId for a previously fetched file's mediaId in the file-transfer media store. Requires operator opt-in: gateway.nodes.commands.allow must include 'file.write', and file-transfer policy must authorize the path through allowWritePaths or a remembered exact approval. Without policy configured, every call is denied.",
   parameters: FileWriteToolSchema,

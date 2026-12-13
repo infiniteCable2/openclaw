@@ -77,6 +77,9 @@ const GITHUB_PUBLISH_TOOL_TIMEOUT_MS = 600_000;
 
 export const githubPublishToolDefinition = {
   name: "github_publish",
+  publicActivity: {
+    actions: { de: "Änderungen auf GitHub veröffentlichen", en: "Publish changes on GitHub" },
+  },
   parameters: Type.Object(
     {
       publishingSessionKey: GitHubPublicationActionSchema.properties.publishingSessionKey,

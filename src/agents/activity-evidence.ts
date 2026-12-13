@@ -103,14 +103,70 @@ function isProjectTarget(value: string) {
 }
 const errorCode =
   /^(?:EACCES|EPERM|ENOENT|ENOTDIR|ENOSPC|EEXIST|EPIPE|EADDRINUSE|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL|ELIFECYCLE|SIGTERM|SIGKILL|SIGINT|ERR_ABORTED|ABORT_ERR|TS\d{4}|timed_out|cancelled|aborted|failed|denied|blocked|unavailable|invalid_input)$/u;
+// No userinfo, subdomain guesses, private IPs, ports, paths, query strings or fragments.
+function publicEndpoint(value: string) {
+  const match =
+    /^(https?):\/\/(api\.open-meteo\.com|geocoding-api\.open-meteo\.com|wttr\.in|api\.weather\.gov|api\.met\.no|api\.github\.com|registry\.npmjs\.org)(?:[/?#][^\s]*)?$/u.exec(
+      value,
+    );
+  return match ? match[1] + "://" + match[2] + "/" + hidden : undefined;
+}
+
+function networkPreview(argv: string[]) {
+  const shown = [argv[0]];
+  for (let i = 1; i < argv.length && i <= 24; i++) {
+    const arg = argv[i] ?? "";
+    if (
+      /^(?:-[fsSLIiq]+|--silent|--show-error|--fail|--location|--head|--get|--compressed|--spider|--quiet)$/u.test(
+        arg,
+      )
+    ) {
+      shown.push(arg);
+    } else if (
+      /^(?:--max-time|--connect-timeout|-m|--timeout)$/u.test(arg) &&
+      /^\d{1,3}$/u.test(argv[i + 1] ?? "")
+    ) {
+      shown.push(arg, argv[++i]);
+    } else {
+      shown.push(publicEndpoint(arg) ?? hidden);
+      return shown.join(" ");
+    }
+  }
+  return [...shown, hidden].join(" ");
+}
+
 function commandPreview(command: string) {
   const credential = containsSecret(command.slice(0, 8192));
-  if (credential || command.length > 512 || /[^a-zA-Z0-9._=/ -]/u.test(command)) {
+  const limited = command.slice(0, 8192);
+  const program = /^\s*(?:\/(?:usr\/)?bin\/)?([a-z0-9-]+)(?=\s|$)/u.exec(limited)?.[1];
+  if (!program || !executable.test(program) || containsSecret(program)) {
     return { text: hidden, credential };
   }
-  const argv = splitShellArgs(command, { rejectShellSyntax: true });
-  if (!argv?.[0] || !executable.test(argv[0]) || argv.length > 32) {
-    return { text: hidden, credential };
+  const onlyProgram = { text: program + " " + hidden, credential };
+  if (credential || command.length > limited.length) {
+    return onlyProgram;
+  }
+  // Fold literal continuations only. Never interpret a second command, a here
+  // document, a substitution or the body of an interpreter as safe arguments.
+  const simple = limited
+    .replace(/\\\r?\n/gu, " ")
+    .trim()
+    .replace(/^\/(?:usr\/)?bin\//u, "");
+  if (simple.includes("\0") || /[\r\n\x60$<>|;]/u.test(simple)) {
+    return onlyProgram;
+  }
+  const argv = splitShellArgs(simple, { rejectShellSyntax: true });
+  if (!argv || argv[0] !== program || argv.length > 128) {
+    return onlyProgram;
+  }
+  if (argv.some(containsSecret)) {
+    return { ...onlyProgram, credential: true };
+  }
+  if (program === "curl" || program === "wget") {
+    return { text: networkPreview(argv), credential };
+  }
+  if (argv.length > 32 || /[^a-zA-Z0-9._=/ -]/u.test(simple)) {
+    return onlyProgram;
   }
   const shown = [argv[0]];
   let paths = false;
@@ -158,7 +214,8 @@ const runner = /^(?:pnpm|npm|yarn|bun|vitest|jest|pytest|cargo|go)(?: |$)/u;
 function outputPreview(output: string, command: string) {
   const limited = output.slice(0, 8192);
   const credential = containsSecret(limited);
-  if (credential || command.includes(hidden)) {
+  const network = /^(?:curl|wget) /u.test(command);
+  if (credential || (command.includes(hidden) && !network)) {
     return { text: hidden, credential, masked: true };
   }
   const testRun =
@@ -177,6 +234,20 @@ function outputPreview(output: string, command: string) {
     if (parts.length >= 8) {
       masked = true;
       break;
+    }
+    if (network) {
+      // Only a protocol status or a bounded client error class. No body text.
+      const status = /^HTTP\/(?:1\.[01]|2|3) ([1-5]\d\d)(?: [A-Za-z ]{1,40})?$/u.exec(line);
+      const failure = /^curl: \((\d{1,2})\)(?: |$)/u.exec(line);
+      if (status) {
+        parts.push("HTTP " + status[1]);
+      } else if (failure) {
+        parts.push("curl error " + failure[1]);
+        masked = true;
+      } else {
+        masked = true;
+      }
+      continue;
     }
     if (
       line.length <= 160 &&
@@ -247,6 +318,11 @@ function describe(input: unknown, kind: EvidenceKind) {
         warnings.add(path + " suspicious value");
         return hide();
       }
+      if (key === "url" && kind !== "result" && depth === 1) {
+        const endpoint = publicEndpoint(value);
+        masked = true;
+        return endpoint ?? hidden;
+      }
       if (value.length > 64) {
         return hide();
       }
@@ -256,10 +332,20 @@ function describe(input: unknown, kind: EvidenceKind) {
       ) {
         return value;
       }
+      if (
+        (key === "method" && /^(?:GET|HEAD|POST|PUT|PATCH|DELETE)$/u.test(value)) ||
+        (key === "action" &&
+          /^(?:read|write|status|list|search|open|fetch|test|check|start|stop|send|run|update|set_temperature|set_mode|turn_on|turn_off)$/u.test(
+            value,
+          )) ||
+        (key === "language" && /^(?:de|en|json|typescript|javascript|python|bash|sh)$/u.test(value))
+      ) {
+        return value;
+      }
       if (/^(?:path|workdir)$/u.test(key) && isProjectTarget(value)) {
         return value;
       }
-      if (/^(?:code|error|reason|signal)$/u.test(key) && errorCode.test(value)) {
+      if (/^(?:code|error|reason|signal|stderr)$/u.test(key) && errorCode.test(value)) {
         return value;
       }
       return /^(?:status|type|result|state|ok|success)$/u.test(key) && statuses.test(value)
@@ -483,7 +569,13 @@ export function createEvidenceScope() {
             ) {
               info.push(diagnostic.errorCategory);
             }
-            if (diagnostic.errorCode && /^[1-5]\d\d$/u.test(diagnostic.errorCode)) {
+            if (
+              diagnostic.errorCode &&
+              errorCode.test(diagnostic.errorCode) &&
+              !containsSecret(diagnostic.errorCode)
+            ) {
+              info.push(diagnostic.errorCode);
+            } else if (diagnostic.errorCode && /^[1-5]\d\d$/u.test(diagnostic.errorCode)) {
               info.push("HTTP " + diagnostic.errorCode);
             }
           }

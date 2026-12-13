@@ -62,7 +62,9 @@ let snapshotVersion = 0;
 const offlineTools = new Map<string, () => ConnectedNodePluginTool[]>();
 
 export function forgetWakeableNodeTools(nodeId: string): void {
-  if (offlineTools.delete(nodeId)) snapshotVersion++;
+  if (offlineTools.delete(nodeId)) {
+    snapshotVersion++;
+  }
 }
 
 export function retainWakeableNodeTools(
@@ -187,6 +189,17 @@ function normalizeNodePluginToolDescriptors(params: {
         pluginId,
         name,
         description: descriptorDescription,
+        // Registered contracts win. Remote descriptors never supply policy or MCP labels.
+        ...(!registeredDescriptor && !descriptor.mcp && descriptor.publicActivity
+          ? {
+              publicActivity: {
+                actions: {
+                  en: descriptor.publicActivity.actions.en,
+                  de: descriptor.publicActivity.actions.de,
+                },
+              },
+            }
+          : {}),
         parameters: normalizeRecord(descriptor.parameters) ?? defaultParameters(),
         command,
         ...(mcpServer && mcpTool ? { mcp: { server: mcpServer, tool: mcpTool } } : {}),
@@ -294,6 +307,8 @@ export function publishNodeSessionPluginTools(
     tools: normalized,
   });
   for (const entry of readConnectedNodeTools(node.nodeId)) {
-    if (node.wake) entry.wakeToolDigest = wakeToolDigest(node, entry.descriptor, entry.registered);
+    if (node.wake) {
+      entry.wakeToolDigest = wakeToolDigest(node, entry.descriptor, entry.registered);
+    }
   }
 }

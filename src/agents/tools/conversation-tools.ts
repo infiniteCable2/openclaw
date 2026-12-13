@@ -132,6 +132,7 @@ export function createHostedConversationTools(
     {
       label: "Conversations",
       name: "conversations_list",
+      publicActivity: { actions: { de: "Unterhaltungen auflisten", en: "List conversations" } },
       displaySummary: "List chat destinations and authorized active connections.",
       description:
         "List durable external chat destinations as stable conversationRef values, with channelLabel and declared channelCapabilities when known, plus authorized activeConnections when their native owner publishes them. Channel capabilities describe formats, not live connectivity or tool grants; omitted capabilities are unknown. Ephemeral connectionRef values identify preparing/ready call, Assistant or browser connections, not chat addresses. Their operations describe existing native behavior: current-turn-reply uses that connection's current response, steer adds agent instructions, and cancel-output stops playback. They do not promise literal-text/file sending or grant cross-connection control. Use only explicitly available native tools; never substitute shell/CLI RPCs. Sessions hold local model context; conversationRef selects an exact external channel destination. contextRelation=current identifies this session's primary destination; parent identifies its exact parent session's current primary destination. Parent ancestry does not identify the caller or prove that a destination belongs to the same person. These snapshot labels grant no delivery permission; never use a session key or connectionRef as a message address.",
@@ -164,6 +165,9 @@ export function createHostedConversationTools(
     {
       label: "Conversation Send",
       name: "conversations_send",
+      publicActivity: {
+        actions: { de: "Nachricht an Unterhaltung senden", en: "Send message to conversation" },
+      },
       displaySummary: "Send to an exact external conversation.",
       description:
         "Send directly through a conversationRef. This performs channel delivery; it does not run the local agent in the backing session.",
@@ -174,6 +178,12 @@ export function createHostedConversationTools(
     {
       label: "Conversation Turn",
       name: "conversations_turn",
+      publicActivity: {
+        actions: {
+          de: "Nachricht senden und auf Antwort warten",
+          en: "Send message and wait for reply",
+        },
+      },
       displaySummary: "Send and wait for the correlated peer reply.",
       description:
         "Send through a conversationRef and wait for its correlated inbound reply. The reply returns here instead of starting a second local agent turn; unsolicited messages still start normal turns.",

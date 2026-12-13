@@ -457,12 +457,12 @@ describe("sendMessageMatrix media", () => {
         "m." + kind,
         "m.text",
       ]);
-      expect(sendMessage.mock.calls[0]?.[1]["io.openclaw.progress.v3"]).toMatchObject({
+      expect(sendMessage.mock.calls[0]?.[1]["io.openclaw.progress"]).toMatchObject({
         kind: "summary",
         state: "completed",
         request_event_id: "$input",
       });
-      expect(sendMessage.mock.calls[1]?.[1]["io.openclaw.progress.v3"]).toBeUndefined();
+      expect(sendMessage.mock.calls[1]?.[1]["io.openclaw.progress"]).toBeUndefined();
       expect(turn.accepted()).toBe(true);
     },
   );

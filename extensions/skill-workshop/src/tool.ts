@@ -361,6 +361,7 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
   return {
     label: "Skill Workshop",
     name: "skill_workshop",
+    publicActivity: { actions: { de: "Skill bearbeiten", en: "Work on skill" } },
     displaySummary: SKILL_WORKSHOP_TOOL_DISPLAY_SUMMARY,
     description: SKILL_WORKSHOP_DESCRIPTION,
     parameters: SkillWorkshopToolSchema,
