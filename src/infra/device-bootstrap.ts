@@ -125,6 +125,18 @@ function runBootstrapMutation<Key extends keyof DeviceBootstrapOperations>(
   return withLock(() => executeDevicePairingMutation({ type, input: input(Date.now()) }, options));
 }
 
+export function issuePersonalNodeBootstrap(
+  params: BootstrapParams<"bootstrap.issueNode"> & {
+    assertCurrent: () => void;
+  },
+) {
+  const { baseDir, assertCurrent, deviceId, publicKey } = params;
+  return runBootstrapMutation("bootstrap.issueNode", (nowMs) => ({ deviceId, publicKey, nowMs }), {
+    baseDir,
+    assertCurrent,
+  });
+}
+
 /** Reuse one environment-owned setup credential across provider replay. */
 export async function ensureDevicePairSetupBootstrapToken(
   params: BootstrapParams<"bootstrap.ensure">,

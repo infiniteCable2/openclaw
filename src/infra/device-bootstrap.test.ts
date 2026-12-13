@@ -30,6 +30,7 @@ import {
   ensureDevicePairSetupBootstrapToken,
   issueDeviceBootstrapToken,
   issueDevicePairSetupBootstrapToken,
+  issuePersonalNodeBootstrap,
   readDevicePairSetupCompletion,
   redeemDeviceBootstrapTokenProfile,
   revokeDeviceBootstrapToken,
@@ -144,6 +145,32 @@ describe("device bootstrap tokens", () => {
   let baseDir: string;
   beforeEach(async () => {
     baseDir = await createTempDir();
+  });
+
+  it("binds a short personal node setup before first contact, supersedes retries and expires", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const id = loadOrCreateDeviceIdentity({ env: { ...process.env, OPENCLAW_STATE_DIR: baseDir } });
+    const target = {
+      deviceId: id.deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(id.publicKeyPem),
+    };
+    const request = { ...target, baseDir, assertCurrent: () => {} };
+    const first = await issuePersonalNodeBootstrap(request);
+    expect(loadDeviceBootstrapTokenRecords(baseDir)[first.token]).toMatchObject({
+      ...target,
+      profile: { roles: ["node"], scopes: [] },
+    });
+    const second = await issuePersonalNodeBootstrap(request);
+    const attempt = { baseDir, ...target, token: second.token, role: "node", scopes: [] };
+    expect((await verifyDeviceBootstrapToken({ ...attempt, token: first.token })).ok).toBe(false);
+    expect((await verifyDeviceBootstrapToken({ ...attempt, role: "operator" })).ok).toBe(false);
+    expect((await verifyDeviceBootstrapToken({ ...attempt, scopes: ["operator.admin"] })).ok).toBe(
+      false,
+    );
+    expect((await verifyDeviceBootstrapToken({ ...attempt, publicKey: "wrong" })).ok).toBe(false);
+    expect((await verifyDeviceBootstrapToken(attempt)).ok).toBe(true);
+    vi.setSystemTime(second.expiresAtMs + 1);
+    expect((await verifyDeviceBootstrapToken(attempt)).ok).toBe(false);
   });
 
   it("issues bootstrap tokens and persists them with a ten-minute expiry", async () => {

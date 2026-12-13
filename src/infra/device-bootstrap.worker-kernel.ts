@@ -1,6 +1,7 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import {
   CONTROL_UI_OWNER_BOOTSTRAP_PROFILE,
+  PERSONAL_NODE_BOOTSTRAP_PROFILE,
   deviceBootstrapProfilesEqual,
   normalizeDeviceBootstrapHandoffProfile,
   normalizeDeviceBootstrapProfile,
@@ -21,7 +22,10 @@ import {
   type BoundDeviceBootstrapContext,
   type DeviceBootstrapBoundContextInput,
 } from "./device-bootstrap.worker-types.js";
-import { normalizeDevicePublicKeyBase64Url } from "./device-identity.js";
+import {
+  deriveDeviceIdFromPublicKey,
+  normalizeDevicePublicKeyBase64Url,
+} from "./device-identity.js";
 import { hasCloudWorkerSetupDeviceBinding } from "./device-pairing-cloud-worker.js";
 import { devicePairingMutation } from "./device-pairing-dispatch.worker.js";
 import {
@@ -34,6 +38,7 @@ import {
   consumeDeviceBootstrapTokenWithSetupCompletionInTransaction,
   readDevicePairSetupCompletionExpiryInDatabase,
   loadDeviceBootstrapTokenRecords,
+  loadDevicePairingStoreState,
   withDevicePairingStoreDatabase,
   loadDevicePairSetupCompletionRecord,
   persistDeviceBootstrapTokenRecords as persistState,
@@ -132,9 +137,17 @@ function findBootstrapToken(state: DeviceBootstrapStateFile, providedToken: stri
 }
 
 function issueDeviceBootstrapTokenRecord(
-  params: { profile: DeviceBootstrapProfile; setupId?: string; nowMs: number },
+  params: {
+    profile: DeviceBootstrapProfile;
+    setupId?: string;
+    nowMs: number;
+    boundNode?: { deviceId: string; publicKey: string };
+  },
   state = loadState(params.nowMs),
 ): { token: string; expiresAtMs: number } {
+  if ((params.profile.purpose === "personal-node") !== Boolean(params.boundNode)) {
+    throw new Error("Personal node setup requires an exact target");
+  }
   const token = generatePairingToken();
   const issuedAtMs = asDateTimestampMs(params.nowMs);
   const expiresAtMs =
@@ -147,6 +160,7 @@ function issueDeviceBootstrapTokenRecord(
   state[token] = {
     token,
     ...(params.setupId ? { setupId: params.setupId } : {}),
+    ...params.boundNode,
     ts: issuedAtMs,
     profile: params.profile,
     redeemedProfile: normalizeDeviceBootstrapProfile(undefined),
@@ -154,6 +168,40 @@ function issueDeviceBootstrapTokenRecord(
   };
   persistState(state);
   return { token, expiresAtMs };
+}
+
+function issuePersonalNodeBootstrap({
+  deviceId,
+  publicKey,
+  nowMs,
+}: {
+  deviceId: string;
+  publicKey: string;
+  nowMs: number;
+}) {
+  if (
+    normalizeDevicePublicKeyBase64Url(publicKey) !== publicKey ||
+    deriveDeviceIdFromPublicKey(publicKey) !== deviceId
+  ) {
+    throw new Error("Invalid node identity");
+  }
+  const pairs = loadDevicePairingStoreState();
+  if (
+    pairs.pairedByDeviceId[deviceId] ||
+    Object.values(pairs.pendingById).some((p) => p.deviceId === deviceId)
+  ) {
+    throw new Error("Node already registered or pending");
+  }
+  const state = loadState(nowMs);
+  for (const [key, record] of Object.entries(state)) {
+    if (record.profile?.purpose === "personal-node" && record.deviceId === deviceId) {
+      delete state[key];
+    }
+  }
+  return issueDeviceBootstrapTokenRecord(
+    { profile: PERSONAL_NODE_BOOTSTRAP_PROFILE, boundNode: { deviceId, publicKey }, nowMs },
+    state,
+  );
 }
 
 /** Reuse one environment-owned setup credential across provider replay. */
@@ -399,6 +447,8 @@ function verifyDeviceBootstrapToken(
   // role/scope allowlist before binding it to a concrete device identity.
   if (
     allowedProfile.roles.length === 0 ||
+    (allowedProfile.purpose === "personal-node" &&
+      (params.scopes.length !== 0 || !record.deviceId || !record.publicKey)) ||
     (deviceBootstrapProfilesEqual(allowedProfile, CONTROL_UI_OWNER_BOOTSTRAP_PROFILE) &&
       !deviceBootstrapProfilesEqual(requestedProfile, CONTROL_UI_OWNER_BOOTSTRAP_PROFILE)) ||
     !bootstrapProfileAllowsRequest({
@@ -486,6 +536,7 @@ export const deviceBootstrapOperations = {
     (input: Parameters<typeof issueDeviceBootstrapTokenRecord>[0]) =>
       issueDeviceBootstrapTokenRecord(input),
   ),
+  "bootstrap.issueNode": devicePairingMutation(issuePersonalNodeBootstrap),
   "bootstrap.ensure": devicePairingMutation(ensureDevicePairSetupBootstrapToken),
   "bootstrap.consume": devicePairingMutation(
     (

@@ -30,6 +30,7 @@ import {
 } from "../../shared/device-bootstrap-profile.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { VERSION } from "../../version.js";
+import { setupPersonalNode } from "./personal-node-setup.js";
 import { respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -69,6 +70,7 @@ async function resolveJoinPackage(): Promise<{ packageSpec: string; versionNote?
 }
 
 export const devicePairSetupHandlers: GatewayRequestHandlers = {
+  "device.pair.setupNode": setupPersonalNode,
   "device.pair.setupCode": defineValidatedGatewayHandler(
     "device.pair.setupCode",
     validateDevicePairSetupCodeParams,

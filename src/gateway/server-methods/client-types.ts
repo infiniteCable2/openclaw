@@ -42,6 +42,7 @@ export type GatewayClient = Pick<
   | "invalidated"
   | "connectionSignal"
   | "isMatrixNodeCarrierCurrent"
+  | "isMatrixOperatorCurrent"
   | "remoteControlUiIngress"
   | "browserOrigin"
   | "presenceKey"

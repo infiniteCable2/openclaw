@@ -29,6 +29,7 @@ const METHODS: ReadonlySet<string> = new Set([
   "models.list",
   "skills.status",
   "cron.list",
+  "device.pair.setupNode",
   "device.pair.list",
   "node.pair.list",
   "device.pair.approve",
@@ -101,7 +102,9 @@ export function bindMatrixOperatorRequest(
   req: RequestFrame,
   binding: MatrixOperatorBinding,
 ): RequestFrame | undefined {
-  if (!METHODS.has(req.method)) return undefined;
+  if (!METHODS.has(req.method)) {
+    return undefined;
+  }
   const options = asOptionalObjectRecord(req.params);
   if (
     req.method === "models.list" &&
@@ -110,20 +113,24 @@ export function bindMatrixOperatorRequest(
       Object.keys(options).some(
         (key) => !["view", "preparedOnly", "agentId", "sessionKey"].includes(key),
       ))
-  )
+  ) {
     return undefined;
+  }
   if (
     req.method === "skills.status" &&
     (!options?.sessionKey || Object.keys(options).some((key) => key !== "sessionKey"))
-  )
+  ) {
     return undefined;
+  }
   if (
     req.method === "cron.list" &&
     (options?.compact !== true || options.includeDeliveryPreviews === true)
-  )
+  ) {
     return undefined;
-  if ((req.method === "health" || req.method === "channels.status") && options?.probe === true)
+  }
+  if ((req.method === "health" || req.method === "channels.status") && options?.probe === true) {
     return undefined;
+  }
   if (req.method === "device.scopes.requestUpgrade") {
     const scopes = options?.scopes;
     return Array.isArray(scopes) &&
@@ -132,10 +139,13 @@ export function bindMatrixOperatorRequest(
       ? req
       : undefined;
   }
-  if (req.method !== "approval.resolve" && req.method !== "question.resolve") return req;
+  if (req.method !== "approval.resolve" && req.method !== "question.resolve") {
+    return req;
+  }
   const params = asOptionalObjectRecord(req.params);
-  if (!params || Object.hasOwn(params, "reviewer") || Object.hasOwn(params, "resolvedBy"))
+  if (!params || Object.hasOwn(params, "reviewer") || Object.hasOwn(params, "resolvedBy")) {
     return undefined;
+  }
   return {
     ...req,
     params:

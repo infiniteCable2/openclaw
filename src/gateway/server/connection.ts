@@ -577,6 +577,8 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     if (carrier?.kind === "matrix-node-carrier") {
       next.isMatrixNodeCarrierCurrent = isCurrent;
       next.matrixNodeCarrier = carrier.binding;
+    } else if (carrier?.kind === "matrix-operator-carrier") {
+      next.isMatrixOperatorCurrent = isCurrent;
     }
     client = next;
     clients.add(next);

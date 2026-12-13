@@ -7,7 +7,7 @@ export const BROWSER_ORIGIN = "https://control.example.com";
 
 export async function configureGatewayAuth(
   auth: GatewayAuthConfig,
-  options?: { tailscaleMode?: "serve"; roles?: GatewayOperatorRolesConfig },
+  options?: { tailscaleMode?: "serve"; roles?: GatewayOperatorRolesConfig; publicOrigin?: string },
 ): Promise<void> {
   testState.gatewayAuth = auth;
   testState.gatewayControlUi = { allowedOrigins: [BROWSER_ORIGIN] };
@@ -15,6 +15,7 @@ export async function configureGatewayAuth(
     gateway: {
       auth,
       trustedProxies: ["127.0.0.1"],
+      ...(options?.publicOrigin ? { publicOrigin: options.publicOrigin } : {}),
       ...(options?.tailscaleMode ? { tailscale: { mode: options.tailscaleMode } } : {}),
       ...(options?.roles ? { roles: options.roles } : {}),
       controlUi: { allowedOrigins: [BROWSER_ORIGIN] },

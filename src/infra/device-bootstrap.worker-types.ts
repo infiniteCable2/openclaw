@@ -7,6 +7,9 @@ export const DEVICE_BOOTSTRAP_TOKEN_TTL_MS = 10 * 60 * 1000;
 export function resolveDeviceBootstrapTokenExpiresAtMs(
   record: Pick<DeviceBootstrapTokenRecord, "issuedAtMs" | "setupId" | "profile">,
 ): number {
+  if (record.profile?.purpose === "personal-node") {
+    return record.issuedAtMs + 120_000;
+  }
   const ttlMs =
     record.setupId && record.profile?.purpose === "cloud-worker"
       ? MAX_NODE_BOOTSTRAP_TIMEOUT_MS

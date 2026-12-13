@@ -7,6 +7,7 @@ export type DeviceBootstrapPurpose =
   | "mobile-full"
   | "matrix-operator-recovery"
   | "voice-node"
+  | "personal-node"
   | "cloud-worker";
 
 /** Normalized roles/scopes carried by a bootstrap token during device handoff. */
@@ -89,6 +90,12 @@ export const NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE: DeviceBootstrapProfile = {
   scopes: [],
 };
 
+/** Short handoff to a specific companion, with the ordinary node role only. */
+export const PERSONAL_NODE_BOOTSTRAP_PROFILE: DeviceBootstrapProfile = {
+  ...NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
+  purpose: "personal-node",
+};
+
 /** Separate operator key. Higher pairing rights go through native scope upgrade. */
 export const MATRIX_OPERATOR_BOOTSTRAP_PROFILE: DeviceBootstrapProfile = {
   roles: ["operator"],
@@ -145,6 +152,7 @@ export function isNodePairingSetupBootstrapProfile(
 ): boolean {
   return (
     deviceBootstrapProfilesEqual(input, NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE) ||
+    deviceBootstrapProfilesEqual(input, PERSONAL_NODE_BOOTSTRAP_PROFILE) ||
     deviceBootstrapProfilesEqual(input, CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE)
   );
 }
@@ -264,6 +272,7 @@ export function normalizeDeviceBootstrapProfile(
     input?.purpose === "mobile-full" ||
     input?.purpose === "matrix-operator-recovery" ||
     input?.purpose === "voice-node" ||
+    input?.purpose === "personal-node" ||
     input?.purpose === "cloud-worker"
       ? input.purpose
       : undefined;

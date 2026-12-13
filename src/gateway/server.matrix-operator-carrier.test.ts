@@ -8,7 +8,9 @@ import {
   signDevicePayload,
 } from "../infra/device-identity.js";
 import { listDevicePairing } from "../infra/device-pairing.js";
+import { decodePairingSetupCode } from "../pairing/setup-code-payload.js";
 import { MATRIX_OPERATOR_BOOTSTRAP_PROFILE } from "../shared/device-bootstrap-profile.js";
+import { REMOTE_BOOTSTRAP_HEADERS } from "./server.auth.control-ui.fixtures.test-support.js";
 import { useAuthIdentityFixture } from "./server.auth.identity-fixture.test-support.js";
 import {
   BROWSER_ORIGIN,
@@ -16,6 +18,7 @@ import {
   connectIdentity,
 } from "./server.auth.identity-scopes.test-support.js";
 import {
+  connectReq,
   installGatewayTestHooks,
   openWs,
   rpcReq,
@@ -32,7 +35,10 @@ test("requires manual operator pairing and a matching personal profile before na
   const operatorId = identity.deviceId;
   const scopes = MATRIX_OPERATOR_BOOTSTRAP_PROFILE.scopes;
   const senderId = "@reviewer:example.invalid";
-  await configureGatewayAuth({ mode: "token", token: "fixture-secret" });
+  await configureGatewayAuth(
+    { mode: "token", token: "fixture-secret" },
+    { publicOrigin: "https://gateway.example.invalid:19443" },
+  );
   let options: wsIngress.AttachGatewayWsConnectionHandlerParams | undefined;
   const realAttach = wsIngress.attachGatewayWsConnectionHandler;
   const capture = vi
@@ -59,7 +65,9 @@ test("requires manual operator pairing and a matching personal profile before na
           displayName: "Matrix Reviewer",
         });
         const profileId = person.payload?.profile.id;
-        if (!profileId) throw new Error("Missing test person");
+        if (!profileId) {
+          throw new Error("Missing test person");
+        }
         let formatProof: (() => void) | undefined;
         const bind = {
           deviceId: operatorId,
@@ -79,7 +87,9 @@ test("requires manual operator pairing and a matching personal profile before na
           ).toBe(true);
         }
         function open(binding = bind) {
-          if (!options) throw new Error("Native Gateway options unavailable");
+          if (!options) {
+            throw new Error("Native Gateway options unavailable");
+          }
           let nonce: string | undefined;
           let sequence = 0;
           const replies = new Map<string, (frame: ResponseFrame) => void>();
@@ -92,9 +102,12 @@ test("requires manual operator pairing and a matching personal profile before na
               onClose() {},
               sendFrame(json) {
                 const frame = JSON.parse(json);
-                if (frame.event === "connect.challenge" && frame.payload.matrixOperatorV1)
+                if (frame.event === "connect.challenge" && frame.payload.matrixOperatorV1) {
                   nonce = frame.payload.nonce;
-                if (frame.type === "res") replies.get(frame.id)?.(frame);
+                }
+                if (frame.type === "res") {
+                  replies.get(frame.id)?.(frame);
+                }
               },
             },
             binding,
@@ -116,11 +129,14 @@ test("requires manual operator pairing and a matching personal profile before na
             });
           return {
             request,
+            close: () => transport.close(),
             connect(
               auth: { bootstrapToken: string } | { deviceToken: string },
               requestedScopes = scopes,
             ) {
-              if (!nonce) throw new Error("Missing native operator challenge");
+              if (!nonce) {
+                throw new Error("Missing native operator challenge");
+              }
               const client = {
                 id: "openclaw-android",
                 mode: "ui",
@@ -175,7 +191,9 @@ test("requires manual operator pairing and a matching personal profile before na
           (row) => row.deviceId === operatorId,
         );
         expect(pending?.silent).not.toBe(true);
-        if (!pending) throw new Error("No native pending operator request");
+        if (!pending) {
+          throw new Error("No native pending operator request");
+        }
         expect(
           (await rpcReq(admin, "device.pair.approve", { requestId: pending.requestId })).ok,
         ).toBe(true);
@@ -244,7 +262,9 @@ test("requires manual operator pairing and a matching personal profile before na
         });
         expect(created.ok).toBe(true);
         const questionId = created.payload?.id;
-        if (!questionId) throw new Error("Missing synthetic question");
+        if (!questionId) {
+          throw new Error("Missing synthetic question");
+        }
         expect(await live.request("question.get", { id: questionId })).toMatchObject({
           ok: true,
           payload: { question: { status: "pending" } },
@@ -263,6 +283,15 @@ test("requires manual operator pairing and a matching personal profile before na
           (await open({ ...bind, profileId: "different-person" }).connect({ deviceToken: token }))
             .ok,
         ).toBe(false);
+        const nodePath = makePath("personal-node");
+        const identityNode = loadOrCreateDeviceIdentity({ path: nodePath });
+        const target = {
+          deviceId: identityNode.deviceId,
+          publicKey: publicKeyRawBase64UrlFromPem(identityNode.publicKeyPem),
+        };
+        const method = "device.pair.setupNode";
+        expect((await live.request(method, target)).ok).toBe(false);
+        expect((await rpcReq(admin, method, target)).ok).toBe(false);
         const upgradedScopes = [...scopes, "operator.pairing"];
         const registration = await live.request("device.scopes.requestUpgrade", {
           scopes: upgradedScopes,
@@ -309,10 +338,79 @@ test("requires manual operator pairing and a matching personal profile before na
           ok: true,
           payload: {
             features: {
-              methods: expect.arrayContaining(["device.pair.rename", "device.token.revoke"]),
+              methods: expect.arrayContaining([
+                "device.pair.rename",
+                "device.token.revoke",
+                method,
+              ]),
             },
           },
         });
+        expect(
+          (await managed.request("device.pair.setupCode", { bootstrapProfile: "node" })).ok,
+        ).toBe(false);
+        for (const invalid of [
+          { ...target, deviceId: operatorId },
+          { ...target, publicKey: target.publicKey + "=" },
+          { ...target, role: "operator" },
+          { ...target, url: "wss://other.invalid" },
+        ]) {
+          expect((await managed.request(method, invalid)).ok).toBe(false);
+        }
+        const response = await managed.request(method, target);
+        expect(response).toMatchObject({
+          ok: true,
+          payload: {
+            deviceId: target.deviceId,
+            expiresAtMs: expect.any(Number),
+            setupCode: expect.any(String),
+          },
+        });
+        const payload = response.payload as { setupCode: string; expiresAtMs: number };
+        expect(payload.expiresAtMs - Date.now()).toBeLessThanOrEqual(120000);
+        const setupNode = decodePairingSetupCode(payload.setupCode);
+        expect(setupNode?.url).toBe("wss://gateway.example.invalid:19443");
+        if (!setupNode) {
+          throw new Error("Missing bound setup");
+        }
+        const connectNode = async (
+          path: string,
+          auth: { bootstrapToken: string } | { deviceToken: string },
+        ) => {
+          const ws = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+          try {
+            return await connectReq(ws, {
+              skipDefaultAuth: true,
+              role: "node",
+              scopes: [],
+              client: {
+                id: "node-host",
+                mode: "node",
+                version: "fixture",
+                platform: "linux",
+                deviceFamily: "comma-4",
+              },
+              deviceIdentityPath: path,
+              ...auth,
+            });
+          } finally {
+            ws.close();
+          }
+        };
+        const firstAuth = { bootstrapToken: setupNode.bootstrapToken };
+        expect((await connectNode(makePath("other-node"), firstAuth)).ok).toBe(false);
+        const admitted = await connectNode(nodePath, firstAuth);
+        expect(admitted.payload).not.toHaveProperty("auth.deviceTokens");
+        expect(admitted).toMatchObject({
+          ok: true,
+          payload: { auth: { role: "node", scopes: [], deviceToken: expect.any(String) } },
+        });
+        expect(
+          (await listDevicePairing()).paired.find((d) => d.deviceId === target.deviceId)?.roles,
+        ).toEqual(["node"]);
+        expect((await managed.request(method, target)).ok).toBe(false);
+        expect((await connectNode(nodePath, firstAuth)).ok).toBe(false);
+        const saved = (admitted.payload as { auth: { deviceToken: string } }).auth.deviceToken;
         expect(
           await managed.request("device.pair.rename", {
             deviceId: operatorId,
@@ -338,8 +436,17 @@ test("requires manual operator pairing and a matching personal profile before na
             )
           ).ok,
         ).toBe(false);
+        managed.close();
+        expect((await connectNode(nodePath, { deviceToken: saved })).ok).toBe(true);
+        expect(
+          (await rpcReq(admin, "device.token.revoke", { deviceId: target.deviceId, role: "node" }))
+            .ok,
+        ).toBe(true);
+        expect((await connectNode(nodePath, { deviceToken: saved })).ok).toBe(false);
       } finally {
-        for (const link of links) link.close();
+        for (const link of links) {
+          link.close();
+        }
         admin.close();
       }
     });
