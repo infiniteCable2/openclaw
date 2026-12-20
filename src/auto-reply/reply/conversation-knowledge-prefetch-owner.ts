@@ -3,6 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { CONVERSATION_KNOWLEDGE_SEED } from "../../config/sessions/conversation-knowledge-context-kinds.js";
+import { createSessionReadPreparation } from "../../config/sessions/session-read-preparation.js";
 import { readPreparedSessionTranscriptChange } from "../../config/sessions/session-transcript-authority.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getBackgroundOwnerLane } from "../../process/background-work.js";
@@ -83,7 +84,7 @@ export function createConversationKnowledgePrefetchOwner(params: {
   let retryOnly = false;
   let sourcesRequested = false;
   let preparationPauses = 0;
-  let activePreparation: AbortController | undefined;
+  let activePreparation: ReturnType<typeof createSessionReadPreparation> | undefined;
   let completion: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -270,17 +271,13 @@ export function createConversationKnowledgePrefetchOwner(params: {
                 signal.throwIfAborted();
                 preparingSources = sourcesRequested;
                 sourcesRequested = false;
-                const quantum = new AbortController();
+                const quantum = createSessionReadPreparation(signal);
                 activePreparation = quantum;
                 let more: void | boolean;
                 try {
                   const isRetry = retryOnly;
                   retryOnly = false;
-                  more = await params.prepare(
-                    AbortSignal.any([signal, quantum.signal]),
-                    preparingSources,
-                    isRetry,
-                  );
+                  more = await params.prepare(quantum.signal, preparingSources, isRetry);
                 } finally {
                   yielded = quantum.signal.aborted;
                   if (activePreparation === quantum) {
@@ -353,6 +350,9 @@ export function createConversationKnowledgePrefetchOwner(params: {
     if (lifetimeSignal.aborted) {
       return;
     }
+    if (cause === "audience" || cause === "config") {
+      activePreparation?.invalidate();
+    }
     // Committed-root publishers only mark work; even authority checks run off their stack.
     cancelRetry();
     retryOnly = false;
@@ -366,7 +366,7 @@ export function createConversationKnowledgePrefetchOwner(params: {
       return () => {};
     }
     preparationPauses++;
-    activePreparation?.abort();
+    activePreparation?.pause();
     cancelRetry();
     let held = true;
     return () => {

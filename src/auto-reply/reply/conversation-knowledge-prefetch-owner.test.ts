@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { beginForegroundSessionMaintenance } from "../../agents/session-maintenance/coordinator.js";
 import { CONVERSATION_KNOWLEDGE_SEED } from "../../config/sessions/conversation-knowledge-context-kinds.js";
 import { SessionEntryChangedDuringReadError } from "../../config/sessions/session-entry-read-errors.js";
+import { runSessionVersionRead } from "../../config/sessions/session-read-preparation.js";
 import type { SessionTranscriptAuthority } from "../../config/sessions/session-transcript-authority.js";
 import { SessionTranscriptReadFenceError } from "../../config/sessions/session-transcript-read-fence-error.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
@@ -878,4 +879,93 @@ it("aborts active preparation at gateway drain without retrying a successor quan
   expect(prepare).toHaveBeenCalledOnce();
   expect(boundary.warn).not.toHaveBeenCalled();
   await owner.close();
+});
+
+describe("foreground handoff during a background version read", () => {
+  async function beginRead() {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const f = fixture();
+    const entered = createDeferredCore<{ logical: AbortSignal; physical: AbortSignal }>();
+    const finish = gate();
+    const published = vi.fn();
+    f.prepare.mockImplementationOnce(async (logical) => {
+      const result = await runSessionVersionRead(logical, async (physical, dispatch) => {
+        dispatch?.();
+        entered.resolve({ logical, physical });
+        await finish.promise;
+        return "superseded";
+      });
+      published(result);
+    });
+    const read = await entered.promise;
+    const resume = f.owner.pausePreparation();
+    expect(read.logical.aborted).toBe(true);
+    expect(read.physical.aborted).toBe(false);
+    return { ...f, ...read, finish, published, resume };
+  }
+
+  it("discards a finished read and coalesces nested pauses without interrupting another recipient", async () => {
+    const f = await beginRead();
+    const other = fixture();
+    await other.owner.wait();
+    expect(other.prepare).toHaveBeenCalledOnce();
+    const resumeAgain = f.owner.pausePreparation();
+    f.owner.request("source");
+    f.resume();
+    f.resume();
+    f.finish.resolve();
+    await f.owner.wait();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(f.physical.aborted).toBe(false);
+    expect(f.published).not.toHaveBeenCalled();
+    expect(f.prepare).toHaveBeenCalledOnce();
+    resumeAgain();
+    await f.owner.wait();
+    expect(f.prepare.mock.calls.map((call) => call[1])).toEqual([true, true]);
+    expect(f.prepare.mock.calls[1]?.[0].aborted).toBe(false);
+  });
+
+  it("cancels a blocked version read once without extending its deadline on another pause", async () => {
+    const f = await beginRead();
+    const abort = vi.fn();
+    f.physical.addEventListener("abort", abort);
+    await vi.advanceTimersByTimeAsync(19);
+    const resumeAgain = f.owner.pausePreparation();
+    expect(abort).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(abort).toHaveBeenCalledOnce();
+    f.finish.resolve();
+    await f.owner.wait();
+    expect(f.published).not.toHaveBeenCalled();
+    resumeAgain();
+    f.resume();
+    await f.owner.wait();
+    expect(f.prepare).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["audience", "config", "database", "close", "restart"] as const)(
+    "interrupts the physical read on %s even after a foreground pause",
+    async (reason) => {
+      const f = await beginRead();
+      if (reason === "restart") {
+        boundary.restart.abort();
+      } else if (reason === "close") {
+        void f.owner.close();
+      } else if (reason === "database") {
+        for (const resource of resources) {
+          resource.revoke();
+        }
+      } else {
+        f.owner.request("source", reason);
+      }
+      expect(f.physical.aborted).toBe(true);
+      f.finish.resolve();
+      await f.owner.wait();
+      expect(f.published).not.toHaveBeenCalled();
+      expect(f.prepare).toHaveBeenCalledOnce();
+      f.resume();
+      await f.owner.wait();
+      expect(f.prepare).toHaveBeenCalledTimes(reason === "config" || reason === "audience" ? 2 : 1);
+    },
+  );
 });

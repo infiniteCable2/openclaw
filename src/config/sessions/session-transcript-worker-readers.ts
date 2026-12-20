@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../types.openclaw.js";
 import type { CombinedSessionStoreTopologyRequest } from "./combined-store.types.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
 import { decodeSessionTranscriptWorkerReadError } from "./session-history-worker-errors.js";
+import { runSessionVersionRead } from "./session-read-preparation.js";
 import type { SessionStoreReadCandidate } from "./session-store-read-candidates.js";
 import type {
   SessionStoreTargetPreparationRequest,
@@ -394,10 +395,21 @@ const readers: Readers & ThisType<ReaderContext> = {
       options,
     );
   },
-  readMaintenance: reader(
-    (input) => ({ kind: "transcript-maintenance", ...input }),
-    (value) => value,
-  ),
+  async readMaintenance(input, signal) {
+    const read = (readSignal?: AbortSignal, onDispatch?: () => void) =>
+      this.runRequest(
+        () => {
+          onDispatch?.();
+          return { kind: "transcript-maintenance" as const, ...input };
+        },
+        JSON.stringify(input).length * 2,
+        (value) => value,
+        readSignal,
+      );
+    return input.request.operation === "version" && signal
+      ? runSessionVersionRead(signal, read)
+      : read(signal);
+  },
   readCurrentTurnEntry: reader(
     (input) => ({ kind: "current-turn-entry", ...input }),
     (value) => value,
