@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CoreConfig } from "../types.js";
+import { assistantAdmissions } from "./assistant-admission.js";
 import {
   readMatrixAssistantCapabilityRequest,
   type MatrixAssistantCapabilityRequest,
@@ -87,4 +88,83 @@ describe("Matrix Assistant capability", () => {
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     expect(send.mock.lastCall?.[1]).toEqual({ ...request, kind: "response", assistant: true });
   });
+});
+
+it("requires unambiguous account, room and sender for an encrypted text-only assistant", async () => {
+  const direct = {
+    agentId: "example",
+    match: { channel: "matrix", accountId: "default", peer: { kind: "direct", id: peer.userId } },
+  };
+  const room = {
+    agentId: "example",
+    match: { ...direct.match, peer: { kind: "channel", id: roomId } },
+  };
+  const matrix = {
+    homeserver: "https://example.test",
+    userId: "@gateway:example.test",
+    encryption: true,
+  };
+  const cfg: CoreConfig = { channels: { matrix }, bindings: [direct, room] };
+  const read = (bindings: unknown[]) => assistantAdmissions({ ...cfg, bindings }, "default");
+  expect(read([direct, room])).toEqual([
+    { roomId, userId: peer.userId, agentId: "example", voice: false },
+  ]);
+  for (const rows of [
+    [room],
+    [direct],
+    [direct, room, room],
+    [direct, room, direct],
+    [direct, { ...room, agentId: "other" }],
+    [direct, room, { ...direct, agentId: "other" }],
+    [direct, { ...room, type: "acp" }],
+    [direct, { ...room, match: { ...room.match, accountId: "*" } }],
+  ]) {
+    expect(read(rows)).toEqual([]);
+  }
+  expect(
+    assistantAdmissions(
+      { ...cfg, channels: { matrix: { ...matrix, encryption: false } } },
+      "default",
+    ),
+  ).toEqual([]);
+  expect(
+    assistantAdmissions(
+      { ...cfg, channels: { matrix: { ...matrix, dm: { enabled: false } } } },
+      "default",
+    ),
+  ).toEqual([]);
+  expect(
+    assistantAdmissions(
+      { ...cfg, channels: { matrix: { ...matrix, groups: { [roomId]: { enabled: true } } } } },
+      "default",
+    ),
+  ).toEqual([]);
+  let receive!: (peer: MatrixNodePeer, request: MatrixAssistantCapabilityRequest) => void;
+  const send = vi.fn(async (_peer, _response, check: () => void) => check());
+  let allowed = false;
+  const resolveRoute = vi.fn(async () => ({ discloseAgentId: allowed }));
+  const remove = registerMatrixAssistantCapability({
+    accountId: "default",
+    currentConfig: () => cfg,
+    signal: new AbortController().signal,
+    progress: true,
+    resolveRoute,
+    preparePrivateAudience: async () => ({ assertCurrent() {} }),
+    client: {
+      isEncryptedDirectRoom: () => true,
+      subscribeAssistantCapability(fn) {
+        receive = fn;
+        return () => {};
+      },
+      sendAssistantCapability: send,
+    },
+  });
+  receive(peer, request);
+  await vi.waitFor(() => expect(resolveRoute).toHaveBeenCalledOnce());
+  expect(send).not.toHaveBeenCalled();
+  allowed = true;
+  receive(peer, request);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(send.mock.lastCall?.[1]).toMatchObject({ progress: true, agent_id: "example" });
+  remove();
 });

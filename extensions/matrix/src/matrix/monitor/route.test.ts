@@ -97,44 +97,55 @@ describe("resolveMatrixInboundRouteAsync", () => {
     });
   });
 
-  it("names the personal DM agent only for an admitted sender and an agent-owned route", async () => {
-    const runtime = createPluginRuntimeMock();
-    vi.mocked(runtime.channel.routing.resolveAgentRoute).mockImplementation(resolveAgentRoute);
-    const check = (allowFrom: string[], agentId = "room-agent") =>
-      resolveMatrixAssistantCapabilityRoute({
-        cfg: {
-          ...config(matrixBinding("room-agent", roomPeer)),
-          channels: {
-            matrix: {
-              accounts: { ops: { rtc: { enabled: true }, dm: { policy: "allowlist", allowFrom } } },
+  it.each([true, false])(
+    "names only the authorized personal agent (RTC enabled: %s)",
+    async (voice) => {
+      const runtime = createPluginRuntimeMock();
+      vi.mocked(runtime.channel.routing.resolveAgentRoute).mockImplementation(resolveAgentRoute);
+      const check = (allowFrom: string[], agentId = "room-agent") =>
+        resolveMatrixAssistantCapabilityRoute({
+          cfg: {
+            ...config(
+              matrixBinding("room-agent", roomPeer),
+              ...(voice ? [] : [matrixBinding("room-agent", senderPeer)]),
+            ),
+            channels: {
+              matrix: {
+                accounts: {
+                  ops: {
+                    ...(voice ? { rtc: { enabled: true } } : { encryption: true }),
+                    dm: { policy: "allowlist", allowFrom },
+                  },
+                },
+              },
             },
           },
-        },
+          accountId: "ops",
+          roomId: roomPeer.id,
+          senderId: senderPeer.id,
+          agentId,
+          audience: { assertCurrent() {} },
+          runtime,
+          runtimeEnv: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+        });
+      await expect(check([senderPeer.id])).resolves.toBeUndefined();
+      registerSessionBindingAdapter({
+        channel: "matrix",
         accountId: "ops",
-        roomId: roomPeer.id,
-        senderId: senderPeer.id,
-        agentId,
-        audience: { assertCurrent() {} },
-        runtime,
-        runtimeEnv: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+        listBySession: () => [],
+        resolveByConversation: () => null,
       });
-    await expect(check([senderPeer.id])).resolves.toBeUndefined();
-    registerSessionBindingAdapter({
-      channel: "matrix",
-      accountId: "ops",
-      listBySession: () => [],
-      resolveByConversation: () => null,
-    });
-    await expect(check([senderPeer.id])).resolves.toEqual({ discloseAgentId: true });
-    await expect(check(["@other:example.org"])).resolves.toEqual({ discloseAgentId: false });
-    await expect(check([senderPeer.id], "other-agent")).resolves.toBeUndefined();
-    runtimeBinding("plugin-thread-1", {
-      pluginBindingOwner: "plugin",
-      pluginId: "demo-plugin",
-      pluginRoot: "/tmp/demo-plugin",
-    });
-    await expect(check([senderPeer.id])).resolves.toBeUndefined();
-  });
+      await expect(check([senderPeer.id])).resolves.toEqual({ discloseAgentId: true });
+      await expect(check(["@other:example.org"])).resolves.toEqual({ discloseAgentId: false });
+      await expect(check([senderPeer.id], "other-agent")).resolves.toBeUndefined();
+      runtimeBinding("plugin-thread-1", {
+        pluginBindingOwner: "plugin",
+        pluginId: "demo-plugin",
+        pluginRoot: "/tmp/demo-plugin",
+      });
+      await expect(check([senderPeer.id])).resolves.toBeUndefined();
+    },
+  );
 
   it("keeps configured ACP room bindings ahead of per-room DM session scope", async () => {
     const cfg = config(

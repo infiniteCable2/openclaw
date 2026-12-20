@@ -14,7 +14,11 @@ import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import type { ReplyPayload } from "./reply-payload.js";
 
-export { createTurnActivity, type ActivitySnapshot } from "../auto-reply/turn-activity.js";
+export {
+  createTurnActivity,
+  fitActivitySnapshot,
+  type ActivitySnapshot,
+} from "../auto-reply/turn-activity.js";
 export { isCompleteAgentPreamble } from "../agents/agent-activity-presentation.js";
 
 type ChannelDurableDeliveryModule = typeof import("../channels/turn/durable-delivery.js");

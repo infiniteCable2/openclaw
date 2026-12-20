@@ -3,11 +3,12 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import type { CoreConfig } from "../types.js";
 import { resolveMatrixAccountAllowlistConfig } from "./account-config.js";
+import { assistantAdmissions } from "./assistant-admission.js";
 import { matrixIngressIdentity } from "./monitor/access-state.js";
 import { resolveMatrixMonitorLiveUserAllowlist } from "./monitor/config.js";
 import type { createDirectRoomTracker } from "./monitor/direct.js";
 import { resolveMatrixInboundRouteAsync } from "./monitor/route.js";
-import { resolveEnabledMatrixRtcAccount } from "./node-carrier-admission.js";
+import { resolveEnabledMatrixDmAccount } from "./node-carrier-admission.js";
 import type { MatrixNodeCarrierFacade } from "./sdk/matrix-node-carrier.js";
 
 export async function resolveMatrixAssistantCapabilityRoute(params: {
@@ -23,7 +24,7 @@ export async function resolveMatrixAssistantCapabilityRoute(params: {
   audience: { assertCurrent(): void };
 }) {
   const { cfg, accountId, roomId, senderId, agentId, audience } = params;
-  const account = resolveEnabledMatrixRtcAccount(cfg, accountId);
+  const account = resolveEnabledMatrixDmAccount(cfg, accountId);
   if (!account) {
     return undefined;
   }
@@ -43,6 +44,7 @@ export async function resolveMatrixAssistantCapabilityRoute(params: {
       route.route.sessionKey !== params.expectedSessionKey) ||
     !route.bindingOwnerAvailable ||
     route.configuredBinding ||
+    route.runtimeBindingId ||
     route.pluginId
   ) {
     return undefined;
@@ -110,8 +112,9 @@ export function registerMatrixAssistantCapability(params: {
   return params.client.subscribeAssistantCapability((peer, request) => {
     const roomId = request.room_id;
     const readAdmission = () => {
-      const account = resolveEnabledMatrixRtcAccount(params.currentConfig(), params.accountId);
-      const row = account?.rtc?.admissions?.find((entry) => entry.roomId === roomId);
+      const row = assistantAdmissions(params.currentConfig(), params.accountId).find(
+        (entry) => entry.roomId === roomId,
+      );
       return !params.signal.aborted &&
         row?.userId === peer.userId &&
         params.client.isEncryptedDirectRoom(roomId, peer.userId)
@@ -119,6 +122,7 @@ export function registerMatrixAssistantCapability(params: {
         : undefined;
     };
     const key = JSON.stringify([peer.userId, peer.deviceId, roomId]);
+    const cfg = params.currentConfig();
     const admission = readAdmission();
     if (pending.size >= 8 || pending.has(key) || !admission) {
       return;
@@ -135,11 +139,11 @@ export function registerMatrixAssistantCapability(params: {
         return;
       }
       const route = await params.resolveRoute(roomId, peer.userId, agentId, audience);
-      if (!route) {
+      if (!route || (!admission.voice && !route.discloseAgentId)) {
         return;
       }
       const assertCurrent = () => {
-        if (readAdmission()?.agentId !== agentId) {
+        if (readAdmission()?.agentId !== agentId || params.currentConfig() !== cfg) {
           throw new Error("Matrix Assistant room admission changed");
         }
         audience.assertCurrent();
@@ -178,8 +182,7 @@ export async function publishMatrixAssistantCapabilityHints(params: {
   roomId?: string;
   onFailure(): void;
 }) {
-  const readAdmissions = () =>
-    resolveEnabledMatrixRtcAccount(params.currentConfig(), params.accountId)?.rtc?.admissions ?? [];
+  const readAdmissions = () => assistantAdmissions(params.currentConfig(), params.accountId);
   for (const admission of readAdmissions()) {
     const { roomId, userId } = admission;
     if (

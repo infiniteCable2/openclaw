@@ -1,9 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { createTurnActivity, type ActivitySnapshot } from "openclaw/plugin-sdk/channel-outbound";
+import {
+  createTurnActivity,
+  fitActivitySnapshot,
+  type ActivitySnapshot,
+} from "openclaw/plugin-sdk/channel-outbound";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import type { CoreConfig } from "../types.js";
+import { assistantAdmissions } from "./assistant-admission.js";
 import type { registerMatrixAssistantCapability } from "./assistant-capability.js";
-import { resolveEnabledMatrixRtcAccount } from "./node-carrier-admission.js";
 import {
   PROGRESS_EVENT,
   PROGRESS_VERSION,
@@ -14,27 +18,8 @@ import {
 } from "./progress-wire.js";
 import type { MatrixNodeCarrierFacade, MatrixNodePeer } from "./sdk/matrix-node-carrier.js";
 
-// Prefer recent steps over losing the entire update when a detailed phase
-// exceeds the encrypted transport budget. Count every omitted step.
-function fitProgress<T extends ProgressContent>(data: T): T | undefined {
-  const budget = 20 * 1024;
-  let bytes = Buffer.byteLength(JSON.stringify(data), "utf8");
-  if (bytes <= budget) {
-    return data;
-  }
-  let skip = 0;
-  while (skip < data.steps.length && bytes > budget - 8) {
-    bytes -= Buffer.byteLength(JSON.stringify(data.steps[skip]), "utf8");
-    skip++;
-  }
-  if (skip === data.steps.length) {
-    return;
-  }
-  return {
-    ...data,
-    steps: data.steps.slice(skip),
-    omitted_count: (data.omitted_count ?? 0) + skip,
-  };
+function fitProgress<T extends ProgressContent>(data: T) {
+  return fitActivitySnapshot(data, { maxSteps: 64, maxBytes: 20 * 1024 });
 }
 
 type Binding = { roomId: string; senderId: string; agentId: string; accountId: string };
@@ -91,9 +76,7 @@ function same(a: Binding, b: Binding) {
   );
 }
 function matches(cfg: CoreConfig, b: Binding) {
-  const rows = resolveEnabledMatrixRtcAccount(cfg, b.accountId)?.rtc?.admissions?.filter(
-    (a) => a.roomId === b.roomId,
-  );
+  const rows = assistantAdmissions(cfg, b.accountId).filter((a) => a.roomId === b.roomId);
   return rows?.length === 1 && rows[0]?.agentId === b.agentId && rows[0]?.userId === b.senderId;
 }
 export function registerProgress(owner: object, params: Access) {
@@ -354,16 +337,16 @@ export function registerProgress(owner: object, params: Access) {
       return;
     }
     const cfg = params.currentConfig();
-    const agentId = resolveEnabledMatrixRtcAccount(cfg, accountId)?.rtc?.admissions?.find(
-      (a) => a.roomId === m.room_id,
-    )?.agentId;
-    if (!agentId) {
+    const admission = assistantAdmissions(cfg, accountId).find((row) => row.roomId === m.room_id);
+    if (!admission || admission.userId !== peer.userId) {
       return;
     }
-    const binding = { accountId, agentId, roomId: m.room_id, senderId: peer.userId };
-    if (!matches(cfg, binding)) {
-      return;
-    }
+    const binding = {
+      accountId,
+      agentId: admission.agentId,
+      roomId: m.room_id,
+      senderId: peer.userId,
+    };
     const s: Subscriber = {
       v: m.v,
       cancellations: new Map(),
@@ -584,14 +567,13 @@ export function createProgressTurn(
   let checkCommands: () => Promise<boolean> = async () => false;
   let run: string | undefined;
   let running = false;
-  let queued = false;
   let submitted = false;
   const control: Control = {
     available: () =>
       permitted &&
       current() &&
       running &&
-      !queued &&
+      !activity.isQueued() &&
       !attached &&
       !submitted &&
       !abort.signal.aborted &&
@@ -734,7 +716,7 @@ export function createProgressTurn(
       ...(enableDetails
         ? {
             publicNarration() {
-              if (!current() || !running || queued || submitted || activity.isEnded()) {
+              if (!current() || !running || submitted || activity.isEnded()) {
                 return;
               }
               const state = activity.snapshot();
@@ -767,23 +749,11 @@ export function createProgressTurn(
       onAgentRunStart(runId?: string) {
         observeRun(runId);
       },
-      onQueuedFollowupAdmitted() {
-        queued = true;
-        activity.callbacks.onQueuedFollowupAdmitted();
-      },
       onAgentRunTerminalOutcome(
         outcome: Parameters<typeof activity.callbacks.onAgentRunTerminalOutcome>[0],
       ) {
         running = false;
         activity.callbacks.onAgentRunTerminalOutcome(outcome);
-      },
-      onQueuedFollowupSettled(
-        outcome?: Parameters<typeof activity.callbacks.onQueuedFollowupSettled>[0],
-      ) {
-        activity.callbacks.onQueuedFollowupSettled(outcome);
-        if (outcome === "completed") {
-          activity.finish(attached ? "completed" : "cancelled");
-        }
       },
     },
     accepted: () => attached,

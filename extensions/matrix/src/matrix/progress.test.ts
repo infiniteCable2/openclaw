@@ -30,7 +30,7 @@ const subscription: Subscription = {
   subscription_id: "a".repeat(32),
   room_id: request.roomId,
 };
-function setup(pause?: Promise<void>) {
+function setup(pause?: Promise<void>, textOnly = false) {
   const owner = {};
   const cfg: CoreConfig = {
     channels: {
@@ -44,6 +44,28 @@ function setup(pause?: Promise<void>) {
       },
     },
   };
+  if (textOnly) {
+    cfg.channels!.matrix!.rtc = undefined;
+    cfg.channels!.matrix!.encryption = true;
+    cfg.bindings = [
+      {
+        agentId: request.agentId,
+        match: {
+          channel: "matrix",
+          accountId: "default",
+          peer: { kind: "channel", id: request.roomId },
+        },
+      },
+      {
+        agentId: request.agentId,
+        match: {
+          channel: "matrix",
+          accountId: "default",
+          peer: { kind: "direct", id: peer.userId },
+        },
+      },
+    ];
+  }
   let receive!: (peer: MatrixNodePeer, sub: ProgressRequest) => void;
   const sent: LiveProgress[] = [];
   const results: CancelResult[] = [];
@@ -785,5 +807,78 @@ it("projects timed work and the changing public goal on the neutral timeline eve
     action_de: "Modellverarbeitung",
   });
   expect(JSON.stringify(answer)).not.toContain("provider-secret");
+  hub.dispose();
+});
+
+it("keeps a second request visible across queue handoff, first reply and renewed subscription", async () => {
+  const { receive, begin, sent, hub } = await subscribed();
+  const first = begin()!;
+  first.callbacks.onAgentRunStart("first");
+  const second = hub.begin({ ...request, eventId: "$second" })!;
+  const deferred = vi.fn();
+  const hooks = second.bindIngress({ onDeferred: deferred, onAdopted: vi.fn() });
+  hooks.onDeferred?.();
+  if (!second.isQueued()) {
+    second.finish("cancelled");
+  }
+  await vi.advanceTimersByTimeAsync(260);
+  const last = () => sent.findLast((m) => m.request_event_id === "$second");
+  expect(last()?.state).toBe("waiting");
+  expect(deferred).toHaveBeenCalledOnce();
+  first.finish("completed");
+  await vi.advanceTimersByTimeAsync(5);
+  second.callbacks.onQueuedFollowupAdmitted();
+  second.callbacks.onAgentRunStart("second");
+  second.callbacks.onToolStart({ name: "exec", toolCallId: "second-tool" });
+  await vi.advanceTimersByTimeAsync(260);
+  expect(last()?.state).toBe("running");
+  expect(last()?.steps.filter((step) => step.kind === "queue")).toHaveLength(1);
+  expect(last()?.steps.at(-1)?.kind).toBe("code");
+  expect(last()?.cancellable).toBe(false);
+  const renewed = "d".repeat(32);
+  receive(peer, { ...subscription, subscription_id: renewed });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(last()?.subscription_id).toBe(renewed);
+  second.callbacks.onQueuedFollowupSettled("completed");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(last()?.state).toBe("completed");
+  expect(sent.find((m) => m.request_event_id === request.eventId)?.turn_id).not.toBe(
+    last()?.turn_id,
+  );
+  hub.dispose();
+});
+it("fits live queue and active work together and keeps the durable phase intact", async () => {
+  const { begin, sent, hub } = await subscribed();
+  const turn = begin()!;
+  turn.callbacks.onQueuedFollowupAdmitted();
+  turn.callbacks.onAgentRunStart();
+  for (let i = 0; i < 63; i++) {
+    turn.start("work")("completed");
+  }
+  turn.start("render");
+  await vi.advanceTimersByTimeAsync(300);
+  expect(sent.at(-1)?.steps).toHaveLength(64);
+  expect(sent.at(-1)?.steps.at(-1)?.kind).toBe("render");
+  expect(sent.at(-1)?.omitted_count).toBe(1);
+  expect(turn.snapshot("completed", true).steps).toHaveLength(64);
+  hub.dispose();
+});
+
+it("supports a personal encrypted text binding without RTC and rechecks authorization", async () => {
+  vi.useFakeTimers();
+  const { hub, receive, begin, sent, policy } = setup(undefined, true);
+  receive({ ...peer, userId: "@other:example.org" }, subscription);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(begin()).toBeUndefined();
+  receive(peer, subscription);
+  await vi.advanceTimersByTimeAsync(1);
+  const turn = begin()!;
+  turn.callbacks.onAgentRunStart("test");
+  await vi.advanceTimersByTimeAsync(260);
+  expect(sent).toHaveLength(1);
+  policy.direct = false;
+  turn.start("tts");
+  await vi.advanceTimersByTimeAsync(260);
+  expect(sent).toHaveLength(1);
   hub.dispose();
 });

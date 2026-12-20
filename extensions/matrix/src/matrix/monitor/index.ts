@@ -223,6 +223,9 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
   let clientLease: SharedMatrixClientLease | null = null;
   let monitorLifecycleSignal = opts.abortSignal;
   let threadBindingManager: { accountId: string; stop: () => Promise<void> } | null = null;
+  let assistantMonitor:
+    | ReturnType<typeof import("../assistant-monitor.js").registerMatrixAssistantMonitor>
+    | undefined;
   let rtcController: Awaited<
     ReturnType<typeof import("../rtc-monitor-runtime.js").registerMatrixRtcMonitor>
   > | null = null;
@@ -249,6 +252,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
     disposeToolPolicyProjection();
     cleanupPromise = (async () => {
       try {
+        assistantMonitor?.stop();
         await rtcController?.stop({ waitForCleanup: true });
         await clientLease?.release({ mode });
       } finally {
@@ -396,6 +400,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       await monitorTaskRunner.waitForIdle();
     },
     cleanup: async () => {
+      assistantMonitor?.stop();
       await rtcController?.stop({ waitForCleanup: true });
       await threadBindingManager?.stop();
     },
@@ -455,6 +460,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
         !cleanedUp && !monitorSetupClosed && monitorLifecycleSignal?.aborted !== true,
       isAudienceCurrent: () => healthySyncSinceMs !== undefined,
       onAudienceInvalidated: (roomId) => {
+        assistantMonitor?.invalidate(roomId);
         rtcController?.invalidateNodeRoom(roomId);
         requestRootPreparation(roomId);
       },
@@ -619,6 +625,21 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       runDetachedTask: monitorTaskRunner.runDetachedTask,
     });
 
+    if (rtcConfig || (accountConfig.encryption && Array.isArray(cfg.bindings))) {
+      const { assistantAdmissions } = await import("../assistant-admission.js");
+      if (assistantAdmissions(cfg, effectiveAccountId).length) {
+        const { registerMatrixAssistantMonitor } = await import("../assistant-monitor.js");
+        assistantMonitor = registerMatrixAssistantMonitor({
+          client,
+          accountId: effectiveAccountId,
+          runtime: core,
+          runtimeEnv: runtime,
+          logger,
+          abortSignal: monitorLifecycleSignal,
+          preparePrivateAudience: directTracker.preparePrivateAudience,
+        });
+      }
+    }
     if (rtcConfig) {
       const runInBackgroundContext = getMatrixRuntimeLifecycle()?.runInBackgroundContext;
       if (!runInBackgroundContext) {
@@ -661,6 +682,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
     }
     ingress.start();
     logVerboseMessage("matrix: client started");
+    assistantMonitor?.startExisting();
     rtcController?.startExisting();
 
     logger.info(`matrix: logged in as ${auth.userId}`);

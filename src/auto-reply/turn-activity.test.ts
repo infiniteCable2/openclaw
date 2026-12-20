@@ -10,7 +10,7 @@ import {
   publicFailure,
   readActivityOrigin,
 } from "../agents/tool-public-activity.js";
-import { createTurnActivity } from "./turn-activity.js";
+import { createTurnActivity, fitActivitySnapshot } from "./turn-activity.js";
 
 const tool = {
   name: "sample_control",
@@ -335,4 +335,65 @@ describe("private turn evidence", () => {
       params_labels: { temperature_c: { en: "Temperature", de: "Temperatur", unit: "°C" } },
     });
   });
+});
+
+it("projects only confirmed file counts on the original code step", () => {
+  const turn = createTurnActivity(() => {});
+  const cb = turn.callbacks;
+  cb.onToolStart({ name: "apply_patch", toolCallId: "a" });
+  cb.onToolStart({ name: "apply_patch", toolCallId: "b" });
+  const patch = {
+    phase: "end",
+    name: "apply_patch",
+    toolCallId: "b",
+    added: ["PRIVATE"],
+    modified: ["PRIVATE", "OTHER"],
+    deleted: [],
+    summary: "PRIVATE",
+  };
+  cb.onPatchSummary({ ...patch, phase: "start" });
+  cb.onPatchSummary({ ...patch, toolCallId: "unknown" });
+  expect(turn.snapshot().steps.every((step) => !step.params)).toBe(true);
+  cb.onItemEvent({ kind: "tool", toolCallId: "b", phase: "end", status: "completed" });
+  cb.onPatchSummary(patch);
+  cb.onPatchSummary(patch);
+  const snapshot = turn.snapshot("completed", true);
+  expect(snapshot.steps).toHaveLength(2);
+  expect(snapshot.steps[0]?.params).toBeUndefined();
+  expect(snapshot.steps[1]?.params).toEqual({ added: 1, modified: 2, deleted: 0 });
+  expect(snapshot.steps[1]?.params_labels?.modified?.de).toBe("Geänderte Dateien");
+  expect(JSON.stringify(snapshot)).not.toContain("PRIVATE");
+  cb.onItemEvent({ kind: "tool", toolCallId: "a", hideFromChannelProgress: true });
+  cb.onPatchSummary({ ...patch, toolCallId: "a" });
+  expect(turn.snapshot().steps).toHaveLength(1);
+});
+
+it("measures the final UTF-8 envelope, including its omission counter", () => {
+  const turn = createTurnActivity(() => {});
+  turn.start("render");
+  for (let i = 0; i < 20; i++) {
+    turn.start("work")("completed");
+  }
+  const data = { ...turn.snapshot(), room: "🌐", omitted_count: 9 };
+  const steps = [data.steps[0]!, ...data.steps.slice(-2)];
+  const expected = { ...data, steps, omitted_count: 27 };
+  const maxBytes = Buffer.byteLength(JSON.stringify(expected));
+  expect(fitActivitySnapshot(data, { maxBytes, maxSteps: 64 })).toEqual(expected);
+  expect(fitActivitySnapshot(data, { maxBytes: maxBytes - 1, maxSteps: 64 })?.steps).toHaveLength(
+    2,
+  );
+  expect(fitActivitySnapshot(data, { maxBytes: 1, maxSteps: 64 })).toBeUndefined();
+});
+it("respects refused deferral and closes unadopted work when the source settles", () => {
+  const turn = createTurnActivity(() => {});
+  const onSettled = vi.fn();
+  const lifecycle = turn.bindIngress({ onAdopted: vi.fn(), onSettled, onDeferred: () => false });
+  expect(lifecycle.onDeferred?.()).toBe(false);
+  expect(turn.isQueued()).toBe(false);
+  const accepted = turn.bindIngress({ onAdopted: vi.fn(), onSettled });
+  accepted.onDeferred?.();
+  expect(turn.isQueued()).toBe(true);
+  accepted.onSettled?.();
+  expect(turn.isEnded()).toBe(true);
+  expect(onSettled).toHaveBeenCalledOnce();
 });

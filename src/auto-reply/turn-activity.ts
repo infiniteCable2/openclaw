@@ -1,7 +1,7 @@
 import { createEvidenceScope, safeActivityTitle } from "../agents/activity-evidence.js";
 import { isToolCallDispatcherName } from "../agents/tool-display-call.js";
 import { publicFailure, type ToolActivityDetails } from "../agents/tool-public-activity.js";
-import type { GetReplyOptions } from "./get-reply-options.types.js";
+import type { GetReplyOptions, TurnAdoptionLifecycle } from "./get-reply-options.types.js";
 
 export type ActivityState =
   | "running"
@@ -73,6 +73,37 @@ const categories = new Map<string, ActivityKind>([
 ]);
 function active(state: ActivityState) {
   return state === "waiting" || state === "running";
+}
+export function fitActivitySnapshot<T extends ActivitySnapshot>(
+  data: T,
+  limits: { maxSteps: number; maxBytes: number },
+): T | undefined {
+  const fits = (value: T) => Buffer.byteLength(JSON.stringify(value), "utf8") <= limits.maxBytes;
+  if (data.steps.length <= limits.maxSteps && fits(data)) {
+    return data;
+  }
+  const candidates = data.steps.toSorted(
+    (a, b) => Number(active(a.state)) - Number(active(b.state)),
+  );
+  let low = Math.max(1, candidates.length - limits.maxSteps);
+  let high = candidates.length - 1;
+  let best: T | undefined;
+  while (low <= high) {
+    const skip = Math.floor((low + high) / 2);
+    const removed = new Set(candidates.slice(0, skip));
+    const result = {
+      ...data,
+      steps: data.steps.filter((step) => !removed.has(step)),
+      omitted_count: (data.omitted_count ?? 0) + skip,
+    };
+    if (fits(result)) {
+      best = result;
+      high = skip - 1;
+    } else {
+      low = skip + 1;
+    }
+  }
+  return best;
 }
 function status(value?: string): ActivityState | undefined {
   switch (value) {
@@ -465,17 +496,37 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
       emit();
     }
   }
+  function defer() {
+    if (ended || queued) {
+      return;
+    }
+    queued = true;
+    put(["queue"], "queue", "waiting", true);
+  }
+  function bindIngress(source: TurnAdoptionLifecycle): TurnAdoptionLifecycle {
+    return {
+      ...source,
+      onDeferred() {
+        const accepted = source.onDeferred?.();
+        if (accepted !== false) {
+          defer();
+        }
+        return accepted;
+      },
+      onSettled() {
+        if (queued) {
+          finish("cancelled");
+        }
+        return source.onSettled?.();
+      },
+    };
+  }
   const callbacks = {
     suppressDefaultToolProgressMessages: true,
-    onQueuedFollowupAdmitted() {
-      queued = true;
-      put(["queue"], "queue", "waiting", true);
-    },
+    onQueuedFollowupAdmitted: defer,
     onQueuedFollowupSettled(outcome) {
       queued = false;
-      if (outcome !== "completed") {
-        finish(status(outcome) ?? "cancelled");
-      }
+      finish(status(outcome) ?? "cancelled");
     },
     onAgentRunStart() {
       if (ended) {
@@ -504,6 +555,51 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
         },
         p.args,
       );
+    },
+    onPatchSummary(p) {
+      if (
+        ended ||
+        suppressItems ||
+        p.phase !== "end" ||
+        !p.toolCallId ||
+        p.name !== "apply_patch"
+      ) {
+        return;
+      }
+      const row = byKey.get("tool:" + p.toolCallId);
+      if (
+        !row ||
+        row.step.kind !== "code" ||
+        (row.step.state !== "completed" &&
+          row.step.state !== "running" &&
+          row.step.state !== "unknown")
+      ) {
+        return;
+      }
+      const counts: Record<string, number> = {};
+      const labels: NonNullable<Step["params_labels"]> = {};
+      for (const [key, en, de] of [
+        ["added", "Files added", "Neue Dateien"],
+        ["modified", "Files modified", "Geänderte Dateien"],
+        ["deleted", "Files deleted", "Gelöschte Dateien"],
+      ] as const) {
+        const paths = p[key];
+        if (!Array.isArray(paths)) {
+          continue;
+        }
+        if (paths.length > 10000) {
+          row.step.redacted = true;
+          continue;
+        }
+        counts[key] = paths.length;
+        labels[key] = { en, de };
+      }
+      if (!Object.keys(counts).length) {
+        return;
+      }
+      row.step.params = counts;
+      row.step.params_labels = labels;
+      emit();
     },
     onCommandOutput(p) {
       if (
@@ -606,6 +702,7 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
   } satisfies Partial<GetReplyOptions>;
   return {
     callbacks,
+    bindIngress,
     readDetails,
     releaseDetails: evidence.close,
     bindEvidence: (id: string) => {

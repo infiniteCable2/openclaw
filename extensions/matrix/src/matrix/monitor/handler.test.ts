@@ -17,6 +17,7 @@ import { resetSystemEventsForTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installMatrixMonitorTestRuntime } from "../../test-runtime.js";
 import type { MatrixStreamingConfig } from "../../types.js";
+import * as matrixProgress from "../progress.js";
 import type { MatrixReplyDispatchInfo } from "./handler-draft-controller.js";
 import { registerMatrixLiveAllowlistTests } from "./handler.live-allowlist.test-support.js";
 import { registerMatrixPreviewDeliveryTests } from "./handler.preview-delivery.test-support.js";
@@ -1219,4 +1220,36 @@ it.each([
   },
 ])("strips only a leading mention from $text", ({ expected, ...params }) => {
   expect(stripMatrixMentionPrefix(params)).toBe(expected);
+});
+
+it("keeps activity alive when Matrix ingress returns before deferred followup admission", async () => {
+  const snapshots: string[] = [];
+  vi.spyOn(matrixProgress, "hasProgressSubscriber").mockReturnValue(true);
+  vi.spyOn(matrixProgress, "beginMatrixProgress").mockImplementation((_owner, request) =>
+    matrixProgress.createProgressTurn(
+      request,
+      (s) => snapshots.push(s.state),
+      async () => () => {},
+    ),
+  );
+  let captured: GetReplyOptions | undefined;
+  const { handler } = createHarness({
+    isDirectMessage: true,
+    client: { getVerifiedMessageDeviceId: async () => "EXAMPLE" },
+    dispatchInboundMessage: async ({ replyOptions }) => {
+      captured = replyOptions;
+      captured?.turnAdoptionLifecycle?.onDeferred?.();
+      return dispatchResult();
+    },
+  });
+  await receiveText(handler, { eventId: "$followup", body: "Second request" });
+  expect(snapshots.at(-1)).toBe("waiting");
+  const opts = expectDefined(captured, "followup options");
+  await opts.onQueuedFollowupAdmitted?.();
+  await opts.onAgentRunStart?.("followup");
+  await opts.onToolStart?.({ toolCallId: "tool", name: "exec" });
+  expect(snapshots.at(-1)).toBe("running");
+  await opts.onQueuedFollowupSettled?.("completed");
+  await opts.turnAdoptionLifecycle?.onSettled?.();
+  expect(snapshots.at(-1)).toBe("completed");
 });

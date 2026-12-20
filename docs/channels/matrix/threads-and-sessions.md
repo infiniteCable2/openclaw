@@ -93,6 +93,25 @@ Matrix inherits global defaults from `session.threadBindings` and supports per-c
 
 Matrix thread-bound session spawns default on. Set `threadBindings.spawnSessions: false` to block native subagent and ACP thread spawns from creating/binding Matrix threads. Set `threadBindings.defaultSpawnContext: "isolated"` when native subagent thread spawns should not fork the parent transcript.
 
+## Private assistant activity
+
+An encrypted direct chat can show assistant progress without enabling MatrixRTC.
+Use two explicit Matrix route bindings for the same account and agent. Bind the
+sender's Matrix user ID as a direct peer and the room ID as a channel peer.
+Specify the account ID on both. Use a single unambiguous personal sender and
+leave this DM out of the configured group rooms. Existing voice admissions
+continue to work independently.
+
+The client must subscribe from a verified device before sending the request.
+The monitor checks the private audience, current route and DM admission.
+A queued request keeps its own activity until it finishes or is cancelled.
+Completing another request in the same room does not close it.
+
+Live updates and receipts use the same limit of 64 steps and 20 KiB per
+activity object. Active steps take priority. The omission count reports
+discarded steps. For a confirmed patch, clients can display counts of added,
+modified and deleted files without receiving file paths.
+
 ## History context
 
 ### Related private conversations

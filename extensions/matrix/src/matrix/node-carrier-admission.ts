@@ -4,7 +4,7 @@ import { resolveMatrixAccountConfig } from "./account-config.js";
 import type { createDirectRoomTracker } from "./monitor/direct.js";
 import type { MatrixNodeCarrierFacade, MatrixNodePeer } from "./sdk/matrix-node-carrier.js";
 
-export function resolveEnabledMatrixRtcAccount(cfg: CoreConfig, accountId: string) {
+export function resolveEnabledMatrixDmAccount(cfg: CoreConfig, accountId: string) {
   if (
     cfg.channels?.matrix?.enabled === false ||
     (!findMatrixAccountEntry(cfg, accountId) && !hasImplicitMatrixAccountConfig(cfg, accountId))
@@ -14,10 +14,14 @@ export function resolveEnabledMatrixRtcAccount(cfg: CoreConfig, accountId: strin
   const account = resolveMatrixAccountConfig({ cfg, accountId });
   return account.enabled !== false &&
     account.dm?.enabled !== false &&
-    account.dm?.policy !== "disabled" &&
-    account.rtc?.enabled === true
+    account.dm?.policy !== "disabled"
     ? account
     : undefined;
+}
+
+export function resolveEnabledMatrixRtcAccount(cfg: CoreConfig, accountId: string) {
+  const account = resolveEnabledMatrixDmAccount(cfg, accountId);
+  return account?.rtc?.enabled === true ? account : undefined;
 }
 
 export function listMatrixPersonalNodeBindings(

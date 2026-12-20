@@ -418,7 +418,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         accountId: _route.accountId,
         raw: event,
         turnAdoptionLifecycle: {
-          ...lifecycle,
+          ...(progress ? progress.bindIngress(lifecycle) : lifecycle),
           async onAdopted() {
             await lifecycle.onAdopted();
             if (isRoom && triggerSnapshot) {

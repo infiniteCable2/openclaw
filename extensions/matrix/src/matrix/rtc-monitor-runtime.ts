@@ -1,13 +1,7 @@
 import type { ChannelRuntimeSurface } from "openclaw/plugin-sdk/channel-contract";
 import { getChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
-import { cloneRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { CoreConfig } from "../types.js";
 import { registerApprovalTimelineRecipient } from "./approval-timeline.js";
-import {
-  publishMatrixAssistantCapabilityHints,
-  registerMatrixAssistantCapability,
-  resolveMatrixAssistantCapabilityRoute,
-} from "./assistant-capability.js";
 import {
   createMatrixNodeCarrierAdmission,
   resolveEnabledMatrixRtcAccount,
@@ -19,7 +13,6 @@ import {
   type MatrixDeviceCarrierTransport,
   type MatrixNodeCarrierAttach,
 } from "./node-carrier.js";
-import { registerProgress } from "./progress.js";
 import { registerMatrixRtcController } from "./rtc-controller.js";
 import { parseMxc } from "./sdk/event-helpers.js";
 
@@ -67,56 +60,8 @@ export async function registerMatrixRtcMonitor(
   const client = params.client.createNodeCarrier();
   const accountServer = /^@[^:]+:(.+)$/u.exec(params.selfUserId)?.[1];
   const currentConfig = () => params.runtime.config.current() as CoreConfig;
-  const capability = {
-    client,
-    accountId: params.accountId,
-    currentConfig,
-    signal: params.abortSignal,
-  };
-  const pendingHints = new Set<string>();
-  const onHintFailure = () =>
-    params.logger.warn("matrix rtc: failed to publish Assistant room routing hint");
-  const publishHints = (roomId?: string) => {
-    void publishMatrixAssistantCapabilityHints({
-      ...capability,
-      pending: pendingHints,
-      roomId,
-      onFailure: onHintFailure,
-    }).catch(onHintFailure);
-  };
   const rtc = registerMatrixRtcController(params);
-  let progress: ReturnType<typeof registerProgress> | undefined;
-  let disposeAssistantCapability: (() => void) | undefined;
-  let disposeAssistantRoomAvailable: (() => void) | undefined;
   try {
-    const access: Parameters<typeof registerProgress>[1] = {
-      ...capability,
-      preparePrivateAudience: params.preparePrivateAudience,
-      async resolveRoute(roomId, senderId, agentId, audience, expectedSessionKey, threadId) {
-        if (!params.client.dms.isDm(roomId)) {
-          return undefined;
-        }
-        return resolveMatrixAssistantCapabilityRoute({
-          runtime: params.runtime,
-          runtimeEnv: params.runtimeEnv,
-          cfg: cloneRuntimeConfigSnapshot(params.runtime.config.current()),
-          accountId: params.accountId,
-          roomId,
-          senderId,
-          agentId,
-          audience,
-          expectedSessionKey,
-          threadId,
-        });
-      },
-    };
-    progress = registerProgress(params.client, access);
-    disposeAssistantCapability = registerMatrixAssistantCapability({
-      ...access,
-      client,
-      progress: true,
-    });
-    disposeAssistantRoomAvailable = params.client.matrixRtc.onRoomAvailable(publishHints);
     const admit = createMatrixNodeCarrierAdmission({
       currentConfig,
       accountId: params.accountId,
@@ -302,27 +247,18 @@ export async function registerMatrixRtcMonitor(
       startExisting() {
         void restoreDiscovery();
         rtc.startExisting();
-        publishHints();
       },
       invalidateNodeRoom(roomId?: string) {
-        progress?.invalidate(roomId);
         node?.invalidateRoom(roomId);
         operator?.invalidateRoom(roomId);
-        publishHints(roomId);
       },
       stop(options?: Parameters<typeof rtc.stop>[0]) {
-        progress?.dispose();
-        disposeAssistantRoomAvailable?.();
-        disposeAssistantCapability?.();
         node?.stop();
         operator?.stop();
         return rtc.stop(options);
       },
     };
   } catch (error) {
-    progress?.dispose();
-    disposeAssistantRoomAvailable?.();
-    disposeAssistantCapability?.();
     await rtc.stop({ waitForCleanup: true });
     throw error;
   }
