@@ -1119,6 +1119,8 @@ const NPM_BUNDLED_DEPENDENCY_POLICIES = new Map<
       exceptions: new Map([
         ["node_modules/npm/node_modules/minimatch", "10.2.5"],
         ["node_modules/npm/node_modules/ip-address", "10.7.2"],
+        // npm ships glob in its integrity-checked tarball. Keep the cacache override elsewhere.
+        ["node_modules/npm/node_modules/glob", "13.0.6"],
         ["node_modules/npm/node_modules/tar", "7.5.22"],
       ]),
     },
