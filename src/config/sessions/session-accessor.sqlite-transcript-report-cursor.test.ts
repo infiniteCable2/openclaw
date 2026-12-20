@@ -123,12 +123,11 @@ it.each([1, 32])(
               ).appendParentId;
               for (const report of reports) {
                 const selected = reparentTranscriptReportBatchEntry(report, parent);
-                expect(
-                  appendSelectedTranscriptReportInTransaction(current, legacy, parent, selected, {
-                    scheduleProjectionReconcile: false,
-                    onProjectionReconcileNeeded() {},
-                  }),
-                ).toBe(true);
+                // Only assistant appends return a receipt. Check custom entries in storage below.
+                appendSelectedTranscriptReportInTransaction(current, legacy, parent, selected, {
+                  scheduleProjectionReconcile: false,
+                  onProjectionReconcileNeeded() {},
+                });
                 parent = selected.eventId;
               }
             },
@@ -175,6 +174,9 @@ it.each([1, 32])(
           expect(optimized.counts).toEqual({ header: 1, window: 1, generation: 0, mutation: 1 });
           const committed = await loadTranscriptEvents(batch);
           const old = await loadTranscriptEvents(legacy);
+          expect(old.slice(2).map((entry) => asOptionalRecord(entry)?.id)).toEqual(
+            reports.map((report) => asOptionalRecord(JSON.parse(report.eventJson))?.id),
+          );
           expect(committed).toHaveLength(count + 2);
           expect(JSON.stringify(committed.slice(2))).toBe(JSON.stringify(old.slice(2)));
           const after = readTranscriptContextVersionInTransaction(database, batch.sessionId);

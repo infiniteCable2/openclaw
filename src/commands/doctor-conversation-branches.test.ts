@@ -13,6 +13,8 @@ import { replaceSqliteTranscriptEventsInTransaction } from "../config/sessions/s
 import { resolveAgentConversationRootSessionKey } from "../config/sessions/session-conversation-root-key.js";
 import { createSessionTranscriptHeader } from "../config/sessions/transcript-header.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -293,3 +295,74 @@ it("reports branch integrity separately from exact channel profile links and lea
     },
   );
 }, 60_000);
+
+it("diagnoses publication heads without exposing payloads, identifiers or raw error text", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", label: "doctor-publication-queue" },
+    async ({ env }) => {
+      const options = { agentId: "main", env };
+      const sessionKey = "agent:main:private-source";
+      const sessionId = "private-session";
+      replaceSessionEntrySync({ ...options, sessionKey }, { sessionId, updatedAt: 1 });
+      const now = Date.now();
+      runOpenClawAgentWriteTransaction(({ db }) => {
+        const sql = getNodeSqliteKysely<Pick<DB, "session_conversation_publications">>(db);
+        const rows = [
+          ["a", "candidate", null],
+          ["a", "ready", "background-placement-invalid"],
+          ["b", "ready", null],
+          ["a", "blocked", "source-replaced"],
+          ["a", "ready", null],
+          ["c", "ready", "private-failure"],
+          ["a", "ready", null],
+        ] as const;
+        executeSqliteQuerySync(
+          db,
+          sql.insertInto("session_conversation_publications").values(
+            rows.map(([origin, state, failure], i) => ({
+              publication_id: "private-publication-" + i,
+              session_id: sessionId,
+              session_key: sessionKey,
+              lifecycle_revision: "test",
+              origin: "private-" + origin,
+              entry_id: "private-entry-" + i,
+              state,
+              payload_json: "private-data",
+              created_at: now - 60000,
+              attempt_count: failure ? 12 : 0,
+              last_failure: failure,
+            })),
+          ),
+        );
+      }, options);
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: { conversationMode: "branches" } } },
+      };
+      const check = async () =>
+        (await detectConversationBranchFindings({ cfg, env })).filter((f) =>
+          f.errorCode?.startsWith("publication-"),
+        );
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const results = await check();
+        expect(results).toHaveLength(5);
+        expect(JSON.stringify(results)).not.toContain("private-");
+        for (const [code, severity, waiting] of [
+          ["candidate", "info", 0],
+          ["ready", "info", 0],
+          ["retry-background-placement-invalid", "warning", 2],
+          ["blocked-source-replaced", "warning", 0],
+          ["retry-unknown", "warning", 0],
+        ] as const) {
+          const result = results.find((f) => f.errorCode === "publication-" + code);
+          expect(result?.severity).toBe(severity);
+          expect(result?.details).toMatchObject({
+            count: 1,
+            waiting,
+            maxAttempts: severity === "info" ? 0 : 12,
+          });
+          expect(Number(result?.details?.oldestAgeSeconds)).toBeGreaterThanOrEqual(60);
+        }
+      }
+    },
+  );
+}, 60000);

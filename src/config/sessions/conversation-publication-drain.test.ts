@@ -86,6 +86,22 @@ describe("durable conversation publication drainage", () => {
     expect(JSON.stringify(test.warn.mock.calls)).not.toContain("private message");
   });
 
+  it.each([
+    [
+      "Background result placement payload is unavailable: private-id",
+      "background-placement-invalid",
+    ],
+    ["Invalid background result placement marker: private-id", "background-placement-invalid"],
+    ["Conversation knowledge report was refused", "root-report-refused"],
+  ])("retains a bounded retry reason for %s", async (message, errorCode) => {
+    const test = fixture([row("a")]);
+    test.publish.mockRejectedValueOnce(new Error(message));
+    await drainConversationPublications(test);
+    expect(test.store.retry).toHaveBeenCalledWith("a", expect.objectContaining({ errorCode }));
+    expect(JSON.stringify(test.warn.mock.calls)).not.toContain("private-id");
+    expect(test.store.block).not.toHaveBeenCalled();
+  });
+
   it("backs off repeatedly failing rows without an unbounded delay", async () => {
     const first = row("a");
     first.attemptCount = 2;
@@ -134,7 +150,10 @@ describe("durable conversation publication drainage", () => {
     });
     test.store.acknowledge.mockRejectedValueOnce(new Error("reply lost after root commit"));
     await drainConversationPublications(test);
-    expect(test.store.retry).toHaveBeenCalledOnce();
+    expect(test.store.retry).toHaveBeenCalledWith(
+      "a",
+      expect.objectContaining({ errorCode: "acknowledgement-failed" }),
+    );
     await drainConversationPublications(test);
     expect(root.size).toBe(1);
     expect(test.publish.mock.calls.map(([job]) => job.id)).toEqual(["a", "a"]);

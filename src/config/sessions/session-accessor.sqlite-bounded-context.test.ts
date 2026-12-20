@@ -1,15 +1,12 @@
 import assert from "node:assert/strict";
-import path from "node:path";
-import { expect, it as baseIt, vi } from "vitest";
-import { renderConversationEntriesWithinBudget } from "../../../packages/agent-core/src/harness/compaction/conversation-serialization.js";
+import { expect, vi } from "vitest";
 import {
-  collectConversationMessageFact,
-  collectConversationRangeDescriptors,
-  serializeConversationEntry,
-  serializeConversationWithinBudget,
-  type ConversationMessageFact,
-} from "../../../packages/agent-core/src/harness/compaction/utils.js";
-import { convertToLlm } from "../../../packages/agent-core/src/harness/messages.js";
+  collectCompactionCutEntryFact,
+  estimateTokens,
+  findCutPoint,
+  findCutPointFromFacts,
+  type CompactionCutEntryFact,
+} from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { CURRENT_SESSION_VERSION, SessionManager } from "../../agents/sessions/session-manager.js";
@@ -30,12 +27,13 @@ import {
   loadTranscriptEventsSync,
   readTranscriptStatsSync,
 } from "./session-accessor.js";
-import { readSessionTranscriptCompactionPlanInTransaction } from "./session-accessor.sqlite-active-context-read.js";
 import {
-  readSessionTranscriptBoundedActiveContextCore as boundedContext,
-  readSessionTranscriptCompactionPlan,
-} from "./session-accessor.sqlite-active-context.js";
+  createSessionTranscriptActiveContextReader,
+  readSessionTranscriptCompactionPlanInTransaction,
+} from "./session-accessor.sqlite-active-context-read.js";
+import { readSessionTranscriptBoundedActiveContextCore as boundedContext } from "./session-accessor.sqlite-active-context.js";
 import { readRecentSessionTranscriptActiveEvents as recentEvents } from "./session-accessor.sqlite-active-events.js";
+import { withCurrentProjectionSnapshot } from "./session-accessor.sqlite-active-projection.js";
 import {
   assistant,
   compaction,
@@ -60,7 +58,6 @@ import {
   readSessionTranscriptHistoryEventById as historyEvent,
   withRecentActiveTranscriptEvents as visitRecentEvents,
 } from "./session-accessor.sqlite-history.test-support.js";
-import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import.test-support.js";
 import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
 import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
@@ -258,7 +255,7 @@ it("reports slow hydration scan shape without formatting fast reads or draining 
 });
 
 it.for(["host", "borrowed"] as const)(
-  "collects %s range-rendering facts during the selector's sole payload decode",
+  "collects %s native compaction cut facts during the selector's sole payload decode",
   async (owner, { scope }) => {
     const marker = "single-compaction-decode:";
     await persist(
@@ -269,20 +266,25 @@ it.for(["host", "borrowed"] as const)(
     );
     await waitProjection(scope);
     const { events, ...expected } = boundedContext(scope, { compaction: true });
-    const messages = convertToLlm(
-      events
-        .filter(isIndexedSessionEntry)
-        .flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
-    );
-    const facts: ConversationMessageFact[] = [];
+    const entries = events.filter(isIndexedSessionEntry);
+    const facts: CompactionCutEntryFact[] = [];
+    const tokens: number[] = [];
     let payloadRows = 0;
     let parseBytes = 0;
     const database = openOpenClawAgentDatabase(scope);
     const { db } = database;
     const resolved = resolveSqliteTranscriptReadScope(scope);
-    const readPlan = (options: Parameters<typeof readSessionTranscriptCompactionPlan>[1]) =>
+    const readPlan = (
+      options: Parameters<typeof readSessionTranscriptCompactionPlanInTransaction>[2],
+    ) =>
       owner === "host"
-        ? readSessionTranscriptCompactionPlan(scope, options)
+        ? withCurrentProjectionSnapshot(scope, (projection) => {
+            const { events: _events, ...metadata } = createSessionTranscriptActiveContextReader(
+              options,
+              false,
+            )(projection);
+            return metadata;
+          })
         : runSqliteReadSnapshotSync(db, () => {
             const value = readSessionTranscriptCompactionPlanInTransaction(
               database,
@@ -304,10 +306,9 @@ it.for(["host", "borrowed"] as const)(
           expect(db.isTransaction).toBe(true);
           payloadRows++;
           parseBytes += row.serializedBytes - 1;
-          if (isIndexedSessionEntry(event) && event.type === "message") {
-            for (const message of convertToLlm([event.message])) {
-              facts.push(collectConversationMessageFact(message, facts.length));
-            }
+          if (isIndexedSessionEntry(event)) {
+            facts.push(collectCompactionCutEntryFact(event));
+            tokens.push(event.type === "message" ? estimateTokens(event.message) : 0);
           }
         },
       });
@@ -318,18 +319,19 @@ it.for(["host", "borrowed"] as const)(
       parseBytes: serializedBytes(events) - events.length,
     });
     expect(acquisition.decodedRows).toBe(16);
+    expect(facts).toHaveLength(entries.length);
     expect(JSON.stringify(facts)).not.toContain(marker);
     for (const start of [0, 3, 12]) {
-      const rendered = renderConversationEntriesWithinBudget(
-        collectConversationRangeDescriptors(facts.slice(start)),
-        4000,
-        (descriptor, variant) => {
-          const message = messages[descriptor.source];
-          assert(message);
-          return serializeConversationEntry(message, descriptor, variant);
-        },
-      );
-      expect(rendered).toEqual(serializeConversationWithinBudget(messages.slice(start), 4000));
+      expect(
+        findCutPointFromFacts(
+          facts,
+          start,
+          facts.length,
+          4000,
+          undefined,
+          (index) => tokens[index]!,
+        ),
+      ).toEqual(findCutPoint(entries, start, entries.length, 4000));
     }
     expect(() =>
       readPlan({

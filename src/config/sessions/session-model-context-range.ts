@@ -1,4 +1,5 @@
 import type { AgentMessage, SessionTreeEntry } from "@openclaw/agent-core";
+import { readBackgroundResultPlacement } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { classifyToolUseResultPairing } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
@@ -10,17 +11,18 @@ export function selectContributionModelContextEntries<T extends SessionTreeEntry
   from: TranscriptEntryAnchor,
 ): T[] {
   const start = entries.findIndex((entry) => entry.id === from.entryId);
+  const selected = entries.slice(start);
   const contextEntries = Array.from(iterateSessionContextEntries(entries));
   if (
     start < 0 ||
     !contextEntries.some(({ entry }) => entry.id === from.entryId) ||
-    entries.slice(start).some((entry) => entry.type === "compaction" || entry.type === "reset")
+    selected.some((entry) => entry.type === "compaction" || entry.type === "reset")
   ) {
     throw new SessionTranscriptReadFenceError(
       "Contribution start is outside the selected uncompacted transcript range",
     );
   }
-  const selected = entries.slice(start);
+
   const messages = contextEntries.flatMap(({ entry }) =>
     entry.type === "message" ? [entry.message] : [],
   );
@@ -52,7 +54,22 @@ export function selectContributionModelContextEntries<T extends SessionTreeEntry
       "Contribution start would remove a retained tool result's owner",
     );
   }
-  // Navigation alone selected this exact ancestor range. Older messages,
-  // headers and compaction summaries must never become acquired payloads.
-  return selected;
+  if (!selected.some(readBackgroundResultPlacement)) {
+    return selected;
+  }
+  const inRange = new Set(selected.map((entry) => entry.id));
+  return selected.flatMap((entry): T[] => {
+    const placement = readBackgroundResultPlacement(entry);
+    if (!placement) {
+      return [entry];
+    }
+    const resultEntryIds = placement.resultEntryIds.filter((id) => inRange.has(id));
+    if (resultEntryIds.length === placement.resultEntryIds.length) {
+      return [entry];
+    }
+    if (resultEntryIds.length === 0) {
+      return [];
+    }
+    return [{ ...entry, data: { ...placement, resultEntryIds } }];
+  });
 }

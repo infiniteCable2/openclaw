@@ -365,7 +365,7 @@ export function createSessionTranscriptActiveContextReader(
         .where((eb) => {
           const eligible = eb.and([
             eb("active.context_eligible", "=", 1),
-            ...(!limits && startPosition !== undefined
+            ...((!limits || compactedWindow) && startPosition !== undefined
               ? [eb("active.active_position", ">=", startPosition)]
               : []),
           ]);

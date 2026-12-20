@@ -14,6 +14,27 @@ export class ConversationPublicationBlockedError extends Error {
   }
 }
 
+function retryCode(error: unknown) {
+  if (error instanceof Error) {
+    if (
+      error.message.startsWith("Background result placement payload is unavailable:") ||
+      error.message.startsWith("Invalid background result placement marker:")
+    ) {
+      return "background-placement-invalid";
+    }
+    if (error.name === "SessionTranscriptReadFenceError") {
+      return "source-range-unverified";
+    }
+    if (error.name === "ConversationKnowledgeSourceCapacityError") {
+      return "source-range-over-capacity";
+    }
+    if (error.message === "Conversation knowledge report was refused") {
+      return "root-report-refused";
+    }
+  }
+  return "publication-failed";
+}
+
 export type ConversationPublicationDrainStore = {
   readReadyHeads(input: { now: number; limit: number }): Promise<ConversationPublicationRow[]>;
   acknowledge(id: string): Promise<void>;
@@ -47,15 +68,21 @@ export async function drainConversationPublications(params: {
   for (const row of rows) {
     params.assertCurrent();
     const expectedGeneration = row.readRange?.through.generation ?? row.anchor.generation;
+    let published = false;
     try {
       await params.publish(row);
+      published = true;
       params.assertCurrent();
       // A lost acknowledgment is safe: the root deduplicates this exact endpoint.
       await params.store.acknowledge(row.id);
     } catch (error) {
       params.assertCurrent();
-      const blocked = error instanceof ConversationPublicationBlockedError;
-      const errorCode = blocked ? error.code : "publication-failed";
+      const blocked = !published && error instanceof ConversationPublicationBlockedError;
+      const errorCode = blocked
+        ? error.code
+        : published
+          ? "acknowledgement-failed"
+          : retryCode(error);
       if (blocked) {
         await params.store.block(row.id, { errorCode, expectedGeneration });
       } else {

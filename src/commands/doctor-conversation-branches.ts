@@ -49,6 +49,7 @@ import {
 } from "../state/openclaw-state-db-readonly.js";
 import { inspectUserChannelIdentityLinkInDatabase } from "../state/user-channel-identities.js";
 import type { UserChannelIdentity } from "../state/user-profiles.types.js";
+import { inspectConversationPublications } from "./doctor-conversation-publications.js";
 
 const CHECK_ID = "core/doctor/conversation-branches";
 
@@ -98,6 +99,7 @@ const findingsByCode = {
 type FindingCode = keyof typeof findingsByCode;
 type SubjectGroup = { identity: UserChannelIdentity; references: number; sessions: Set<string> };
 type BranchScan = {
+  publications: HealthFinding[];
   counts: Map<FindingCode, number>;
   affectedSessions: Map<FindingCode, Set<string>>;
   inventory?: {
@@ -191,6 +193,7 @@ function scanAgent(
   signal?: AbortSignal,
 ): BranchScan {
   const scan: BranchScan = {
+    publications: inspectConversationPublications(database, agentId, CHECK_ID, signal),
     counts: new Map(),
     affectedSessions: new Map(),
     historicalWithoutPrivateRange: 0,
@@ -474,6 +477,7 @@ export async function detectConversationBranchFindings(params: {
           );
           if (read.found) {
             scans.set(agentId, read.value);
+            findings.push(...read.value.publications);
             const inventory = read.value.inventory;
             if (
               inventory &&
