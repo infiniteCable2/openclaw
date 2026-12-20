@@ -5,10 +5,7 @@ import {
   captureReplyToolAuthorityCallerBinding,
   prepareReplyToolAuthorityCallerRead,
 } from "../agents/harness/host-private-capabilities.js";
-import {
-  MessageInjectionPolicyMismatchError,
-  MessageInjectionTargetUnavailableError,
-} from "../auto-reply/reply/message-injection-authority.js";
+import { MessageInjectionTargetUnavailableError } from "../auto-reply/reply/message-injection-authority.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import type {
@@ -27,7 +24,6 @@ import {
   isCurrentSessionControllerOperation,
 } from "./session-controller.state.js";
 
-/** Personal targets belong to the admitted turn, independently of its concrete backend attempts. */
 export function createReplyTurnParticipants(
   owner: ReplyToolAuthoritySnapshot["personalToolOwner"],
 ): ReplyTurnParticipants {
@@ -58,10 +54,8 @@ export function createReplyTurnParticipants(
         releases.set(authority.profileId, release);
       }
     } catch {
-      // Accepted input stays ambiguous even if its source was revoked at acceptance.
       retentionFailed = true;
     }
-    // The map owns this record; resolve() publishes a copy.
     participants.set(authority.profileId, {
       profileId: authority.profileId,
       senderId,
@@ -112,7 +106,6 @@ export function createReplyTurnParticipants(
       ? {
           ...person,
           assertCurrent: () => {
-            // A steer can be accepted while a personal read or write awaits preparation.
             if (user === undefined && participants.size > 1) {
               resolve(user, options);
             }
@@ -227,6 +220,7 @@ type OperationToolAuthority = Pick<
   bindBackendFingerprint(fingerprint: string | undefined): void;
   bindAttemptSnapshot(snapshot: ReplyToolAuthoritySnapshot): Promise<() => void>;
   close(): void;
+  releaseSnapshot(): void;
 };
 
 function normalizeToolAuthorityRoute(value: NonNullable<ReplyOperation["toolAuthorityRoute"]>) {
@@ -238,7 +232,6 @@ function normalizeToolAuthorityRoute(value: NonNullable<ReplyOperation["toolAuth
   return { provider, model };
 }
 
-/** Owns frozen policy, concrete attempt routing, and backend authority for one operation. */
 export function createReplyOperationToolAuthority(lifecycle: {
   isOpen: () => boolean;
   readOperation: () => ReplyOperation;
@@ -271,6 +264,8 @@ export function createReplyOperationToolAuthority(lifecycle: {
   };
   let fingerprint: string | undefined;
   let snapshot: ReplyToolAuthoritySnapshot | undefined;
+  let requesterPrincipalKey: ReplyToolAuthoritySnapshot["requesterPrincipalKey"];
+  let questionAnswerPrincipalKey: ReplyToolAuthoritySnapshot["questionAnswerPrincipalKey"];
   let requestedRoute: ReplyToolAuthoritySnapshot["requestedRoute"];
   let route: ReplyOperation["toolAuthorityRoute"];
   let automaticFallbackRoute: ReplyOperation["automaticFallbackRoute"];
@@ -291,6 +286,8 @@ export function createReplyOperationToolAuthority(lifecycle: {
       throw new Error("Reply operation tool authority fingerprint is required");
     }
     snapshot = value;
+    requesterPrincipalKey = value.requesterPrincipalKey;
+    questionAnswerPrincipalKey = value.questionAnswerPrincipalKey;
     requestedRoute ??= value.requestedRoute;
     fingerprint = initialFingerprint;
     participants ??= createReplyTurnParticipants(value.personalToolOwner);
@@ -369,10 +366,10 @@ export function createReplyOperationToolAuthority(lifecycle: {
 
   const result: OperationToolAuthority = {
     get requesterPrincipalKey() {
-      return snapshot?.requesterPrincipalKey;
+      return requesterPrincipalKey;
     },
     get questionAnswerPrincipalKey() {
-      return snapshot?.questionAnswerPrincipalKey;
+      return questionAnswerPrincipalKey;
     },
     get personalToolParticipants() {
       return participants;
@@ -380,6 +377,9 @@ export function createReplyOperationToolAuthority(lifecycle: {
     close() {
       snapshot?.close?.();
       participants?.close();
+    },
+    releaseSnapshot() {
+      snapshot = undefined;
     },
     get toolAuthorityFingerprint() {
       return fingerprint;
@@ -401,9 +401,10 @@ export function createReplyOperationToolAuthority(lifecycle: {
         if (snapshot !== value) {
           return;
         }
-        // A direct retry prepares the successor's policy after the old attempt closes.
         value.close?.();
         snapshot = undefined;
+        requesterPrincipalKey = undefined;
+        questionAnswerPrincipalKey = undefined;
         fingerprint = undefined;
         route = undefined;
       };
@@ -441,7 +442,6 @@ export function createReplyOperationToolAuthority(lifecycle: {
         throw new Error("Reply operation cannot change tool authority after admission");
       }
       try {
-        // Released plugins may still supply the original two-method snapshot.
         if (!value.fingerprintAsync) {
           warnPluginSdkDeprecation({
             family: "reply-tool-authority-sync-preparation",
@@ -543,7 +543,6 @@ export function createReplyOperationToolAuthority(lifecycle: {
   return result;
 }
 
-/** Bind current caller preparation to this exact captured execution and policy owner. */
 export function bindCapturedReplyToolAuthorityCallerRead(params: {
   projector: object;
   operation: ReplyOperation;
@@ -572,47 +571,12 @@ export function bindCapturedReplyToolAuthorityCallerRead(params: {
       toolAuthority?.assertActive();
     };
     assertCaptured();
-    const selectedBinding = captureReplyToolAuthorityCallerBinding(
+    return captureReplyToolAuthorityCallerBinding(
       toolAuthority?.projectAsync ?? operation.projectToolAuthorityFingerprintAsync,
       caller,
       expected,
-      operation.toolAuthorityRoute,
+      route,
       assertCaptured,
     );
-    if (!selectedBinding) {
-      return undefined;
-    }
-    return {
-      ...selectedBinding,
-      prepare: async () => {
-        if (!attemptAuthority && caller && "kind" in caller) {
-          const selected = operation.requestedToolAuthorityRoute;
-          const active = operation.toolAuthorityRoute;
-          const fallback = operation.automaticFallbackRoute;
-          const selectionChanged =
-            selected !== undefined &&
-            (selected.provider !== caller.selectedRoute.provider ||
-              selected.model !== caller.selectedRoute.model);
-          const activeDiffers =
-            active !== undefined &&
-            (active.provider !== caller.selectedRoute.provider ||
-              active.model !== caller.selectedRoute.model);
-          const compatibleFallback =
-            selected &&
-            !selectionChanged &&
-            caller.fallbackAvailability.kind !== "disabled_by_model_override" &&
-            caller.fallbackAvailability.kind !== "disabled_by_model_selection_lock" &&
-            fallback?.provider === active?.provider &&
-            fallback?.model === active?.model;
-          if (selectionChanged || (activeDiffers && !compatibleFallback)) {
-            throw new MessageInjectionPolicyMismatchError(
-              "model-fallback-changed",
-              "The selected model changed before steering",
-            );
-          }
-        }
-        return selectedBinding.prepare();
-      },
-    };
   });
 }

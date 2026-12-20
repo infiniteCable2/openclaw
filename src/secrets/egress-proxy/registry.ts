@@ -36,7 +36,6 @@ export function isSecretEgressProxyActive(): boolean {
   return getSecretEgressProxyRegistry().activeProxy !== undefined;
 }
 
-/** Reads current certificate health without reloading trust files or starting a proxy. */
 export function getSecretEgressCertificateStatus() {
   return getSecretEgressProxyRegistry().activeProxy?.getCertificateStatus();
 }

@@ -235,9 +235,7 @@ export const matrixOutbound: ChannelOutboundAdapter = {
           sentResults.push(result);
         },
       });
-      // URLs are already normalized; a successful sequence always has a last result.
       const lastResult = sentResults.at(-1)!;
-      // One payload owns one receipt; keep every attachment and its original reply metadata.
       const receipt = createMessageReceiptFromOutboundResults({ results: sentResults });
       receipt.parts = receipt.parts.map((part, index) => ({ ...part, index }));
       return attachChannelToResult(

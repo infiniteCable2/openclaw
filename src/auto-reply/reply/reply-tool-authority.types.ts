@@ -1,11 +1,12 @@
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { FollowupRun } from "./queue/types.js";
 
 export type ReplyToolAuthorityInput = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   conversationAudience?: FollowupRun["conversationAudience"];
   originatingChannel?: FollowupRun["originatingChannel"];
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   disableTools?: boolean;
   run: Partial<
     Pick<

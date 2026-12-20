@@ -88,7 +88,6 @@ export function adoptTalkRealtimeRelaySession(
   }
 }
 
-/** Prepare the relay-owned voice record for a client consult without a transcript. */
 export async function ensureTalkRealtimeRelayVoiceSession(params: {
   relaySessionId: string;
   connId: string;
@@ -152,7 +151,6 @@ export function closeRelaySession(
     (error) => close({ error }),
     session.voiceSessionSource?.settlementContext,
   ).then(completion.resolve, completion.reject);
-  // Disconnects, expiry, and provider callbacks have no RPC caller to observe cleanup failures.
   void completion.promise.catch((error: unknown) => {
     session.context.logGateway.warn(
       `failed to close realtime relay session: ${formatError(error)}`,
@@ -378,8 +376,6 @@ export function submitTalkRealtimeRelayToolResult(params: {
   ) {
     throw new Error("Realtime provider does not support suppressed tool results");
   }
-  // A final result owns provider completion for this call. Follow-up RPCs share it so
-  // only one accepted submission can clear the linked run and emit the success event.
   const final = params.options?.willContinue !== true;
   const turnId = ensureRelayTurn(session);
   const epoch = session.toolResultEpoch;
@@ -440,7 +436,6 @@ export function submitTalkRealtimeRelayToolResult(params: {
 export const registerTalkRealtimeRelayAgentRun =
   createRelayAgentRunRegistration(getAgentRelaySession);
 
-/** Retires one provider-owned tool call and aborts its exact relay consult, if started. */
 export function cancelTalkRealtimeRelayProviderToolCall(
   session: RelaySession,
   providerCallId: string,
@@ -454,8 +449,6 @@ export function cancelTalkRealtimeRelayProviderToolCall(
     .find((handle) =>
       session.harness.forcedConsults.nativeCallIds(handle).includes(providerCallId),
     );
-  // A native call can alias an already-started forced consult. Cancellation owns
-  // the forced handle because that is where the browser run was registered.
   const relayCallId = forcedConsult?.id ?? mappedRelayCallId;
   if (
     session.toolCalls.isAgentCompleted(relayCallId) ||
@@ -505,7 +498,6 @@ export function cancelTalkRealtimeRelayProviderToolCall(
   return relayCallId;
 }
 
-/** Wait for server-owned final transcript appends before a relay consult is authorized. */
 export async function flushTalkRealtimeRelayVoiceWrites(params: {
   relaySessionId: string;
   connId: string;
@@ -525,7 +517,6 @@ export async function steerTalkRealtimeRelayAgentRun(params: {
   return await prepareTalkRealtimeRelayAgentControl(params)();
 }
 
-/** Capture the call-owned registration before control queue/readiness waits. */
 export function prepareTalkRealtimeRelayAgentControl(
   params: Parameters<typeof steerTalkRealtimeRelayAgentRun>[0],
 ): () => Promise<RealtimeVoiceAgentControlResult> {
@@ -640,8 +631,6 @@ export async function cancelTalkRealtimeRelayTurn(params: {
     if (reason === "barge-in") {
       return { status: "idle" as const };
     }
-    // Continuous providers cannot confirm a cancelled response. Explicit stops end
-    // the session through its graceful owner instead of waiting for that event.
     cancelRelayTurn(session, turnId, reason);
     await closeRelaySession(session, "completed", {
       disposition: "abort",

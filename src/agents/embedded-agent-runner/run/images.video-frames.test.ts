@@ -17,7 +17,7 @@ const fixtures = vi.hoisted(() => ({
   extract: vi.fn(),
 }));
 // mock-isolation: This routing fixture controls source reads without starting media fetch/codec workers.
-vi.mock("../../../media/web-media.js", () => ({ loadWebMedia: fixtures.load }));
+vi.mock("../../../media/web-media.js", () => ({ loadWebMediaRaw: fixtures.load }));
 // mock-isolation: File/PDF parsing is outside frame ownership and would bootstrap unrelated parser workers.
 vi.mock("../../../media-understanding/file-context.js", () => ({
   prepareFileContextFromMedia: vi.fn(async () => ({ images: [], text: undefined })),
@@ -206,6 +206,7 @@ describe("prepared-model video frame hydration", () => {
 
   it("supports explicit historical context inspection through the same bounded converter", async () => {
     const result = await prepareHarnessContextMedia({
+      workspaceOnly: false,
       message: message([video]),
       config: { tools: { media: mediaConfig } },
       workspaceDir: "/workspace",
@@ -224,6 +225,7 @@ describe("prepared-model video frame hydration", () => {
       throw new Error("Expected hydrated video message");
     }
     const result = await prepareHarnessContextMedia({
+      workspaceOnly: false,
       message: hydrated,
       config: { tools: { media: mediaConfig } },
       workspaceDir: "/workspace",

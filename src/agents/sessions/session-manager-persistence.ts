@@ -222,7 +222,6 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
     } else {
       wireEvent = JSON.stringify(entry);
     }
-    // Fresh receipts reuse this exact prepared object across the worker handoff.
     if (message) {
       Object.freeze(message.prepared.persistedMessage);
     }
@@ -386,9 +385,6 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
       let mutationAt =
         expectedMutationAt !== undefined ? expectedMutationAt : this.transcriptMutationAt;
       if (retryMutationConflicts && expectedMutationAt === undefined) {
-        // Rewrites can publish a watermark before the manager adopts it. This pre-adoption
-        // matches the retry below: same parent/content, with the DB check authoritative.
-        // Remove it if retries ever recompute parent/content from a fresh view.
         const current = actor.snapshot(authority);
         if (current) {
           mutationAt = current.transcript.version.updatedAt;
@@ -622,7 +618,6 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
     entry: SessionEntry,
     options?: PersistRecordOptions,
   ): Promise<PersistRecordResult> {
-    // Raw callers retain their envelope; only nested immutable payloads are shared.
     const canonical = { ...canonicalizeSessionEntry(entry) };
     return await withSessionManagerAppend(
       this,

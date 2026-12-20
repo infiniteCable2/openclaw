@@ -41,7 +41,6 @@ import {
   unlinkOpenClawIdUserProfile,
 } from "./user-profile-openclaw-id.worker.js";
 import {
-  createUserProfile,
   createUserProfileWriteOperation,
   linkEmail,
   mergeProfiles,
@@ -51,6 +50,7 @@ import {
   syncGitHubIdentity,
 } from "./user-profile-writes.worker.js";
 import {
+  insertUserProfile,
   inspectProfileAvatarInDatabase,
   requireResolvedUserProfileMetadataById,
   selectResolvedUserProfileById,
@@ -62,6 +62,7 @@ import {
   ensureGatewayOwnerProfile,
   ensureProfileForEmail,
   ensureProfileForTailscaleIdentity,
+  normalizeInitialDisplayName,
 } from "./user-profiles.js";
 import type { ProfileDisplayRow, UserProfileAvatarMime } from "./user-profiles.types.js";
 import type {
@@ -110,10 +111,6 @@ const userProfileWriteOperations = {
     "userProfiles.ensureDelegated",
     (input: Parameters<typeof ensureDelegatedUserProfile>[0], owned) =>
       ensureDelegatedUserProfile(input, owned),
-  ),
-  "userProfiles.create": createUserProfileWriteOperation(
-    "userProfiles.create",
-    (input: { displayName?: string }, owned) => createUserProfile(input.displayName, owned),
   ),
   "userProfiles.setRole": createUserProfileWriteOperation(
     "userProfiles.setRole",
@@ -222,6 +219,25 @@ const userProfileWriteOperations = {
   "userProfiles.syncGitHub": createUserProfileWriteOperation(
     "userProfiles.syncGitHub",
     (input: Parameters<typeof syncGitHubIdentity>[0], owned) => syncGitHubIdentity(input, owned),
+  ),
+  "userProfiles.create": createUserProfileWriteOperation(
+    "userProfiles.create",
+    ({ displayName }: { displayName: string }, owned) =>
+      runUserProfileWriteTransaction(
+        ({ db }) => {
+          const { id } = insertUserProfile(
+            db,
+            normalizeInitialDisplayName(displayName),
+            Date.now(),
+            owned.mutation,
+          );
+          owned.mutation?.authority(id);
+          owned.mutation?.publish(id);
+          return id;
+        },
+        owned,
+        { operationLabel: "user-profiles.create" },
+      ),
   ),
   "userProfiles.ensureOwner": createUserProfileWriteOperation(
     "userProfiles.ensureOwner",

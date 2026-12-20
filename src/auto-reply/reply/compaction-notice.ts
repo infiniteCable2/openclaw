@@ -163,6 +163,7 @@ export function createCompactionNoticePayload(
     phase: CompactionNoticePhase;
     text?: string;
     summaryRefused?: boolean;
+    historyDropped?: boolean;
   },
 ): ReplyPayload {
   const payload = createNoticePayload(

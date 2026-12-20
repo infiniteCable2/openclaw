@@ -55,7 +55,6 @@ try {
   });
   send({ kind: "ready", caCertPath: proxy.caCertPath, proxyOrigin: proxy.proxyOrigin });
 } catch {
-  // Never serialize provider errors, request URLs, OpenSSL output, or key material.
   send({ kind: "fatal" });
   port.close();
 }

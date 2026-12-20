@@ -17,7 +17,6 @@ export type SessionActorMemoryForkReads = {
   };
 };
 
-/** CLI capability lookup stays with the host; entry patches are command data. */
 export type SessionActorMemoryParentForkCallbacks = {
   supportsCliFork?: (provider: string) => boolean;
 };

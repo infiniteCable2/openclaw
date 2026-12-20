@@ -1,5 +1,6 @@
 import { isSessionBoundaryCommandText } from "../../auto-reply/command-detection.js";
 import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
+import { normalizeInboundTextNewlines } from "../../auto-reply/reply/inbound-text.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import {
   readRecentUserAssistantTextForSession,
@@ -9,14 +10,6 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 
 const RECENT_HISTORY_CLOCK_SKEW_MS = 10 * 60_000;
 
-/**
- * A platform-selected recent window keeps its own rows, except rows the model
- * already answered as user turns of this session: the conversation (and a
- * native runtime thread fed by it) holds them, so quoting them again on every
- * later turn only duplicates context. Completed answers cover their admitted run
- * inputs, or the preceding request when run identity is unavailable. Changed
- * platform text and requests with incomplete output stay eligible.
- */
 export async function filterAnsweredChannelHistory(params: {
   agentId: string;
   history: HistoryEntry[];
@@ -28,23 +21,20 @@ export async function filterAnsweredChannelHistory(params: {
   if (candidates.length === 0) {
     return history;
   }
+  const bodies = new Map(
+    candidates.map((entry) => [entry.messageId!, normalizeInboundTextNewlines(entry.body)]),
+  );
   const timestamps = candidates.map((entry) => entry.timestamp);
-  // Internal runtime activity is not a channel candidate; follow the selected identities.
-  // A session row is never older than its platform message, give or take clock skew,
-  // so the oldest candidate bounds the lookup.
   const turns = await readRecentUserAssistantTurnsForSession({
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     storePath: params.storePath,
-    candidateMessageIds: candidates.map((entry) => entry.messageId!),
+    candidateMessageIds: [...bodies.keys()],
     ...(timestamps.every((timestamp) => timestamp !== undefined)
       ? { minTimestampMs: Math.min(...timestamps) - RECENT_HISTORY_CLOCK_SKEW_MS }
       : {}),
     includeMessageToolSourceReplies: true,
   });
-  // Accepted steering belongs to the completed run even with intervening user rows.
-  // Without that identity, retain the conservative nearest-user fallback: an
-  // unrelated earlier request must not disappear merely because a later one finished.
   const answered = new Map<string, string>();
   const completedRuns = new Set<string>();
   let replied = false;
@@ -65,18 +55,26 @@ export async function filterAnsweredChannelHistory(params: {
       turn.messageId &&
       !answered.has(turn.messageId)
     ) {
-      answered.set(turn.messageId, turn.text);
+      if (turn.messageIds) {
+        const parts = turn.messageIds.map((id) => bodies.get(id));
+        if (parts.every((part) => part !== undefined) && parts.join("\n").trim() === turn.text) {
+          for (const id of turn.messageIds) {
+            answered.set(id, bodies.get(id)!.trim());
+          }
+        }
+      } else {
+        answered.set(turn.messageId, turn.text);
+      }
     }
     replied = false;
     unidentifiedReply = false;
   }
   if (answered.size > 0) {
     return history.filter(
-      // Text equality cannot prove that historical attachments are unchanged.
       (entry) =>
         !entry.messageId ||
         Boolean(entry.media?.length) ||
-        answered.get(entry.messageId) !== entry.body.trim(),
+        answered.get(entry.messageId) !== normalizeInboundTextNewlines(entry.body).trim(),
     );
   }
   return history;
@@ -121,7 +119,9 @@ export async function mergeSessionTranscriptContext(params: {
     }
     return;
   }
-  const hasSeparateRecord = Boolean(params.ctx.SessionKey && params.ctx.SessionKey !== params.sessionKey);
+  const hasSeparateRecord = Boolean(
+    params.ctx.SessionKey && params.ctx.SessionKey !== params.sessionKey,
+  );
   if (!options?.chatWindow && !hasSeparateRecord) {
     return;
   }
@@ -189,16 +189,24 @@ function mergeSeparateRecordHistory(
   const history = ctx.InboundHistory ?? [];
   const messageIds = new Set(history.map((entry) => entry.messageId).filter(Boolean));
   const textKey = (entry: Pick<HistoryEntry, "body" | "timestamp">) =>
-    entry.timestamp === undefined ? undefined : JSON.stringify([entry.timestamp, entry.body.trim()]);
+    entry.timestamp === undefined
+      ? undefined
+      : JSON.stringify([entry.timestamp, entry.body.trim()]);
   const timestampedText = new Set(history.map(textKey).filter(Boolean));
   const added: HistoryEntry[] = [];
   for (const turn of turns) {
     const messageId = turn.id ? "session:" + turn.id : undefined;
     const body = turn.text;
     const key = textKey({ body, timestamp: turn.timestamp });
-    if ((messageId && messageIds.has(messageId)) || (key && timestampedText.has(key))) continue;
-    if (messageId) messageIds.add(messageId);
-    if (key) timestampedText.add(key);
+    if ((messageId && messageIds.has(messageId)) || (key && timestampedText.has(key))) {
+      continue;
+    }
+    if (messageId) {
+      messageIds.add(messageId);
+    }
+    if (key) {
+      timestampedText.add(key);
+    }
     added.push({
       sender: labels[turn.role] + (turn.sourceChannel ? " (" + turn.sourceChannel + ")" : ""),
       body,

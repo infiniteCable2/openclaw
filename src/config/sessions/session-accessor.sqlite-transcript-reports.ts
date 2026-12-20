@@ -51,7 +51,6 @@ function isProcessHeldTranscript(scope: SessionTranscriptWriteScope): boolean {
   );
 }
 
-/** Fills a hot transcript only when its settled registered producer left no authoritative answer. */
 export async function appendAbortedSessionTranscriptPartial(
   scope: SessionTranscriptWriteScope & { sessionId: string },
   partial: AbortedSessionTranscriptPartial & {
@@ -101,7 +100,6 @@ export async function appendAbortedSessionTranscriptPartial(
   return settlement;
 }
 
-/** Reads the latest matching custom report from the active branch in one snapshot. */
 export async function readLatestSessionTranscriptReport(
   scope: SessionTranscriptWriteScope,
   customTypes: readonly string[],
@@ -119,6 +117,9 @@ export async function readLatestSessionTranscriptReport(
         return prepared;
       }
       return prepared.value === "cold" ? requireColdRestore() : ok(prepared.value.latest);
+    },
+    {
+      read: (reader, target) => reader.readLatestReport({ ...target, customTypes: selectedTypes }),
     },
   );
 }
@@ -149,13 +150,10 @@ export async function readSessionTranscriptReportReceipts(
       assertCurrent();
       return result;
     },
-    undefined,
-    undefined,
-    options?.source,
+    { sourceAssertion: options?.source },
   );
 }
 
-/** Selects and appends one report against the same authoritative branch revision. */
 export async function appendSessionTranscriptReport(
   scope: SessionTranscriptWriteScope,
   report: TranscriptReport,
@@ -207,15 +205,18 @@ export async function appendSessionTranscriptReport(
         }
         return ok(undefined);
       },
-      options?.sessionEntryCurrent,
-      incognito,
-      options?.source,
+      {
+        sessionEntryCurrent: options?.sessionEntryCurrent,
+        incognito,
+        sourceAssertion: options?.source,
+      },
     );
   }
   const customReport = {
     ...report,
     customTypes: [...report.customTypes],
     ...(report.receipt ? { receipt: { ...report.receipt } } : {}),
+    customRunId: report.customRunId,
   };
   return withReportWorker(
     scope,
@@ -229,9 +230,11 @@ export async function appendSessionTranscriptReport(
         report: customReport,
         contextAdmission,
       }),
-    options?.sessionEntryCurrent,
-    incognito,
-    options?.source,
+    {
+      sessionEntryCurrent: options?.sessionEntryCurrent,
+      incognito,
+      sourceAssertion: options?.source,
+    },
   );
 }
 
@@ -297,8 +300,6 @@ export async function appendSessionTranscriptReportBatch(
         deferred: result.value.deferred === true,
       });
     },
-    undefined,
-    undefined,
-    options?.source,
+    { sourceAssertion: options?.source },
   );
 }

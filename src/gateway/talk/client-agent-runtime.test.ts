@@ -11,11 +11,9 @@ import { createTestOperatorAuthority } from "../../agents/admitted-run-context.t
 import type { PluginRuntime } from "../../plugins/runtime/types.js";
 
 type RunParams = Parameters<PluginRuntime["agent"]["runEmbeddedAgent"]>[0];
-type NativeRunParams = Parameters<
-  typeof import("../../agents/embedded-agent.js").runEmbeddedAgent
->[0];
+type NativeRun = typeof import("../../agents/embedded-agent.js").runEmbeddedAgent;
 const mocks = vi.hoisted(() => ({
-  runEmbeddedAgent: vi.fn<(params: NativeRunParams) => Promise<{ payloads: [] }>>(),
+  runEmbeddedAgent: vi.fn<NativeRun>(),
   onTerminalDrain: vi.fn<() => void>(),
   prepareSessionEntryPatch: vi.fn<PluginRuntime["agent"]["session"]["prepareSessionEntryPatch"]>(
     () => {
@@ -32,11 +30,6 @@ vi.mock("../../plugins/runtime/index.js", () => ({
 }));
 // mock-isolation: Admission is real; the model backend is deliberately not executed.
 vi.mock("../../agents/embedded-agent.js", () => ({ runEmbeddedAgent: mocks.runEmbeddedAgent }));
-// mock-isolation: Transcript persistence is separate from this original-source admission boundary.
-vi.mock("../../sessions/user-turn-transcript.js", () => ({
-  buildRunUserTurnIdempotencyKey: (runId: string) => runId,
-  createUserTurnTranscriptRecorder: () => undefined,
-}));
 // These original-source admission fixtures have no persisted conversation.
 // mock-isolation: Exact native Knowledge/SQLite reads belong to the conversation-knowledge suite.
 vi.mock("../../talk/voice-conversation-knowledge.js", () => ({
@@ -56,15 +49,20 @@ vi.mock("../../infra/agent-run-terminal-writes.js", async (importOriginal) => {
 });
 
 import { captureAgentRunTerminalPersistence } from "../../infra/agent-run-terminal-writes.js";
+import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   createTalkClientAgentRuntime,
   type TalkOperatorRunSource,
 } from "./client-agent-runtime.js";
 import { createTestTalkRunAuthority } from "./client-agent-runtime.test-support.js";
 
+const testConfig = {
+  agents: { entries: { researcher: {} }, defaults: { model: { primary: "openai/gpt-5" } } },
+};
+
 function runParams(abortSignal?: AbortSignal): RunParams {
   return {
-    config: {},
+    config: testConfig,
     prompt: "Check the requested facts.",
     runId: "talk-source-run",
     sessionId: "talk-source-session",
@@ -106,10 +104,19 @@ function originalSource() {
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  const state = await createOpenClawTestState({
+    scenario: "minimal",
+    label: "talk-source-admission",
+  });
+  await state.writeConfig(testConfig);
   mocks.runEmbeddedAgent.mockReset();
-  mocks.runEmbeddedAgent.mockResolvedValue({ payloads: [] });
+  mocks.runEmbeddedAgent.mockResolvedValue({
+    payloads: [{ text: "Confirmed." }],
+    meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Confirmed." } },
+  });
   mocks.onTerminalDrain.mockReset();
+  return () => state.cleanup();
 });
 
 describe("Talk original-source admission", () => {
@@ -120,16 +127,19 @@ describe("Talk original-source admission", () => {
     mocks.runEmbeddedAgent.mockImplementationOnce(async (params) => {
       prepared = params.preparedRunAdmission;
       expect(readPreparedRunOperatorAuthority(prepared)).toBe(source.authority);
-      expect(params).not.toHaveProperty("spawnedBy");
+      expect(params.spawnedBy).toBeUndefined();
       admitted = await prepared!.admit("embedded");
       expect(await prepared!.admit("plugin-harness")).toBe(admitted);
       expect(readAdmittedRunOperatorAuthority(admitted)).toBe(source.authority);
       expect(source.release).not.toHaveBeenCalled();
-      return { payloads: [] };
+      return {
+        payloads: [{ text: "Confirmed." }],
+        meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Confirmed." } },
+      };
     });
 
     await createTalkClientAgentRuntime({
-      config: {},
+      config: testConfig,
       runAuthority: createTestTalkRunAuthority(source.capture),
     }).runEmbeddedAgent(runParams());
 
@@ -146,10 +156,13 @@ describe("Talk original-source admission", () => {
       expect(readPreparedRunOperatorAuthority(params.preparedRunAdmission)).toBeUndefined();
       const admitted = await params.preparedRunAdmission!.admit("embedded");
       expect(readAdmittedRunOperatorAuthority(admitted)).toBeUndefined();
-      return { payloads: [] };
+      return {
+        payloads: [{ text: "Confirmed." }],
+        meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Confirmed." } },
+      };
     });
     await createTalkClientAgentRuntime({
-      config: {},
+      config: testConfig,
       runAuthority: createTestTalkRunAuthority(capture),
     }).runEmbeddedAgent(runParams());
     expect(capture).toHaveBeenCalledOnce();
@@ -174,7 +187,7 @@ describe("Talk original-source admission", () => {
         return source.capture(invocation);
       }, assertCurrent);
       const runtime = createTalkClientAgentRuntime({
-        config: {},
+        config: testConfig,
         assertCurrent,
         runAuthority: {
           ...runAuthority,
@@ -208,7 +221,7 @@ describe("Talk original-source admission", () => {
     source.revoke();
     await expect(
       createTalkClientAgentRuntime({
-        config: {},
+        config: testConfig,
         runAuthority: createTestTalkRunAuthority(source.capture),
       }).runEmbeddedAgent(runParams()),
     ).rejects.toThrow("Original operator source was revoked");
@@ -218,24 +231,24 @@ describe("Talk original-source admission", () => {
 
   it("retains live Talk ownership in native admission, not only before model dispatch", async () => {
     let current = true;
+    const replacement = new Error("Talk owner was replaced");
     const assertCurrent = () => {
       if (!current) {
-        throw new Error("Talk owner was replaced");
+        throw replacement;
       }
     };
     mocks.runEmbeddedAgent.mockImplementationOnce(async (params) => {
       await params.preparedRunAdmission!.admit("embedded");
       current = false;
-      expect(() => params.preparedRunAdmission!.assertSourceCurrent()).toThrow(
-        "Talk owner was replaced",
-      );
-      return { payloads: [] };
+      params.preparedRunAdmission!.assertSourceCurrent();
+      throw new Error("Replaced Talk owner retained access");
     });
-    await createTalkClientAgentRuntime({
-      config: {},
+    const run = createTalkClientAgentRuntime({
+      config: testConfig,
       assertCurrent,
       runAuthority: createTestTalkRunAuthority(async () => undefined, assertCurrent),
     }).runEmbeddedAgent(runParams());
+    await expect(run).rejects.toBe(replacement);
     expect(mocks.runEmbeddedAgent).toHaveBeenCalledOnce();
   });
 
@@ -257,10 +270,13 @@ describe("Talk original-source admission", () => {
           throw new Error("Actual native terminal write custody was not available");
         }
         write.track(terminal.promise);
-        return { payloads: [] };
+        return {
+          payloads: [{ text: "Confirmed." }],
+          meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Confirmed." } },
+        };
       });
       const run = createTalkClientAgentRuntime({
-        config: {},
+        config: testConfig,
         runAuthority: createTestTalkRunAuthority(source.capture),
       }).runEmbeddedAgent(runParams(controller.signal));
       try {
@@ -272,7 +288,8 @@ describe("Talk original-source admission", () => {
         expect(source.release).not.toHaveBeenCalled();
         if (abort) {
           controller.abort(new Error("Explicit cancellation"));
-          expect(() => readPreparedRunOperatorAuthority(prepared)).toThrow("no longer active");
+          // Abort revokes execution immediately. Native persistence still owns the source until drain.
+          expect(() => prepared!.assertCurrent()).toThrow("no longer active");
           expect(getAdmittedRunDelegatedAuthority(admitted!)).toBeUndefined();
         } else {
           expect(readPreparedRunOperatorAuthority(prepared)).toBe(source.authority);
@@ -280,8 +297,13 @@ describe("Talk original-source admission", () => {
         }
       } finally {
         terminal.resolve();
-        await run;
+        if (abort && controller.signal.aborted) {
+          await expect(run).rejects.toThrow("Explicit cancellation");
+        } else {
+          await run;
+        }
       }
+      expect(() => readPreparedRunOperatorAuthority(prepared)).toThrow("no longer active");
       expect(source.releaseAdmissionHold).toHaveBeenCalledOnce();
       expect(source.release).toHaveBeenCalledOnce();
     },
@@ -292,7 +314,7 @@ describe("Talk original-source admission", () => {
     mocks.runEmbeddedAgent.mockRejectedValueOnce(new Error("Backend failed"));
     await expect(
       createTalkClientAgentRuntime({
-        config: {},
+        config: testConfig,
         runAuthority: createTestTalkRunAuthority(source.capture),
       }).runEmbeddedAgent(runParams()),
     ).rejects.toThrow("Backend failed");

@@ -70,7 +70,6 @@ export function readAssistantDeliveryFacts(value: unknown): AssistantDeliveryFac
   return Object.keys(facts).length ? facts : undefined;
 }
 
-/** Mirror identity retains media references independently of filename-only display text. */
 export function projectAssistantTranscriptMirrorIdentity(message: unknown) {
   if (!isRecord(message) || message.role !== "assistant" || !Array.isArray(message.content)) {
     return undefined;
@@ -87,7 +86,6 @@ export function projectAssistantTranscriptMirrorIdentity(message: unknown) {
     : undefined;
 }
 
-/** SQLite and retained JSONL readers expose the same authored text and delivery facts. */
 export function projectAssistantTranscriptText(
   message: unknown,
   id?: unknown,

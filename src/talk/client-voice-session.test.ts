@@ -28,7 +28,6 @@ import * as voiceKnowledge from "./voice-conversation-knowledge.js";
 import * as voicePublication from "./voice-conversation-publication.js";
 import { VOICE_TRANSCRIPT_MAX_UNRESOLVED } from "./voice-transcript.js";
 
-// Install shared mocks before fixture imports load the voice persistence graph.
 const { useClientVoiceSessionHarness } = await vi.hoisted(
   () => import("./client-voice-session.harness.test-support.js"),
 );

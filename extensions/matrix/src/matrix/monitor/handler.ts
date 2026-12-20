@@ -108,7 +108,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
     try {
       const eventType = event.type;
       if (eventType === EventType.RoomMessageEncrypted) {
-        // Encrypted payloads are decrypted by durable ingress before delivery.
         return;
       }
 
@@ -284,8 +283,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         botLoopProtection,
       } = resolvedIngressResult;
 
-      // Keep the per-room ingress gate focused on ordering-sensitive state updates.
-      // Prompt/session enrichment below can run concurrently after the history snapshot is fixed.
       const inboundContext = await resolveMatrixInboundContext({
         ...ingressContext,
         ingress: resolvedIngressResult,
@@ -331,8 +328,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         onStartError: (err) => onTypingError("start", err),
         onStopError: (err) => onTypingError("stop", err),
       });
-      // Matrix drafts are provider-visible before outbound modifiers run. Keep them off when a
-      // hook can rewrite or cancel so the original payload cannot escape the delivery gate.
       const hookRunner = getGlobalHookRunner();
       // A video-note response publishes its media before the complete reply text.
       const hasVideoNote = ctxPayload.media?.some(
@@ -533,9 +528,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
               onPartialReply: draftStream
                 ? (payload) => draftController.onPartialReply(payload.text ?? "")
                 : undefined,
-              // Reset draft boundary bookkeeping on assistant message
-              // boundaries so post-tool blocks stream from a fresh
-              // cumulative payload (payload.text resets upstream).
               onAssistantMessageStart: draftStream
                 ? () => {
                     draftController.resetDraftBlockOffsets();
@@ -603,9 +595,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         );
         return;
       }
-      // Advance the per-agent watermark now that the reply succeeded (or no reply was needed).
-      // Only advance to the snapshot position — messages added during async processing remain
-      // visible for the next trigger.
       if (isRoom && triggerSnapshot) {
         roomHistoryTracker.consumeHistory(
           _route.agentId,
@@ -626,7 +615,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       completion = lifecycle.abortSignal?.aborted ? "cancelled" : "failed";
       const draftController = draftControllerRef;
       if (draftController?.draftStream?.eventId()) {
-        // A Matrix-accepted preview is the only visible reply after an abort.
         draftController.previewLifecycle.retainPreview();
       }
       runtime.error?.(`matrix handler failed: ${String(err)}`);
@@ -656,7 +644,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       return false;
     }
     if (await directTracker.isDirectMessage({ roomId, senderId, selfUserId })) {
-      // Preserve DM key recovery without sending a pairing reply for ciphertext.
       return true;
     }
     const access = await resolveMatrixIngressAccess({

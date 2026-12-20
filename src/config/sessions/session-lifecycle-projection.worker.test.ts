@@ -485,7 +485,6 @@ async function runMaintenanceDrift(
       },
       onLifecycleCommitted: committed,
     });
-    // Keep providers registered through settlement; each case asserts the original outcome.
     await Promise.allSettled([operation]);
     expect(committed).toHaveBeenCalledTimes(drift.commits ? 1 : 0);
     if (drift.removalOnly) {

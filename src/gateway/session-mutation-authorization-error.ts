@@ -28,14 +28,12 @@ export function sessionMutationForbiddenError(
   return new SessionMutationAuthorizationChangedError(errorShape(ErrorCodes.FORBIDDEN, message));
 }
 
-/** Read-only consumers may retry with fresh workspace authority; mutations must not replay. */
 export class SessionFileWorkspaceChangedError extends SessionMutationAuthorizationChangedError {
   constructor() {
     super(errorShape(ErrorCodes.FORBIDDEN, "Session workspace changed during file access"));
   }
 }
 
-/** A bounded retry hint only, never evidence of permission to use a session. */
 export function isSessionAccessRefreshingError(error: unknown): boolean {
   return (
     error instanceof Error &&

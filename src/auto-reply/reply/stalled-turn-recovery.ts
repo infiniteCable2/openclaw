@@ -42,7 +42,6 @@ export const STALLED_TURN_GUIDANCE =
   "and any newer message. Reconcile pending actions before retrying; do not repeat " +
   "completed work. Finish and verify the remaining work, or explain the blocker.";
 
-/** A stale watchdog expired this operation before it delivered output: the user saw nothing. */
 export function isReplyOperationStalledBeforeOutput(
   operation: ReplyOperation | undefined,
 ): boolean {
@@ -56,7 +55,6 @@ export function isReplyOperationStalledBeforeOutput(
   );
 }
 
-/** Builds the one recovery run that answers a stalled turn over its persisted transcript. */
 export function buildStalledTurnRecoveryRun(base: FollowupRun, guidance?: string): FollowupRun {
   return {
     ...buildTranscriptFollowupRun(base, {
@@ -67,7 +65,6 @@ export function buildStalledTurnRecoveryRun(base: FollowupRun, guidance?: string
     }),
     summaryLine: "stalled-turn-recovery",
     stalledTurnRecovery: true,
-    // The aborted dispatch's signal must not cancel its recovery turn.
     abortSignal: undefined,
   };
 }

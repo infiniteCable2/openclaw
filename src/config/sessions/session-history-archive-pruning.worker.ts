@@ -184,7 +184,6 @@ export function pruneSessionArchivesByRetentionInDatabase(
           path.basename(archivePath) === row.archive_name
         );
       });
-      // Selection can wait behind publication or restore; stale rows wait for another sweep.
       const removed =
         removable.length > 0
           ? executeSqliteQuerySync(
@@ -211,7 +210,6 @@ export function pruneSessionArchivesByRetentionInDatabase(
                 .returningAll(),
             ).rows
           : [];
-      // One grant covers this synchronous batch and commit; failed unlink retains recovery blobs.
       admit("commit");
       for (const row of removed) {
         try {
@@ -250,7 +248,6 @@ function removeLegacyArchiveFile(
     admitCommit();
     return "failed";
   }
-  // Unlink cannot roll back; authorize it while the transaction still excludes peers.
   admitCommit();
   try {
     fs.unlinkSync(filePath);

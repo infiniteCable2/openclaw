@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import {
@@ -25,6 +26,7 @@ import { materializeSessionRowIfChanged } from "./session-row-materialization.js
 import {
   prepareSessionRowModelSearch,
   readSessionRowModelFacts,
+  type SessionRowSearchModelFacts,
 } from "./session-row-model-facts.js";
 import { SessionRowCatalogPending, SessionRowFactsPending } from "./session-row-prepared-read.js";
 import { isColdArchivedSessionRow } from "./session-row-projection-archive.js";
@@ -48,12 +50,12 @@ import {
 import { readSessionRowInputs } from "./session-utils-row.js";
 import { parseGroupKey } from "./session-utils-store.js";
 
-/** Bind live projection state to the same prepared or resident source-read boundary. */
 export function createSessionRowModelFactsReader(params: {
   rows: () => Iterable<records.Row>;
   lookup: (query: records.Lookup) => records.Row | undefined;
   dirty: ReadonlySet<string>;
-  onFactsChange: (listener: () => void) => void;
+  rowsForKey: (key: string) => readonly records.Row[];
+  onFactsChange: (listener: (change: records.FactsChange) => void) => void;
   readSourceEntry: (row: records.Row, key: string, prepared: boolean) => records.Row["storedEntry"];
   state: () => Pick<
     Parameters<typeof readSessionRowModelFacts>[0],
@@ -63,9 +65,25 @@ export function createSessionRowModelFactsReader(params: {
   let searchVocabulary:
     | { dependencies: unknown[]; matches: ReturnType<typeof prepareSessionRowModelSearch> }
     | undefined;
-  params.onFactsChange(() => {
-    searchVocabulary = undefined;
+  params.onFactsChange((change) => {
+    if (!searchVocabulary) {
+      return;
+    }
+    if (
+      change.kind === "reset" ||
+      !params.rowsForKey(change.key).every(searchVocabulary.matches.coversRow)
+    ) {
+      searchVocabulary = undefined;
+    }
   });
+  type SearchModelFactsBatchCache = {
+    cfg: ReturnType<typeof params.state>["cfg"];
+    modelCatalog: ReturnType<typeof params.state>["modelCatalog"];
+    rowContext: ReturnType<typeof params.state>["rowContext"];
+    preparedModelMetadata: ReturnType<typeof readPreparedGatewayModelMetadata>;
+    bySignature: Map<string, SessionRowSearchModelFacts>;
+  };
+  const searchBatches = new WeakMap<SessionRuntimeResolution, SearchModelFactsBatchCache>();
   const read = (
     query: records.Lookup,
     metadataPrepared = false,
@@ -83,7 +101,58 @@ export function createSessionRowModelFactsReader(params: {
       throw new Error("Native session ownership must be prepared before reading search facts");
     }
     const state = params.state();
-    return readSessionRowModelFacts(
+    let batch: SearchModelFactsBatchCache | undefined;
+    if (runtimeResolution) {
+      batch = searchBatches.get(runtimeResolution);
+      if (
+        !batch ||
+        batch.cfg !== state.cfg ||
+        batch.modelCatalog !== state.modelCatalog ||
+        batch.rowContext !== state.rowContext
+      ) {
+        batch = {
+          cfg: state.cfg,
+          modelCatalog: state.modelCatalog,
+          rowContext: state.rowContext,
+          preparedModelMetadata: readPreparedGatewayModelMetadata(state.cfg),
+          bySignature: new Map(),
+        };
+        searchBatches.set(runtimeResolution, batch);
+      }
+    }
+    const canDedupe =
+      batch !== undefined &&
+      !state.cfg.channels?.modelByChannel &&
+      row.entry === row.storedEntry &&
+      !entry.parentSessionKey &&
+      !resolveSessionParentSessionKey(key) &&
+      preparedRuntimeOwnership === null &&
+      !preparedAcpMeta &&
+      !entry.acp;
+    const signature = canDedupe
+      ? JSON.stringify([
+          agentId,
+          entry.modelOverrideSource,
+          entry.providerOverride,
+          entry.modelOverride,
+          entry.modelOverrideRouteResolution,
+          entry.modelOverrideFallbackOriginProvider,
+          entry.modelOverrideFallbackOriginModel,
+          entry.agentHarnessId,
+          entry.agentRuntimeOverride,
+          entry.modelSelectionLocked,
+          entry.pluginOwnerId,
+          entry.authProfileOverride,
+        ])
+      : undefined;
+    if (signature !== undefined) {
+      const cached = batch!.bySignature.get(signature);
+      if (cached) {
+        return cached;
+      }
+    }
+    let readParentSource = false;
+    const facts = readSessionRowModelFacts(
       {
         ...state,
         entry,
@@ -91,15 +160,23 @@ export function createSessionRowModelFactsReader(params: {
         agentId,
         preparedRuntimeOwnership,
         preparedAcpMeta,
-        preparedModelMetadata: readPreparedGatewayModelMetadata(state.cfg),
+        preparedModelMetadata:
+          batch?.preparedModelMetadata ?? readPreparedGatewayModelMetadata(state.cfg),
         runtimeResolution,
         source: {
           entry: row.storedEntry,
-          readSourceEntry: (sourceKey) => params.readSourceEntry(row, sourceKey, metadataPrepared),
+          readSourceEntry: (sourceKey) => {
+            readParentSource = true;
+            return params.readSourceEntry(row, sourceKey, metadataPrepared);
+          },
         },
       },
       "search",
     );
+    if (signature !== undefined && !readParentSource) {
+      batch!.bySignature.set(signature, facts);
+    }
+    return facts;
   };
   return {
     modelFacts: read,
@@ -110,7 +187,7 @@ export function createSessionRowModelFactsReader(params: {
       const dependencies = [
         state.cfg,
         state.modelCatalog,
-        state.rowContext,
+        state.rowContext.subagentRuns.revision,
         readPreparedGatewayModelMetadata(state.cfg),
         registry,
         registry && getProviderRegistryIndex(registry.providers),
@@ -131,7 +208,6 @@ export function createSessionRowModelFactsReader(params: {
   };
 }
 
-/** Exact descriptions use the projection's custody and materialization owners in one frame. */
 export function createSessionRowDescriptionReader(owner: {
   runInOwner: <T>(consume: () => T) => T;
   prepare: () => boolean;
@@ -169,7 +245,6 @@ export function createSessionRowDescriptionReader(owner: {
         owner.materializePrivate(row, repositoryWorkspace);
       } else {
         if (row && (owner.dirty.has(records.identity(row)) || !row.materialized)) {
-          // Keyed reads refresh only their owner; unrelated bulk work never gates a response.
           owner.refresh([records.identity(row)]);
           row = owner.lookup(query);
         }
@@ -190,7 +265,6 @@ export function createSessionRowDescriptionReader(owner: {
   };
 }
 
-/** Keyed and worker-prepared refreshes share the same bounded materialization slice. */
 export function createSessionRowMaterializer(owner: {
   isActive: () => boolean;
   rows: ReadonlyMap<string, records.Row>;
@@ -243,8 +317,6 @@ export function createSessionRowMaterializer(owner: {
           row.pendingDatabaseFacts = undefined;
           row.retainedDatabaseFacts = preparedFacts;
           owner.dirty.delete(id);
-          // A bulk slice may finish an exact read's accepted archive row. Keep its
-          // residency under the archive owner's pins and bounded cache either way.
           if (accepted && records.ready(row) && row.entry.archivedAt !== undefined) {
             owner.retainArchived(row);
           }
@@ -297,7 +369,6 @@ export function createSessionRowMaterializer(owner: {
             row.runtimeOwnershipDependencies = databaseFacts.runtimeOwnershipDependencies;
           }
           if (row && !row.materialized && !options.materializeCold) {
-            // Prepare selection facts for the roster, but enrich only requested rows.
             if (!isColdArchivedSessionRow(row)) {
               row.retainedDatabaseFacts = databaseFacts;
             }
@@ -315,7 +386,6 @@ export function createSessionRowMaterializer(owner: {
   };
 }
 
-/** Resident rows consume committed metadata; optional transcript work has a separate budget. */
 export function readResidentSessionRow(
   params: {
     row: records.Row & { entry: NonNullable<records.Row["entry"]> };
@@ -364,7 +434,6 @@ export function readResidentSessionRow(
       store: prepared?.entries ?? {},
       storePath: row.storeTarget.storePath,
       storeAgentId: row.storeTarget.agentId,
-      // Cache stored fallback facts independently of the live activity chosen at presentation.
       active: prepared ? undefined : false,
       activeModel: prepared ? undefined : (row.fallbackModel ?? null),
       terminalModel: prepared ? (prepared.terminalModel ?? null) : undefined,
@@ -406,7 +475,6 @@ export function readResidentSessionRow(
       ? new Set(members)
       : row.membership;
   const materialized = materializeSessionRowIfChanged(row, inputs, membership, params.revisions);
-  // Row preparation may populate the metadata used by automatic utility policy.
   let activitySummaryEnabled: boolean | undefined;
   if (row.entry.sessionId && !row.entry.initializationPending) {
     const defaults =
@@ -465,12 +533,10 @@ export function readSessionRowEntry(row: records.Row) {
     return facts.entry;
   }
 
-  // Durable reads reenter the existing worker preparation owner after invalidation.
   const { key, agentId, storeTarget } = row;
   throw new SessionRowFactsPending([{ key, agentId, storePath: storeTarget.storePath }]);
 }
 
-/** Bind discovery and resident identity reads to the projection's current owner. */
 export function createSessionRowLookup(owner: {
   assertCurrent: () => void;
   state: () => {
@@ -523,8 +589,6 @@ export function createSessionRowLookup(owner: {
           return null;
         }
         const entry = row.storedEntry;
-        // Committed display metadata stays readable while native/runtime facts are dirty.
-        // Unknown metadata and private actors retain exact preparation and its custody.
         if (!entry || row.sharingEntry !== entry || row.unresolvedDatabaseFacts) {
           return undefined;
         }
@@ -534,7 +598,8 @@ export function createSessionRowLookup(owner: {
           sessionKey: row.key,
           agentId: row.agentId,
           title,
-          derivedTitle: deriveSessionTitle(entry, undefined, title),
+          derivedTitle:
+            deriveSessionTitle(entry, undefined, title) ?? row.fallbackTitle ?? undefined,
           kind: resolveGatewaySessionKind(row.key, entry),
           channel:
             projectSessionDeliveryFields(entry.delivery).channel ?? parseGroupKey(row.key)?.channel,
@@ -570,7 +635,6 @@ export function createSessionRowLookup(owner: {
     },
     capture(query: records.Lookup) {
       const row = owner.lookup(query);
-      // Published entries need no acquisition state; pending categories keep their identity.
       if (!row || row.entry || row.storedEntry === undefined || row.unresolvedDatabaseFacts) {
         return row;
       }
@@ -592,7 +656,6 @@ export function createSessionRowLookup(owner: {
   };
 }
 
-/** Resident identities use indexes; private identities remain exact process-local reads. */
 function findSessionRowById(
   query: { sessionId: string; agentId?: string; storePath?: string; federated?: boolean },
   owner: {
@@ -628,8 +691,6 @@ function findSessionRowById(
   if (!query.federated) {
     return candidates;
   }
-  // Select each key's physical winner before matching its ID. A shadowed row
-  // must not resurrect an old run mapping that the combined store would hide.
   const selected = [...new Set(candidates.map((row) => row.key))].flatMap((key) => {
     const paths = owner.scope.select(query).paths;
     const row = records.first(
@@ -640,7 +701,6 @@ function findSessionRowById(
     );
     return row?.entry?.sessionId === query.sessionId ? [row] : [];
   });
-  // Private identities stay in the memory owner and never enter the resident index.
   const privateStores = memory
     ? [{ agentId: memory.agentId, storePath: memory.path }]
     : memorySessionActorOwners
@@ -682,7 +742,6 @@ export function lookupSessionRow(
         return row;
       }
     } else if (candidates) {
-      // Physical duplicates (including sentinels) retain the topology's store precedence.
       for (const storePath of paths ?? stores.keys()) {
         for (const id of candidates) {
           const row = rows.get(id);

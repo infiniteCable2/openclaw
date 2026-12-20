@@ -29,7 +29,6 @@ function orderAttachments(
   return attachments;
 }
 
-/** Selects attachments for a media-understanding capability under configured ordering limits. */
 export function selectAttachments(params: {
   capability: MediaUnderstandingCapability;
   attachments: MediaAttachment[];

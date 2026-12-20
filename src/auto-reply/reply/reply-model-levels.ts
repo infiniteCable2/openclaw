@@ -22,7 +22,6 @@ export type ReplyModelLevelResolver = (
 export function createReplyModelLevelResolver(params: {
   selection: {
     provider: string;
-    /** Undefined with no model: defaults resolve to off. */
     model: string | undefined;
     agentRuntime?: string | null;
     thinkLevel?: ThinkLevel;
@@ -40,48 +39,64 @@ export function createReplyModelLevelResolver(params: {
   >;
 }): ReplyModelLevelResolver {
   const { selection, modelState, abortSignal } = params;
-  const resolveLevels = createLazyPromise(
-    async () => {
-      assertReplyPreprocessingActive(params);
-      const { provider, model, agentRuntime } = selection;
-      const modelSelection = model ? { provider, model } : undefined;
-      const resolvedThinkLevel =
-        selection.thinkLevel ??
-        (await racePromiseWithAbortSignal(
-          modelState.resolveDefaultThinkingLevel(
-            modelSelection && { ...modelSelection, agentRuntime },
-          ),
-          abortSignal,
-        ));
-      // Shared catalog discovery may continue, but the canceled reply cannot use it.
-      assertReplyPreprocessingActive(params);
-      const resolvedReasoningLevel =
-        !selection.reasoningExplicit &&
-        selection.reasoningLevel === "off" &&
-        resolvedThinkLevel === "off" &&
-        !selection.thinkingExplicit
-          ? await racePromiseWithAbortSignal(
-              modelState.resolveDefaultReasoningLevel(modelSelection),
-              abortSignal,
-            )
-          : selection.reasoningLevel;
-      return {
-        resolvedThinkLevel,
-        resolvedReasoningLevel,
-        thinkingExplicit: selection.thinkingExplicit,
-      };
-    },
-    { cacheRejections: true },
-  );
-  return async () => {
+  const createResolver = (preparedModelProfile?: PreparedCandidateModelProfile) =>
+    createLazyPromise(
+      async () => {
+        assertReplyPreprocessingActive(params);
+        const { provider, model, agentRuntime } = selection;
+        const modelSelection = model ? { provider, model, agentRuntime } : undefined;
+        const preparedDefault =
+          selection.thinkLevel === undefined && modelSelection && preparedModelProfile
+            ? await racePromiseWithAbortSignal(
+                modelState.resolvePreparedThinkingDefault(modelSelection, preparedModelProfile),
+                abortSignal,
+              )
+            : undefined;
+        const resolvedThinkLevel =
+          selection.thinkLevel ??
+          preparedDefault?.level ??
+          (await racePromiseWithAbortSignal(
+            modelState.resolveDefaultThinkingLevel(modelSelection),
+            abortSignal,
+          ));
+        assertReplyPreprocessingActive(params);
+        const resolvedReasoningLevel =
+          !selection.reasoningExplicit &&
+          selection.reasoningLevel === "off" &&
+          resolvedThinkLevel === "off" &&
+          !selection.thinkingExplicit
+            ? await racePromiseWithAbortSignal(
+                modelState.resolveDefaultReasoningLevel(modelSelection),
+                abortSignal,
+              )
+            : selection.reasoningLevel;
+        return {
+          resolvedThinkLevel,
+          resolvedReasoningLevel,
+          thinkingExplicit: selection.thinkingExplicit,
+          ...(preparedDefault && {
+            preparedModelProfile: preparedDefault.preparedModelProfile,
+            preparedThinkingCatalog: preparedDefault.preparedThinkingCatalog,
+          }),
+        };
+      },
+      { cacheRejections: true },
+    );
+  const resolvers = new Map<
+    PreparedCandidateModelProfile | undefined,
+    ReturnType<typeof createResolver>
+  >();
+  return async (preparedModelProfile) => {
     assertReplyPreprocessingActive(params);
+    const resolveLevels =
+      resolvers.get(preparedModelProfile) ?? createResolver(preparedModelProfile);
+    resolvers.set(preparedModelProfile, resolveLevels);
     const levels = await resolveLevels();
     assertReplyPreprocessingActive(params);
     return levels;
   };
 }
 
-/** Recompute model defaults for a primary probe while retaining explicit turn/session levels. */
 export async function createReplyProbeModelLevelResolver(params: {
   modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
   abortSignal?: AbortSignal;

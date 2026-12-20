@@ -20,11 +20,9 @@ type NodeIdentityMetadata = {
   remoteIp?: string;
 };
 
-/** Node record returned by gateway node-list endpoints. */
 export type NodeListNode = NodeIdentityMetadata & {
   clientId?: string;
   clientMode?: string;
-  /** This node host runs from the Gateway's own canonical node-host installation. */
   gatewayLocal?: boolean;
   deviceFamily?: string;
   modelIdentifier?: string;
@@ -32,7 +30,6 @@ export type NodeListNode = NodeIdentityMetadata & {
   caps?: string[];
   commands?: string[];
   computerUse?: ComputerUseCapabilityDescriptor;
-  /** Node has explicitly enabled session hosting; live slots own current capacity. */
   sessionHost?: boolean;
   workerHost?: { deviceFolders?: true; requesterProcessStop?: boolean };
   workerSlots?: WorkerSlotSummary;
@@ -61,7 +58,6 @@ export type NodeListNode = NodeIdentityMetadata & {
   approvedAtMs?: number;
 };
 
-/** Pending pairing/access request shown to operators. */
 export type PendingRequest = NodeIdentityMetadata & {
   requestId: string;
   ts: number;
@@ -69,7 +65,6 @@ export type PendingRequest = NodeIdentityMetadata & {
   requiredApproveScopes?: Array<"operator.pairing" | "operator.write" | "operator.admin">;
 };
 
-/** Persisted paired node entry with permission metadata. */
 export type PairedNode = NodeIdentityMetadata & {
   commands?: string[];
   permissions?: Record<string, boolean>;
@@ -80,7 +75,6 @@ export type PairedNode = NodeIdentityMetadata & {
   lastSeenReason?: string;
 };
 
-/** Combined pairing list result used by CLI/UI node approval surfaces. */
 export type PairingList = {
   pending: PendingRequest[];
   paired: PairedNode[];

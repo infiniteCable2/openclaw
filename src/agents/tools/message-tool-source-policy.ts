@@ -22,7 +22,6 @@ export function resolveSourceReplySinkDeliveryMode(
   provider: string | undefined,
   configuredMode: SourceReplyDeliveryMode | undefined,
 ): SourceReplyDeliveryMode | undefined {
-  // Internal tool sends use the private sink; the run's final answer stays automatic.
   return normalizeMessageChannel(provider) === INTERNAL_MESSAGE_CHANNEL
     ? "message_tool_only"
     : configuredMode;
@@ -35,7 +34,6 @@ function sourceReplyPolicyError(message: string): MessageActionDeniedError {
     "message-source-reply:current-conversation",
   );
 }
-// Content uses normal outbound validation; routing stays bound to the source.
 const SOURCE_REPLY_ONLY_ARG_NAMES = new Set([
   "action",
   "channel",
@@ -57,7 +55,6 @@ const SOURCE_REPLY_ONLY_ARG_NAMES = new Set([
 ]);
 
 export function enforceSourceReplyOnlyTextDirectives(args: Record<string, unknown>): void {
-  // Preserve Markdown indentation when checking sanitizer-assembled reply/audio directives.
   const text = readToolStringParam(args, "message", { trim: false });
   const caption = readToolStringParam(args, "caption", { trim: false }) ?? "";
   const message = normalizeEscapedLineBreaksForVisibleText(text?.trim() ? text : caption);
@@ -67,7 +64,6 @@ export function enforceSourceReplyOnlyTextDirectives(args: Record<string, unknow
     withoutCitationMarkers,
     stripPlainTextToolCallBlocks(withoutCitationMarkers),
   ])) {
-    // Match outbound preparation before media extraction can hide reply/audio tags in URLs.
     const directives = parseInlineDirectives(normalized);
     if (directives.hasReplyTag || directives.audioAsVoice) {
       throw sourceReplyPolicyError("Completion source replies cannot use reply/audio directives.");
@@ -75,8 +71,6 @@ export function enforceSourceReplyOnlyTextDirectives(args: Record<string, unknow
   }
 }
 
-// A live channel turn grants delegated use of that provider account, not a
-// model-selected sibling account. Keep cross-provider and source-less routing intact.
 export function enforceTrustedTurnExplicitAccount(params: {
   explicitAccountId?: string;
   selectedChannels: Array<string | undefined>;

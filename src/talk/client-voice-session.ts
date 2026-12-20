@@ -1,4 +1,3 @@
-/** Durable per-agent voice-call records for Talk continuity and mutation evidence. */
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { resolveAgentConversationMode } from "../config/agent-conversation-mode.js";
 import { startConversationKnowledgePublication } from "../config/sessions/conversation-publication-reconcile.js";
@@ -94,7 +93,6 @@ async function closeVoiceSessionOperationOwner(
             closed = await closeClientVoiceSessionInternal({ ...params, writer });
           },
         );
-        // A joined recovery close may skip a resumed call; explicit closes need their own barrier.
         if (closed === undefined && params.staleBefore === undefined) {
           return await closeVoiceSessionOperationOwner(params, writer);
         }
@@ -112,7 +110,6 @@ async function recordClientVoiceToolEffect(event: TrustedToolExecutionEvent): Pr
     return;
   }
   const { binding, source } = owner;
-  // Capture the source and enqueue synchronously, before run.completed can retire its binding.
   try {
     await runWithClientVoiceRunSettlement(owner, () =>
       withClientVoiceSessionSettlement(
@@ -133,7 +130,6 @@ async function recordClientVoiceToolEffect(event: TrustedToolExecutionEvent): Pr
 
 function runWithClientVoiceRunSettlement<T>(owner: ClientVoiceRun, run: () => T): T {
   const capture = () => captureClientVoiceSessionSettlement(owner.source.settlementContext);
-  // The child admits the asynchronous operation before releasing its synchronous grant.
   const settlement = owner.settlement?.run(capture) ?? capture();
   try {
     return settlement.run(run);
@@ -174,7 +170,6 @@ function ensureToolEffectSubscription(): void {
         return;
       }
       const owner = voiceSessionByRunId.get(event.runId);
-      // Root-backed runs include queued and yielded work beyond diagnostic completion.
       if (!owner || owner.settlement) {
         return;
       }
@@ -186,7 +181,6 @@ function ensureToolEffectSubscription(): void {
 
 export { createOrResumeClientVoiceSession } from "./client-voice-session-create.js";
 
-/** Correlate a consult run with its open call for voice identity and mutation evidence. */
 export async function registerClientVoiceConsultRun(
   input: ClientVoiceSessionMutationAuthority & {
     agentId: string;
@@ -231,7 +225,6 @@ export async function registerClientVoiceConsultRun(
           };
           const publish = (record: ClientVoiceSessionRecord | undefined) => {
             const source = writer.source;
-            // A queued replay still commits, but cannot revive its retired run owner.
             const retired = sameBinding && previous.retired;
             let owner = retired ? undefined : voiceSessionByRunId.get(params.runId);
             if (!retired && !matchesClientVoiceRunSource(owner, params, source)) {
@@ -254,7 +247,6 @@ export async function registerClientVoiceConsultRun(
                 retireClientVoiceRun(params.runId, published, reason === "settled"),
               );
             }
-            // Replays re-arm a closed call's digest without replacing its accepted owner.
             if (record?.status === "closed" && params.config) {
               mutationDigestDeliveryOwner.record({
                 agentId: params.agentId,
@@ -271,11 +263,9 @@ export async function registerClientVoiceConsultRun(
                 retireClientVoiceRun(params.runId, owner);
               }
             };
-            // Publish cleanup with the binding, before resource release can suspend.
             params.onRegistered?.(release);
             return release;
           };
-          // Standalone guards stay in the captured writer's admission checks.
           return params.requester || params.source
             ? mutateAuthorizedClientVoiceSession(params, writer, () => mutation, publish)
             : writer.mutate(mutation, publish);
@@ -298,7 +288,6 @@ export async function registerClientVoiceConsultRun(
   );
 }
 
-/** Return the open voice-call binding for one executing run. */
 export function resolveClientVoiceRunBinding(runId?: string): ClientVoiceRunBinding | undefined {
   return runId ? voiceSessionByRunId.get(runId)?.binding : undefined;
 }
@@ -325,7 +314,6 @@ function appendVoiceTranscript(
   },
   retainedWriter?: ClientVoiceSessionWriter,
 ): Promise<void> {
-  // Normalize before admission so the queued task retains only bounded text.
   const normalized = {
     ...params,
     sessionTarget: { ...params.sessionTarget },
@@ -518,7 +506,6 @@ function appendVoiceTranscript(
               (transcriptStore.agentId || transcriptStore.shared) &&
               transcriptStore.path === writer.options.path;
             if (sharesVoiceStore) {
-              // Entry preparation and failure reservation share their authoritative transaction.
               const prepared = await writer.mutate(
                 { ...reservation, transcriptSessionKey: sessionTarget.sessionKey },
                 (record, entry) => ({ record, entry }),
@@ -534,7 +521,6 @@ function appendVoiceTranscript(
                 true,
               );
             } else {
-              // Custom transcripts keep their separately selected durable source.
               let physicalSource: DatabasePathIdentity | undefined;
               await withSessionEntryReadOnlyInWorker(
                 sessionTarget,
@@ -602,7 +588,6 @@ function appendVoiceTranscript(
   })();
 }
 
-/** Append one finalized client-owned transcript item idempotently. */
 export function appendClientVoiceTranscript(
   params: Omit<Parameters<typeof appendVoiceTranscript>[0], "origin">,
   retainedWriter?: ClientVoiceSessionWriter,
@@ -610,7 +595,6 @@ export function appendClientVoiceTranscript(
   return appendVoiceTranscript({ ...params, origin: "client" }, retainedWriter);
 }
 
-/** Wait for the accepted transcript/effect prefix without closing the logical call. */
 export async function flushClientVoiceSessionWrites(
   params: {
     agentId: string;
@@ -618,7 +602,6 @@ export async function flushClientVoiceSessionWrites(
   },
   retainedWriter?: ClientVoiceSessionWriter | null,
 ): Promise<void> {
-  // Failed source admission may join accepted transcripts, never recapture a writer.
   if (retainedWriter === null) {
     await voiceSessionOperations.flush(operationKey(params.agentId, params.voiceSessionId));
     return;
@@ -627,7 +610,6 @@ export async function flushClientVoiceSessionWrites(
   const resources = retainedWriter ? [] : [writer];
   await withClientVoiceSessionResources(resources, async () => {
     await voiceSessionOperations.flush(operationKey(params.agentId, params.voiceSessionId));
-    // Join the accepted agent-writer prefix, including synchronous diagnostic producers.
     await runOpenClawAgentWriteAdmission(writer.options, async () => {
       await writer.prepare();
       writer.assertCurrent();
@@ -635,7 +617,6 @@ export async function flushClientVoiceSessionWrites(
   });
 }
 
-/** Append one finalized relay-owned transcript item idempotently. */
 export function appendRelayVoiceTranscript(
   params: Omit<Parameters<typeof appendVoiceTranscript>[0], "origin">,
   retainedWriter?: ClientVoiceSessionWriter,
@@ -675,7 +656,6 @@ async function closeClientVoiceSessionInternal(params: {
   if (!closed) {
     return false;
   }
-  // Channel delivery is best-effort and must never delay this durable boundary.
   mutationDigestDeliveryOwner.record({
     agentId: params.agentId,
     voiceSessionId: params.voiceSessionId,
@@ -684,7 +664,6 @@ async function closeClientVoiceSessionInternal(params: {
   return true;
 }
 
-/** Close a logical voice call after its accepted transcript prefix is durable. */
 export async function closeClientVoiceSession(
   params: {
     agentId: string;
@@ -705,10 +684,6 @@ export async function closeClientVoiceSession(
   );
 }
 
-/**
- * Terminally close a relay call after its bounded append retries settle.
- * Relays have no payload replay owner after teardown, so unresolved hashes remain as audit state.
- */
 export async function closeRelayVoiceSessionRecord(
   params: {
     agentId: string;

@@ -120,7 +120,6 @@ export function captureGoECallerAuthority(
   };
 }
 
-/** Capture the original caller before the node connection becomes the event producer. */
 export async function captureNodeSystemRunEventSource(
   input: Pick<GatewayRequestHandlerOptions, "client" | "context" | "hasCurrentClientAuthority">,
   sessionKey: string,

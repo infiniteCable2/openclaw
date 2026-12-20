@@ -59,7 +59,6 @@ export class SessionSharingAuthorityUnknownError extends Error {
   }
 }
 
-/** ID selection cannot pass a worker commit whose identity facts are not yet published. */
 export function isSessionIdSelectionPublished(params: {
   databaseIdentity: string;
   sessionId: string;
@@ -93,7 +92,6 @@ export function isSessionIdSelectionPublished(params: {
   return true;
 }
 
-/** A fresh snapshot cannot settle a write whose outcome the authority owner lost. */
 export function markSessionSharingAuthorityUnknown(
   database: SessionEntryCacheDatabase | string,
   sessionKey: string,
@@ -129,7 +127,6 @@ export function stageSessionSharingPublication(
       const predicate = read.predicate;
       const postimage =
         predicate && change && projectSessionEntryPredicateChange(predicate, change);
-      // A known partial assignment may leave this reader's selected metadata unchanged.
       if (predicate && (!postimage || !predicate.matches(postimage))) {
         predicate.pending.add(token);
       }
@@ -204,7 +201,6 @@ export function recordCommittedSessionMetadataPublication(
   recordCommittedSessionEntryPublication(database, sessionKey);
 }
 
-/** Commit receipts remain current only until their stored fields are superseded. */
 export function readCurrentSessionEntryProjection(
   owner: PendingSessionEntryPublication,
   replacement: SessionEntryReplacementPublication | undefined,
@@ -234,16 +230,10 @@ function prepareSessionEntryReplacementChanges(
     entries: snapshot(replacement.current, true),
     fullEntries: replacement.fullEntries && snapshot(replacement.fullEntries, true),
     actorPostimages: replacement.actorPostimages && snapshot(replacement.actorPostimages),
-    sharing: new Map(
-      [...replacement.current]
-        .filter(([key]) => current(key))
-        .map(([key, entry]) => [key, projectSessionSharingEntry(entry)]),
-    ),
     projection: replacement.projection && snapshot(replacement.projection),
   };
 }
 
-/** Capture acknowledged facts while their existing publication owner keeps delivery current. */
 export function prepareSessionEntryPublicationFacts(params: {
   replacement: SessionEntryReplacementPublication | undefined;
   owner: PendingSessionEntryPublication;
@@ -266,7 +256,6 @@ export function prepareSessionEntryPublicationFacts(params: {
       const metadata = replacement?.unavailableParticipantKeys?.includes(key)
         ? replacement.current.get(key)
         : undefined;
-      // Missing participant display cannot erase acknowledged identity or certify an empty row.
       return metadata
         ? {
             entry: undefined,
@@ -280,7 +269,6 @@ export function prepareSessionEntryPublicationFacts(params: {
       : undefined;
     return {
       entry,
-      sharing: prepared?.sharing?.get(key),
       fullEntry: prepared?.fullEntries?.get(key),
       actorPostimage: prepared?.actorPostimages?.get(key),
       projection,
@@ -305,7 +293,6 @@ export function publishRetainedSessionEntryChange(
     publishRetainedSessionEntryPredicate(read, metadataEntry, known, { fullEntry });
     recordAcquiringSessionEntry(read.acquisition, entry, previousIdentity);
     if (read.acquisition && membership) {
-      // A complete actor postimage supersedes older deltas and an in-flight read's membership.
       read.acquisition.membershipPostimage = membership;
       read.acquisition.memberAccessPostimage = memberAccess;
       read.acquisition.memberAccess = {};
@@ -329,7 +316,6 @@ export function publishRetainedSessionEntryChange(
   }
 }
 
-/** The existing entry writer advances retained facts before any commit observer can reenter. */
 export function retainPreparedSessionSharingFacts(params: SessionSharingRetentionRequest) {
   const { sessionKey } = params;
   const key = `${params.databaseIdentity}\0${sessionKey}`;
@@ -370,8 +356,6 @@ export function retainPreparedSessionSharingFacts(params: SessionSharingRetentio
           )) ||
           publication.membershipInvalidated.has(sessionKey)),
     );
-  // Unchanged identity and settings remain usable during unrelated metadata writes.
-  // prepareRead still joins publications; pending policy changes cannot donate old grants.
   const generationPending = (settings = false) =>
     read.pending.size > 0 ||
     [...(pendingSessionEntryPublications.get(key) ?? [])].some((publication) => {
@@ -407,7 +391,6 @@ export function retainPreparedSessionSharingFacts(params: SessionSharingRetentio
       }
       const entryPostimage = publication.entryPostimages?.get(sessionKey);
       if (read.predicate && entryPostimage) {
-        // These fields are unchanged whether the pending transaction commits or rolls back.
         try {
           const postimage = projectSessionEntryPredicatePostimage(
             read.predicate,
@@ -439,7 +422,6 @@ export function retainPreparedSessionSharingFacts(params: SessionSharingRetentio
   return {
     hasPendingPublication: predicatePending,
     prepareRead: (): Promise<void> | undefined => {
-      // Publication begins only after writer admission; queued writers cannot block their owner.
       const completions = [...(pendingSessionEntryPublications.get(key) ?? [])].flatMap(
         (publication) =>
           !publication.settled && !publication.superseded.has(sessionKey)
@@ -528,7 +510,6 @@ export function retainPreparedSessionSharingFacts(params: SessionSharingRetentio
   };
 }
 
-/** Exact reader consumers acknowledge refreshes before releasing their physical source. */
 export function retainPreparedSessionEntryPredicate(params: {
   databaseIdentity: string;
   sessionKey: string;
@@ -587,7 +568,6 @@ export function retainPreparedSessionEntryPredicate(params: {
     },
     release: () => {
       active = false;
-      // Released guards may outlive their operation in captured authority callbacks.
       originalEntry = undefined;
       matches = undefined;
       predicate.entry = undefined;
@@ -596,7 +576,6 @@ export function retainPreparedSessionEntryPredicate(params: {
   };
 }
 
-/** Generation custody shares the entry publication owner, independently of membership. */
 export function retainPreparedSessionGenerationFacts(params: {
   databaseIdentity: string;
   sessionKey: string;
@@ -667,7 +646,6 @@ function readSessionEntryCreationReceipt(
   if (!creation) {
     return undefined;
   }
-  // Receipt provenance lasts for the operation; effect owners still validate live authority.
   return receipt?.committed &&
     receipt.creation === creation &&
     receipt.databaseIdentity === readSessionEntryCreationIdentity(creation) &&
@@ -684,7 +662,6 @@ export function readSessionEntryCreationTransition(
   return receipt?.kind === "placeholder" ? receipt.placeholder : undefined;
 }
 
-/** Full-row creation is authoritative only from the bound writer's settled COMMIT receipt. */
 export function readSessionEntryCreatedEntry(
   change: SessionRowChange,
   operation: SessionEntryCreationOperation,
@@ -693,7 +670,6 @@ export function readSessionEntryCreatedEntry(
   return receipt?.kind === "entry" ? receipt.entry : undefined;
 }
 
-/** Private owner metadata follows the original event object without changing its public fields. */
 export function isPreparedSessionSharingChange(change: SessionRowChange): boolean {
   const record = preparedSharingChanges.changes.get(change);
   return record !== undefined && record.kind !== "source";
@@ -704,7 +680,6 @@ export function readPreparedSessionSharingChange(change: object) {
   return record && "sharingChange" in record ? record.sharingChange : undefined;
 }
 
-/** Physical publication facts are captured by the writer, never resolved by observers. */
 export function readPreparedSessionEntryPublicationSource(change: object) {
   const record = preparedSharingChanges.changes.get(sessionRowChangeSource(change));
   const source = record?.kind === "metadata" ? record.prepared.source : undefined;
@@ -714,7 +689,6 @@ export function readPreparedSessionEntryPublicationSource(change: object) {
   };
 }
 
-/** Commit metadata follows the same original row or identity event through preparation. */
 export function readPreparedSessionEntryChange(change: object, sessionKey: string) {
   const record = preparedSharingChanges.changes.get(change);
   if (record?.kind !== "metadata") {
@@ -723,7 +697,6 @@ export function readPreparedSessionEntryChange(change: object, sessionKey: strin
   const { prepared } = record;
   const current = record.readCurrent?.(sessionKey);
   const entry = record.readCurrent ? current?.entry : prepared.entries.get(sessionKey);
-  // A withheld postimage must still identify the store that committed the change.
   return {
     source: prepared.source,
     entry,
@@ -731,10 +704,7 @@ export function readPreparedSessionEntryChange(change: object, sessionKey: strin
     actorPostimage: record.readCurrent
       ? current?.actorPostimage
       : prepared.actorPostimages?.get(sessionKey),
-    sharing: record.readCurrent
-      ? (current?.sharing ?? (current?.entry && projectSessionSharingEntry(current.entry)))
-      : (prepared.sharing?.get(sessionKey) ??
-        (entry ? projectSessionSharingEntry(entry) : undefined)),
+    sharing: record.readCurrent ? current?.sharing : prepared.sharing?.get(sessionKey),
     projection: record.readCurrent ? current?.projection : prepared.projection?.get(sessionKey),
   };
 }

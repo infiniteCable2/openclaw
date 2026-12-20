@@ -3,7 +3,6 @@ import { crc32, deflate, deflateSync } from "node:zlib";
 
 const deflateAsync = promisify(deflate);
 
-/** Keep chunk parts separate so final assembly copies compressed data only once. */
 function pngChunkParts(type: string, data: Buffer): Buffer[] {
   const header = Buffer.alloc(8);
   header.writeUInt32BE(data.length, 0);
@@ -13,10 +12,6 @@ function pngChunkParts(type: string, data: Buffer): Buffer[] {
   return [header, data, crcBuf];
 }
 
-/**
- * Writes one RGBA pixel into a width-strided buffer.
- * Out-of-bounds coordinates are ignored so fixture drawing code can clip shapes cheaply.
- */
 export function fillPixel(
   buf: Buffer,
   x: number,
@@ -55,7 +50,6 @@ function buildScanlines(buffer: Buffer, width: number, height: number, channels:
   const raw = Buffer.alloc((stride + 1) * height);
   for (let row = 0; row < height; row += 1) {
     const rawOffset = row * (stride + 1);
-    // Each scanline starts with PNG filter byte 0 so raw RGB/RGBA rows stay literal.
     raw[rawOffset] = 0;
     buffer.copy(raw, rawOffset + 1, row * stride, row * stride + stride);
   }
@@ -67,8 +61,8 @@ function assemblePng(compressed: Buffer, width: number, height: number, channels
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = channels === 4 ? 6 : 2; // color type RGB/RGBA
+  ihdr[8] = 8;
+  ihdr[9] = channels === 4 ? 6 : 2;
 
   return Buffer.concat([
     signature,
@@ -78,12 +72,10 @@ function assemblePng(compressed: Buffer, width: number, height: number, channels
   ]);
 }
 
-/** Encodes tightly packed RGB bytes (`width * height * 3`) as a PNG image. */
 export function encodePngRgb(buffer: Buffer, width: number, height: number): Buffer {
   return assemblePng(deflateSync(buildScanlines(buffer, width, height, 3)), width, height, 3);
 }
 
-/** Encodes tightly packed RGBA bytes (`width * height * 4`) as a PNG image. */
 export function encodePngRgba(buffer: Buffer, width: number, height: number): Buffer {
   return assemblePng(deflateSync(buildScanlines(buffer, width, height, 4)), width, height, 4);
 }

@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeUsage } from "../../agents/usage.js";
+import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
 import {
   encodeSqliteStringSet,
   iterateSqliteQuerySync,
   sqliteStringSetEntries,
+  createSqliteQueryCache,
 } from "../../infra/kysely-sync.js";
+import { LruCache } from "../../infra/lru-cache.js";
+import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import type { AssistantMessage } from "../../llm/types.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
@@ -38,6 +42,7 @@ import { hasSettledTranscriptAssistant } from "./session-transcript-report-polic
 import {
   readTranscriptReportNavigation,
   readTranscriptReportEvent,
+  readUnconditionalReportParent,
 } from "./session-transcript-report-read.js";
 import { applyAssistantDeliveryDirectives } from "./transcript-assistant-delivery.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
@@ -148,6 +153,8 @@ function latestCustomReport(
   branch: ReturnType<typeof readReportBranch>,
   customTypes: readonly string[],
   receipt?: TranscriptReportReceiptSelection,
+  runId?: string,
+  generation?: string | null,
 ): CustomMessageReport | undefined {
   for (const entry of branch.path.toReversed()) {
     if (
@@ -157,7 +164,20 @@ function latestCustomReport(
     ) {
       continue;
     }
+    const ids = generation && runId ? reportRunIds(database.db) : undefined;
+    const key = ids && JSON.stringify([sessionId, generation, entry.seq]);
+    const known = key ? ids?.get(key) : undefined;
+    if (known !== undefined && known !== runId) {
+      continue;
+    }
     const record = readReportEvent(database, sessionId, entry.seq);
+    const stored = asOptionalRecord(record?.details)?.runId;
+    if (key && key.length <= 1024 && typeof stored === "string" && stored.length <= 256) {
+      ids?.set(key, stored);
+    }
+    if (runId && runId !== stored) {
+      continue;
+    }
     if (record && (!receipt || matchesReportReceipt(record.details, receipt))) {
       return { customType: entry.customType, content: record.content, details: record.details };
     }
@@ -255,12 +275,28 @@ export function reparentTranscriptReportBatchEntry(
   event.parentId = appendParentId;
   return { kind: "custom", eventJson: JSON.stringify(event), eventId: event.id };
 }
+const reportRunIds = createSqliteQueryCache((db) => {
+  const ids = new LruCache<string>(4096);
+  registerNodeSqliteDisposeCallback(sqlPublicationAnchor(db), () => ids.clear());
+  return ids;
+});
 
 export function prepareTranscriptReportSelection(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
   selection: TranscriptReportSelection,
+  generation?: string | null,
 ): PreparedTranscriptReport {
+  if (
+    selection.kind === "custom" &&
+    selection.customTypes.length === 0 &&
+    !selection.suppressWhenAssistantRun
+  ) {
+    const appendParentId = readUnconditionalReportParent(database, resolved.sessionId);
+    if (appendParentId !== undefined) {
+      return { appendParentId, suppressed: false, latest: undefined };
+    }
+  }
   const branch = readReportBranch(database, resolved.sessionId);
   const suppressed =
     selection.kind === "assistant"
@@ -285,6 +321,8 @@ export function prepareTranscriptReportSelection(
             branch,
             selection.customTypes,
             selection.receipt,
+            selection.customRunId,
+            generation,
           )
         : undefined,
   };
@@ -321,7 +359,6 @@ export function appendSessionTranscriptReportInTransaction(
   }
 }
 
-/** The producer has settled; only its committed answer may replace the buffered fallback. */
 export function appendAbortedSessionTranscriptPartialInTransaction(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
@@ -350,7 +387,6 @@ export function appendAbortedSessionTranscriptPartialInTransaction(
   ) {
     return { skipped: true };
   }
-  // Deferred Gateway settlement has no model writer context; recheck durable custody here.
   if (entry.activeWriterRunId !== undefined && entry.activeWriterRunId !== partial.runId) {
     throw new SessionTranscriptWriterClaimReboundError();
   }
@@ -372,7 +408,6 @@ export function appendAbortedSessionTranscriptPartialInTransaction(
     throw new Error("Aborted assistant partial was not appended");
   }
   if (append.appended) {
-    // Appending can update transcript-owned entry fields; retain the authoritative row.
     const current = readSessionEntryRow(database, resolved.sessionKey)?.entry;
     if (!current || current.sessionId !== resolved.sessionId) {
       throw new SessionTranscriptWriterClaimReboundError();
@@ -382,7 +417,6 @@ export function appendAbortedSessionTranscriptPartialInTransaction(
       resolved.sessionKey,
       {
         ...current,
-        // The fallback and its unavailable usage are one committed observation.
         ...projectSessionUsageSnapshot(
           normalizeUsage(asOptionalRecord(preparedMessage.persistedMessage.usage)),
           undefined,
@@ -401,7 +435,6 @@ export function appendAbortedSessionTranscriptPartialInTransaction(
   };
 }
 
-/** Serialize the final envelope here so user-owned toJSON methods run once before transfer. */
 export function prepareCustomTranscriptReport(
   selected: CustomMessageReportAppend,
   appendParentId: string | null,

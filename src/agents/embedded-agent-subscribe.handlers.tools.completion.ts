@@ -14,6 +14,7 @@ import {
   consumeStructuredReplaySafeToolCall,
   consumeTrackedToolExecutionStarted,
 } from "./agent-tools.before-tool-call.state.js";
+import { readApplyPatchSummary } from "./apply-patch-summary.js";
 import {
   visibleMessageText,
   progressPostKey,
@@ -56,7 +57,6 @@ import {
   hasMessagingRichContent,
   isMiddlewareToolResultError,
   loadHookRunnerGlobal,
-  readApplyPatchSummary,
   readExecToolDetails,
   readMessagingText,
   resolveFallbackToolTerminalObserver,
@@ -102,7 +102,6 @@ import { successfulToolUsage } from "./tool-usage.js";
 import { cancelAskUserPromptDelivery } from "./tools/ask-user-tool.js";
 import { isAutomationsToolName } from "./tools/automations-tool-name.js";
 
-/** Capture semantic outcome immediately; nested callers publish after activity acceptance. */
 export async function prepareToolExecutionEnd(
   ctx: ToolHandlerContext,
   evt: Extract<AgentEvent, { type: "tool_execution_end" }>,
@@ -127,7 +126,6 @@ export async function prepareToolExecutionEnd(
   if (!isToolError) {
     const channelView = readMcpAppChannelView(result);
     if (channelView) {
-      // A later successful app result supersedes the earlier launch target.
       ctx.state.latestMcpAppChannelView = channelView;
     }
   }
@@ -178,16 +176,11 @@ export async function prepareToolExecutionEnd(
   ) {
     callSummary.replaySafe = true;
   }
-  // A racing observer can consume the active wrapper boundary. Settled and
-  // custom producers use their terminal fact, while policy blocks override it.
   const executionStarted =
     (trackedExecutionStarted ?? evt.executionStarted ?? true) && !executionPrevented;
   const meta = callSummary.meta;
   const asyncStarted = !isToolError && isAsyncStartedToolResult(sanitizedResult);
   const asyncTaskIds = asyncStarted ? readAsyncStartedTaskIds(sanitizedResult) : {};
-  // A Code Mode exec that returns "waiting" parked a run the model resumes via
-  // `wait`; record that here so recovery can tell parked nested work apart
-  // from any other still-active lifecycle item.
   const codeModeSuspended =
     !isToolError &&
     ctx.params.codeModeExecToolNames?.has(toolName) === true &&
@@ -298,7 +291,6 @@ export async function prepareToolExecutionEnd(
   const messageDelivery = readEmbeddedMessageDeliveryFact(
     readToolResultDetails(toolSendReceiptResult)?.messageDelivery,
   );
-  // Embedded receipt capture omits core conversation statuses; presentation can rewrite them.
   const didDeliverMessagingResult =
     isMessagingInvocation &&
     (messageDelivery
@@ -431,7 +423,6 @@ export async function prepareToolExecutionEnd(
       ctx.trimMessagingToolSent();
     }
   }
-  // Track committed reminders only when cron.add completed successfully.
   if (
     !isToolError &&
     ((isAutomationsToolName(toolName) && isCronAddAction(startArgs)) ||
@@ -445,7 +436,6 @@ export async function prepareToolExecutionEnd(
       : undefined;
   const endedAt = Date.now();
   const execDetails = readExecToolDetails(sanitizedResult);
-  // A routine check has no activity bubble, but errors and approval requests still surface.
   const hideFromChannelProgress =
     explicitHideFromChannelProgress ||
     (readAutomationDisplayState(runId) !== "ordinary" &&
@@ -479,7 +469,6 @@ export async function prepareToolExecutionEnd(
     endedAt,
     ...(errorMessage ? { error: errorMessage } : {}),
   };
-  // Activity acceptance can suppress presentation, but the tool has settled.
   ctx.state.itemActiveIds.delete(itemData.itemId);
   ctx.state.itemCompletedCount += 1;
   const createResultData = () => ({
@@ -494,7 +483,6 @@ export async function prepareToolExecutionEnd(
     ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
   });
 
-  // Run after_tool_call plugin hook (fire-and-forget)
   const hookRunnerAfter = ctx.hookRunner ?? (await loadHookRunnerGlobal()).getGlobalHookRunner();
   if (hookRunnerAfter?.hasHooks("after_tool_call")) {
     const durationMs = startData?.startTime != null ? Date.now() - startData.startTime : undefined;
@@ -683,7 +671,6 @@ export async function prepareToolExecutionEnd(
   }
 }
 
-/** Ordinary provider tool results have no separate nested-activity commit boundary. */
 export async function handleToolExecutionEnd(
   ctx: ToolHandlerContext,
   evt: Extract<AgentEvent, { type: "tool_execution_end" }>,

@@ -3,7 +3,6 @@ import type { RealtimeTranscriptionProviderPlugin } from "../plugins/types.js";
 import { resolveSpeechTranscriptionProvider } from "../talk/speech/support.js";
 
 it("tells a transcription provider it is named, and not when it is the default pick", async () => {
-  // Ready only once named, like a provider whose one key is a saved key.
   const provider: RealtimeTranscriptionProviderPlugin = {
     id: "saved-only",
     label: "saved-only",

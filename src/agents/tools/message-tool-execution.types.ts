@@ -12,9 +12,9 @@ import type { MessageSpeechAdmission } from "../../tts/message-speech-admission.
 import type { ScheduledToolTargets } from "../../cron/execution-context-registry.js";
 import type { SandboxFsBridge } from "../sandbox/fs-bridge.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
+import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
 export type MessageToolOptions = {
-  /** Runtime presentation only; never records a delegated permission denial. */
   onAvailability?: (available: boolean) => void;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   scheduledToolTargets?: Pick<ScheduledToolTargets, "telegramPostingRestrictions">;
@@ -49,7 +49,6 @@ export type MessageToolOptions = {
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   messageToolFinalByDefault?: boolean;
   inputProvenance?: import("../../sessions/input-provenance.js").InputProvenance;
-  /** Process-local completion authority: send only to the current source route. */
   sourceReplyOnly?: boolean;
   currentSourceReplyTarget?: CurrentSourceReplyTarget;
   messageSpeechAdmission?: MessageSpeechAdmission;
@@ -59,8 +58,8 @@ export type MessageToolOptions = {
   senderIsOwner?: boolean;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   workspaceDir?: string;
-  /** Calling run's model selection, for model tokens in responsePrefix. */
   modelProvider?: string;
   modelId?: string;
   requesterThinkingLevel?: ThinkLevel;
+  sessionsSend?: SessionsSendToolOptions;
 };

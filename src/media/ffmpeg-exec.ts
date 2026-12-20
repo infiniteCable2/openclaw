@@ -7,7 +7,6 @@ import {
   MEDIA_FFPROBE_TIMEOUT_MS,
 } from "./ffmpeg-limits.js";
 
-/** Process limits and optional stdin payload for ffmpeg/ffprobe helper calls. */
 type MediaExecOptions = Pick<RunExecOptions, "stdinFile" | "stdinFileDescriptor"> & {
   timeoutMs?: number;
   maxBufferBytes?: number;
@@ -45,7 +44,6 @@ function requireSystemBin(name: string): string {
   return resolved;
 }
 
-/** Resolves ffmpeg from trusted system paths before command execution. */
 export function resolveFfmpegBin(): string {
   return requireSystemBin("ffmpeg");
 }
@@ -65,7 +63,6 @@ export async function runFfprobe(args: string[], options?: MediaExecOptions): Pr
   return stdout;
 }
 
-/** Runs ffmpeg with bounded timeout and buffer settings. */
 export async function runFfmpeg(args: string[], options?: MediaExecOptions): Promise<string> {
   const { stdout } = await runExec(
     resolveFfmpegBin(),
@@ -75,7 +72,6 @@ export async function runFfmpeg(args: string[], options?: MediaExecOptions): Pro
   return stdout;
 }
 
-/** Parses codec and positive sample rate from compact ffprobe stream output. */
 export function parseFfprobeCodecAndSampleRate(stdout: string): {
   codec: string | null;
   sampleRateHz: number | null;

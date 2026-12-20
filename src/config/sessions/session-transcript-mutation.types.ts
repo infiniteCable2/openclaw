@@ -43,3 +43,8 @@ export type SessionTranscriptCorrectionInput = {
   allowLaterAppends: boolean;
   rows: Array<{ entryId: string; expectedEventJson: string; event: TranscriptEvent }>;
 };
+
+export type ExactTranscriptCorrection = {
+  expectedGeneration: string | null;
+  rows: readonly { event: TranscriptEvent; expectedEventJson: string; seq: number }[];
+};

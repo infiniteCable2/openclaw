@@ -2,6 +2,7 @@ import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { jsonNativeFieldsValid, jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
@@ -39,11 +40,12 @@ import {
 import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import type { SessionTranscriptContextSelection } from "./session-history-read.types.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import {
   readTranscriptPayload,
   transcriptEventDependencyNavigationSql,
+  transcriptEventModelNavigationSql,
   transcriptEventResetNavigationSql,
   transcriptPredicateSql,
 } from "./transcript-payload.js";
@@ -156,10 +158,8 @@ function readIndexedLogicalParents(
 }
 
 export type SessionTranscriptActiveContextReadOptions = SessionTranscriptContextSelection & {
-  /** Opt-in graph admission; exceeding it never truncates the semantic window. */
   maxMaterializedBytes?: number;
   ignoreReadFence?: boolean;
-  /** Consume one decoded row inside this snapshot; retain facts, not its payload. */
   onEntry?: (event: TranscriptEvent, row: { rawSeq: number; serializedBytes: number }) => void;
   onRead?: (
     projection: CurrentTranscriptProjection,
@@ -168,7 +168,6 @@ export type SessionTranscriptActiveContextReadOptions = SessionTranscriptContext
   ) => void;
 };
 
-/** Plan an admitted window without retaining message bodies or acquiring another owner. */
 export function readSessionTranscriptCompactionPlanInTransaction(
   database: CurrentTranscriptProjection["database"],
   resolved: CurrentTranscriptProjection["resolved"],
@@ -249,8 +248,6 @@ export function createSessionTranscriptActiveContextReader(
       .selectFrom("transcript_events")
       .where("session_id", "=", projection.resolved.sessionId);
     const covered = limits ? projection.contextMetadata : undefined;
-    // Migrated transcripts may place a delivery mirror before the header or lack the auxiliary
-    // identity rows entirely. Select the canonical stored event by type so runtime keeps its version.
     const header = covered
       ? covered.header
       : executeSqliteQueryTakeFirstSync(
@@ -262,7 +259,7 @@ export function createSessionTranscriptActiveContextReader(
                 "navigation_valid",
               ),
               /* kysely-allow-raw: reject an oversized header before acquiring its JSON payload. */
-              sql<number>`${transcriptEventReadBytesSql()} + 1`.as("serialized_bytes"),
+              sql<number>`${transcriptEventHeaderReadBytesSql()} + 1`.as("serialized_bytes"),
             ])
             .where((eb) =>
               eb.or([
@@ -279,8 +276,6 @@ export function createSessionTranscriptActiveContextReader(
         );
     assertTranscriptNavigationValid(header?.navigation_valid);
     const headerBytes = header?.serialized_bytes ?? 0;
-    // Explicit reset retention wins over ordinary exclusion. The window owner
-    // selects paired entries; only its newest candidates can fit this bounded read.
     const window = covered
       ? undefined
       : resolveTranscriptBoundaryWindow(projection, "context", fence?.beforeRawSeq);
@@ -288,8 +283,6 @@ export function createSessionTranscriptActiveContextReader(
     const compactedWindow = window?.boundaryType === "compaction" && (!limits || mode === "usage");
     const retained = compactedWindow ? [] : (window?.keptMessagePositions ?? []);
     const retainedPositions = limits ? retained.slice(-(limits.maxEvents + 1)) : retained;
-    // Compaction keeps custom/branch messages in its retained tail too. Reset
-    // retention instead uses the owner's paired message selection.
     const startPosition =
       window?.boundaryType === "compaction"
         ? (window.firstKeptActivePosition ?? window.boundaryActivePosition)
@@ -323,7 +316,7 @@ export function createSessionTranscriptActiveContextReader(
               "boundary.seq",
               "boundary.boundary_count",
               /* kysely-allow-raw: count boundaries without carrying payloads through the window query. */
-              sql<number>`${transcriptEventReadBytesSql("event")} + 1`.as("serialized_bytes"),
+              sql<number>`${transcriptEventHeaderReadBytesSql("event")} + 1`.as("serialized_bytes"),
             ]),
         );
     let boundaryCount = boundary?.boundary_count ?? 0;
@@ -347,8 +340,6 @@ export function createSessionTranscriptActiveContextReader(
       }
     }
     const activeMetadata = selectActiveTranscriptMetadataRows(projection.database);
-    // Stored facts classify superseded prompt checkpoints; rows without facts stay ordinary.
-    // Restart markers are not checkpoints: they retire earlier prompt overrides.
     const checkpointNavigation =
       /* kysely-allow-raw: fixed stored-facts navigation column joined by the metadata query. */ sql.ref<string>(
         "facts.dependency_navigation_json",
@@ -363,7 +354,6 @@ export function createSessionTranscriptActiveContextReader(
           <> ${jsonPathValue(projection.database.db, sql.lit('{"value":true}'), sql.lit("$.value"))}
       THEN 1 END END`;
     const boundarySeq = boundary?.seq;
-    // Actor metadata cannot classify prompt checkpoints, so rows always come from this query.
     const metadata = iterateSqliteQuerySync(
       projection.database.db,
       activeMetadata
@@ -406,7 +396,6 @@ export function createSessionTranscriptActiveContextReader(
     const timing = currentSqliteOperationTiming();
     if (timing) {
       timing.hydrationActiveEvents = projection.state.activeEventCount;
-      // Truncation consumed one rejected row; byte stops must not imply SQL exhaustion.
       timing.hydrationMetadataRows = selectedRows.length + Number(selection.truncated);
       timing.hydrationMetadataLimit = limits ? limits.maxEvents + 1 : undefined;
       timing.hydrationExhausted = limits ? Number(!selection.truncated) : undefined;
@@ -428,8 +417,6 @@ export function createSessionTranscriptActiveContextReader(
       /* kysely-allow-raw: fixed materialized navigation column shared by dependency predicates. */ sql.ref<string>(
         "dependency.navigation_json",
       );
-    // PostgreSQL rows JSONB cannot decode reach the JavaScript classifier below unfiltered;
-    // SQLite decodes these escapes natively and keeps its covered-fact plan.
     const postgres = isPostgresSqlConnection(projection.database.db);
     const dependencyNative = jsonNativeFieldsValid(projection.database.db, dependencyNavigation);
     const dependencyField = <T = string | null>(path: string) => {
@@ -442,7 +429,6 @@ export function createSessionTranscriptActiveContextReader(
       iterateSqliteQuerySync(
         projection.database.db,
         db
-          // Reuse each guarded navigation projection across the dependency predicates.
           .with(
             (cte) => cte("dependency").materialized(),
             () =>
@@ -462,8 +448,6 @@ export function createSessionTranscriptActiveContextReader(
                     .whereRef("event.seq", "=", "active.event_seq")} END`.as("navigation_json"),
                 ])
                 .where("active.session_id", "=", projection.resolved.sessionId)
-                // Exclude known ordinary identities as a set before reading payloads. Joining
-                // identities here can rescan the event-type index once per active event.
                 .where((eb) =>
                   eb.or([
                     eb("active.context_eligible", "=", 0),
@@ -523,7 +507,41 @@ export function createSessionTranscriptActiveContextReader(
     if (timing) {
       timing.hydrationDependencyRows = dependencyCandidates.length;
     }
-    // The fitter keeps the reserved boundary after required background payloads.
+    const settings: Array<{ seq: number; serialized_bytes: number }> = [];
+    if (limits) {
+      for (const type of ["model_change", "thinking_level_change"]) {
+        const rows = iterateSqliteQuerySync(
+          projection.database.db,
+          selectActiveTranscriptIdentityRows(projection.database)
+            .innerJoin("transcript_events as event", (join) =>
+              join
+                .onRef("event.session_id", "=", "identity.session_id")
+                .onRef("event.seq", "=", "identity.seq"),
+            )
+            .select([
+              "identity.seq",
+              transcriptEventHeaderReadBytesSql("event").as("serialized_bytes"),
+              transcriptEventModelNavigationSql(projection.database.db, "event").as(
+                "navigation_json",
+              ),
+            ])
+            .where("identity.session_id", "=", projection.resolved.sessionId)
+            .where("identity.event_type", "=", type)
+            .$if(fence !== undefined, (query) =>
+              query.where("identity.seq", "<", fence!.beforeRawSeq),
+            )
+            .orderBy("active.active_position", "desc"),
+        );
+        for (const row of rows) {
+          const entry = asOptionalRecord(JSON.parse(row.navigation_json));
+          if (type === "model_change" && isTranscriptArtifactProvider(entry?.provider)) {
+            continue;
+          }
+          settings.push({ seq: row.seq, serialized_bytes: row.serialized_bytes + 1 });
+          break;
+        }
+      }
+    }
     const fitted = fitBackgroundResultDependencies(
       contextSequences.map((seq) => ({
         seq,
@@ -536,6 +554,7 @@ export function createSessionTranscriptActiveContextReader(
       headerBytes,
       limits?.maxBytes,
       boundaryReserved ? boundary?.seq : undefined,
+      settings,
     );
     contextSequences.splice(0, contextSequences.length, ...fitted.rows.map((row) => row.seq));
     const serializedBytes = fitted.serializedBytes;
@@ -585,9 +604,6 @@ export function createSessionTranscriptActiveContextReader(
         }
         const entry = asOptionalRecord(event);
         const selected = selectedBySeq.get(row.seq);
-        // Preserve only the two full anchors needed by cache-TTL projection; all
-        // other payloads can be released as this cursor advances. Selection is
-        // newest-first, independently of the payload cursor order.
         if (
           selected &&
           typeof entry?.id === "string" &&
@@ -599,8 +615,6 @@ export function createSessionTranscriptActiveContextReader(
         if (row.seq === injectedBoundarySeq) {
           injectedEntry = entry;
         }
-        // Keep only facts used by ancestry and retention. In particular, do not retain
-        // message content or compaction summaries beside the acknowledged byte stream.
         payloads.set(
           row.seq,
           materializeEvents
@@ -621,7 +635,6 @@ export function createSessionTranscriptActiveContextReader(
         );
       }
     }
-    // Raw parent_id can enter an abandoned branch; retain logical parents across the cutoff.
     const parents = projection.hasUnindexedPrefix
       ? readUnindexedLogicalParents(projection, contextSequences, payloads)
       : readIndexedLogicalParents(projection, contextSequences);
@@ -634,7 +647,6 @@ export function createSessionTranscriptActiveContextReader(
       if (seq === injectedBoundarySeq) {
         previousId = entry?.id;
       } else if (entry && "id" in entry && "parentId" in entry) {
-        // Omitted display payloads retain an opaque ancestry link, never a fabricated event.
         if (
           typeof previousId === "string" &&
           typeof entry.parentId === "string" &&
@@ -676,9 +688,20 @@ export function createSessionTranscriptActiveContextReader(
     if (activeLeafEntryId && previousId !== activeLeafEntryId) {
       opaqueParents.set(activeLeafEntryId, typeof previousId === "string" ? previousId : null);
     }
-    // Retention moves forward from a cut; append ancestry moves backward. Keep both
-    // outside the byte-counted events so excluded payloads cannot change either boundary.
-    const firstKeptRanges = readBoundedRetentionRanges(projection, rows, header ? 1 : 0);
+    const firstKeptRanges = readBoundedRetentionRanges(
+      projection,
+      rows,
+      header ? 1 : 0,
+      new Set(settings.filter((row) => !selectedBySeq.has(row.seq)).map((row) => row.seq)),
+    );
+    const omittedAfterBoundary =
+      boundary &&
+      ((selection.omittedRow !== undefined &&
+        selection.omittedRow.active_position > boundary.active_position) ||
+        (fitted.truncated &&
+          selectedRows.some(
+            (row) => row.active_position > boundary.active_position && !sizes.has(row.event_seq),
+          )));
     const version = projection.version;
     consume(
       [
@@ -701,6 +724,7 @@ export function createSessionTranscriptActiveContextReader(
       totalEvents: projection.state.activeEventCount,
       transcriptMutationAt: version.updatedAt,
       truncated,
+      ...(omittedAfterBoundary ? { omittedAfterBoundary: true as const } : {}),
       ...(!truncated &&
       !fence &&
       !projection.hasUnindexedPrefix &&

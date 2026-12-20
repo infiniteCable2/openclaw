@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { prepareEmbeddedRunSession } from "../../agents/embedded-agent-runner/run/session-bootstrap.js";
 import {
@@ -21,6 +22,7 @@ import * as contentPhase from "./agent-content-phase.js";
 import { prepareAgentRequestPreflight } from "./agent-request-preflight.js";
 import { prepareAgentRequestRouting } from "./agent-request-routing.js";
 import { createAgentTurnService } from "./agent-turn-service.js";
+import { createAgentTurnIo } from "./io.js";
 import type { AgentTurnPrincipal } from "./types.js";
 
 async function route(
@@ -28,11 +30,19 @@ async function route(
   request: Parameters<typeof prepareAgentRequestRouting>[0]["request"],
 ) {
   const respond = vi.fn();
+  const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+  const preflight = expectDefined(
+    await prepareAgentRequestPreflight({
+      request,
+      context,
+      client: null,
+      io: createAgentTurnIo(respond),
+    }),
+    "agent request preflight",
+  );
   const routing = await prepareAgentRequestRouting({
-    cfg,
-    request,
-    runId: request.idempotencyKey,
-    context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+    ...preflight,
+    context,
     respond,
     isRawModelRun: false,
     agentDedupeKeys: [`agent:${request.idempotencyKey}`],
@@ -43,6 +53,43 @@ async function route(
   expect(respond).not.toHaveBeenCalled();
   return routing;
 }
+
+it("preserves exact, padded, case-insensitive, omitted and blank agent selectors", async () => {
+  await withOpenClawTestState({ label: "agent-selector-routing" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        defaults: { systemAgent: { agentId: "main" } },
+        entries: { main: {}, work: {} },
+      },
+    };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    try {
+      for (const [agentId, expectedAgentId, requestedSessionKey] of [
+        ["work", "work", "agent:work:main"],
+        [" work ", "work", "agent:work:main"],
+        ["WORK", "work", "agent:work:main"],
+        [undefined, "main", undefined],
+        [" ", "main", undefined],
+      ]) {
+        expect(
+          await route(cfg, {
+            message: "hello",
+            ...(agentId === undefined ? {} : { agentId }),
+            deliver: false,
+            idempotencyKey: "raw-selector-control",
+          }),
+        ).toMatchObject({
+          agentId: expectedAgentId,
+          requestedSessionKey,
+        });
+      }
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
+});
 
 it.each([
   { caller: "creation", createSessionIfMissing: false },
@@ -189,7 +236,7 @@ it("refuses direct root input before content, reset, or execution despite intern
         suppressPromptPersistence: true,
       },
     ];
-    const invoke = async (patch: Partial<AgentRunRequest>, id: string) => {
+    const invoke = async (patch: Partial<AgentRunRequest>, id: string, caller = principal) => {
       const io = { emitAcceptance: vi.fn(), emitFinal: vi.fn() };
       const request: AgentRunRequest = {
         message: "Do not route user input to the consolidating root",
@@ -199,18 +246,35 @@ it("refuses direct root input before content, reset, or execution despite intern
       const preflight = await prepareAgentRequestPreflight({
         request,
         context,
-        client: principal,
+        client: caller,
         io,
       });
+      if (!preflight && patch.sessionEffects === "internal" && caller === principal) {
+        return io;
+      }
       if (!preflight) {
         throw new Error("Fixture must reach conversation routing through native preflight");
       }
-      await service.startTurn({ preflight, principal, io });
+      await service.startTurn({ preflight, principal: caller, io });
       return io;
     };
     try {
       for (const [index, payload] of payloads.entries()) {
-        const io = await invoke(payload, `root-input-${index}`);
+        let caller = principal;
+        if (payload.sessionEffects === "internal") {
+          const rejected = await invoke(payload, "external-effects");
+          expect(rejected.emitAcceptance).toHaveBeenCalledExactlyOnceWith([
+            false,
+            undefined,
+            expect.objectContaining({
+              code: "INVALID_REQUEST",
+              message: "internal session-effect controls are reserved for backend callers.",
+            }),
+          ]);
+          expect(rejected.emitFinal).not.toHaveBeenCalled();
+          caller = { ...principal, internal: { localBackendClient: true } };
+        }
+        const io = await invoke(payload, `root-input-${index}`, caller);
         expect(io.emitAcceptance).toHaveBeenCalledExactlyOnceWith(
           [
             false,

@@ -1,5 +1,3 @@
-// Transcript write contexts carry the admitted run fence and teardown tracking
-// through nested session-manager callbacks.
 import path from "node:path";
 import { AsyncContext } from "../../shared/async-context.js";
 import { runWithAsyncStore } from "../../shared/async-store.js";
@@ -115,7 +113,6 @@ export function captureSessionTranscriptSourcePublication(
   return (source, entry) => publication.publish?.(source, entry);
 }
 
-/** Borrow the selected physical owner only for this exact admitted transcript. */
 export function getOwnedSessionTranscriptReader(scope: SessionTranscriptWriteTarget) {
   const context = ownedTranscriptWriteContext.getStore();
   const reader = context?.sessionReader;
@@ -160,7 +157,6 @@ function findOwnedSessionTranscriptActor(
   return actor;
 }
 
-/** Borrow only the actor retained for this exact admitted transcript. */
 export function getOwnedSessionTranscriptActor(
   scope: SessionTranscriptWriteTarget,
 ): OwnedSessionTranscriptWriteContext["sessionActor"] {
@@ -171,7 +167,6 @@ export function getOwnedSessionTranscriptActor(
   return actor;
 }
 
-/** Borrow committed transcript facts through the active run's existing authority. */
 export function readOwnedSessionTranscriptState(scope: SessionTranscriptWriteTarget) {
   const binding = findOwnedSessionTranscriptActor(scope);
   if (!binding) {
@@ -182,11 +177,9 @@ export function readOwnedSessionTranscriptState(scope: SessionTranscriptWriteTar
   return state?.entry?.sessionId === scope.sessionId ? state : undefined;
 }
 
-/** Borrow committed entry facts only while the caller holds the transcript writer FIFO. */
 export function readOwnedSessionTranscriptEntry(
   scope: SessionTranscriptWriteTarget,
 ): SessionTranscriptAnchorEntry | undefined {
-  // Reads of another session do not inherit the ambient writer's actor.
   const binding = findOwnedSessionTranscriptActor(scope);
   if (!binding) {
     return undefined;
@@ -233,7 +226,6 @@ function sameMetadataChange(left: SessionMetadataChange, right: SessionMetadataC
     : right.type === left.type && left.thinkingLevel === right.thinkingLevel;
 }
 
-/** Couple one metadata append to its caller's synchronous state publication. */
 export async function withSessionMetadataPublication<T>(
   owner: MetadataPublicationOwner,
   change: SessionMetadataChange,
@@ -265,7 +257,6 @@ export async function withSessionMetadataPublication<T>(
   }
 }
 
-/** Claim before the append yields, so a reentrant observer cannot take its publisher. */
 export function captureSessionMetadataPublication(
   owner: MetadataPublicationOwner,
   change: SessionMetadataChange,
@@ -314,8 +305,6 @@ export function captureSessionMetadataPublication(
   };
 }
 
-// Compare concrete files when available; SQLite markers fall back to session
-// identity because they are storage references rather than filesystem paths.
 function normalizeConcretePathForCompare(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   if (!trimmed || !path.isAbsolute(trimmed) || !trimmed.endsWith(".jsonl")) {
@@ -364,14 +353,6 @@ function contextMatches(
   return Boolean(contextSessionKey && sessionKey && contextSessionKey === sessionKey);
 }
 
-/**
- * Ownership test for a writer fence, which is the one gate a caller can reach holding
- * nothing but a session key. A delivery mirror knows the session it writes into but not
- * that session's store path, so it cannot form a target; `contextMatches` would refuse
- * it for not being target-shaped and leave it unable to tell "the running session" from
- * "some other session". Compare keys in that case, and defer to the target comparison
- * whenever the caller can express one.
- */
 function ownsRequestedSession(
   params: SessionTranscriptWriteRequest & { context: OwnedSessionTranscriptWriteContext },
 ): boolean {
@@ -385,7 +366,6 @@ function ownsRequestedSession(
   return Boolean(contextSessionKey && sessionKey && contextSessionKey === sessionKey);
 }
 
-/** Runs transcript writes with the admitted run's teardown and writer-fence context. */
 export async function withOwnedSessionTranscriptWrites<T>(
   context: OwnedSessionTranscriptWriteContext,
   run: () => Promise<T>,
@@ -393,7 +373,6 @@ export async function withOwnedSessionTranscriptWrites<T>(
   return await runWithAsyncStore(ownedTranscriptWriteContext, captureWriteContext(context), run);
 }
 
-/** Only the matching transcript owner can admit a restart's interrupted assistant row. */
 export async function withOwnedSessionRestartAbortWrite<T>(
   scope: SessionTranscriptWriteTarget | undefined,
   write: () => Promise<T>,
@@ -408,7 +387,6 @@ export async function withOwnedSessionRestartAbortWrite<T>(
   return await context.withRestartAbortWrite(write);
 }
 
-/** Add a caller's live capability without replacing its admitted writer or settlement owner. */
 export function withSessionTranscriptWriteAssertion<T>(
   scope: SessionTranscriptWriteTarget,
   assertCurrent: () => void,
@@ -441,13 +419,6 @@ export function bindOwnedSessionTranscriptWrites<TArgs extends unknown[], TResul
   return (...args) => runWithAsyncStore(ownedTranscriptWriteContext, captured, () => run(...args));
 }
 
-/**
- * Returns the matching admitted-run fence for a durable write boundary.
- *
- * Every write boundary must name the session it writes into, or it inherits a claim
- * about whichever session happens to be running. Omitting the scope asks for the
- * ambient claim itself and is only for diagnostics that observe the running writer.
- */
 export function getOwnedSessionTranscriptWriterFence(
   params: SessionTranscriptWriteRequest = {},
 ): SessionTranscriptWriterFence | undefined {
@@ -479,7 +450,6 @@ export function getOwnedSessionTranscriptWriterFence(
     : undefined;
 }
 
-/** Inherit only the exact host-minted first-insert owner across attempt preparation. */
 export function getOwnedSessionTranscriptInitialWriter(
   params: SessionTranscriptWriteRequest,
 ): InitialSessionTranscriptWriter | undefined {
@@ -522,7 +492,6 @@ function assertTranscriptWriteContext(
   assertSource();
 }
 
-/** A committed first-insert owner can settle through the current terminal writer. */
 export function assertSessionTranscriptInitialWriter(
   writer: InitialSessionTranscriptWriter,
   scope: SessionTranscriptWriteTarget,
@@ -535,12 +504,10 @@ export function assertSessionTranscriptInitialWriter(
   writer.assertActive();
 }
 
-/** A guarded context cannot silently become an unfenced write to another target. */
 export function assertOwnedTranscriptWriteCommit(scope: SessionTranscriptWriteTarget): void {
   assertTranscriptWriteContext(ownedTranscriptWriteContext.getStore(), captureWriteTarget(scope));
 }
 
-/** Retained post-commit work must revalidate its original owner, not its invocation context. */
 export function captureOwnedTranscriptWriteAssertion(
   scope: SessionTranscriptWriteTarget,
 ): SessionSourceAssertion {
@@ -555,7 +522,13 @@ export function captureOwnedTranscriptWriteAssertion(
   );
 }
 
-/** Applies the admitted-run fence inherited by a matching writer. */
+export function captureOwnedTranscriptSenderAssertion(sessionKey: string) {
+  const target = ownedTranscriptWriteContext.getStore()?.sessionTarget;
+  return target?.sessionKey === sessionKey
+    ? captureOwnedTranscriptWriteAssertion(target)
+    : undefined;
+}
+
 export function withOwnedSessionTranscriptWriterFence<T extends SessionTranscriptWriteTarget>(
   scope: T,
 ): T {

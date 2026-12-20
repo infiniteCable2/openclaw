@@ -1,4 +1,3 @@
-// Transient user-turn transcript context carried through runtime queues.
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { withConversationPublicationInput } from "../config/sessions/conversation-publication-context.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
@@ -61,7 +60,6 @@ export function bindUserTurnInput(
   };
 }
 
-/** Carries transcript-only fields with a queued runtime message without exposing them to the model. */
 export function attachRuntimeUserTurnTranscriptContext(
   runtimeMessage: PersistedUserTurnMessage,
   context: RuntimeUserTurnTranscriptContext,
@@ -73,7 +71,6 @@ export function attachRuntimeUserTurnTranscriptContext(
   return runtimeMessage;
 }
 
-/** Consumes the transient queued-turn context before the message is serialized. */
 export function takeRuntimeUserTurnTranscriptContext(
   runtimeMessage: RuntimeUserTurnMessage,
 ): RuntimeUserTurnTranscriptContext | undefined {
@@ -84,7 +81,6 @@ export function takeRuntimeUserTurnTranscriptContext(
   return context;
 }
 
-/** Keeps the queued recorder attached to the exact final message until persistence succeeds. */
 export function attachRuntimeUserTurnTranscriptRecorder(
   runtimeMessage: AgentMessage,
   recorder: UserTurnTranscriptRecorder,
@@ -102,14 +98,11 @@ function readRuntimeUserTurnTranscriptRecorder(
   return runtimeMessage[RUNTIME_USER_TURN_TRANSCRIPT_RECORDER];
 }
 
-/** A steered message retains its own live custody while another turn owns the runtime. */
 export function withRuntimeUserTurnTranscriptRecorder<T>(
   runtimeMessage: AgentMessage,
   append: (beforeFreshMessageCommit?: () => void) => T,
 ): T {
   const recorder = readRuntimeUserTurnTranscriptRecorder(runtimeMessage);
-  // Capture before SessionManager canonicalizes the message and drops its symbols.
-  // Only fresh input invokes this assertion; replay keeps its original receipt.
   const assertCurrent = prepareUserTurnMessageCommit(recorder, runtimeMessage);
   const persist = () => withConversationPublicationInput(recorder, () => append(assertCurrent));
   return recorder?.withPendingInput ? recorder.withPendingInput(persist) : persist();

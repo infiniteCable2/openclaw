@@ -220,7 +220,6 @@ function unsupportedChannelAdmissionEvidence(
     kind: "leaf" as const,
     contribution: { participant: { state: "unsupported" as const } },
   };
-  // A capability-absence marker carries no participant facts and needs no ambient collector.
   return audit
     ? mintChannelAdmissionEvidence(audit, payload)
     : new AdmissionEvidence({ ...payload, createdAt: Date.now() }, undefined);
@@ -352,7 +351,6 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
   );
 }
 
-/** Attach one prepared private carrier to the exact finalized context scope. */
 export function bindHostChannelContextAdmissionEvidence(params: {
   context: object;
   preparation: PreparedChannelAdmissionEvidence;
@@ -479,7 +477,6 @@ function activePayload(
   return now - payload.createdAt <= CHANNEL_ADMISSION_EVIDENCE_MAX_AGE_MS ? payload : undefined;
 }
 
-/** Preserve one source exactly; collected sources get one new bounded opaque aggregate. */
 export function combineChannelAdmissionEvidence(
   evidence: readonly (ChannelAdmissionEvidence | undefined)[],
 ): ChannelAdmissionEvidence | undefined {
@@ -540,7 +537,6 @@ function sharedParticipantRef(contributions: readonly ChannelAdmissionContributi
     : undefined;
 }
 
-/** Compare opaque participants without exposing or consuming their raw references. */
 export function compareChannelAdmissionParticipants(
   evidence: readonly (ChannelAdmissionEvidence | undefined)[],
 ): "same" | "mixed-or-unknown" {
@@ -563,7 +559,6 @@ function freezeConsumed(value: ConsumedChannelAdmissionEvidence): ConsumedChanne
   });
 }
 
-/** Consume one aggregate at run admission. Missing, forged, stale, or reused carriers are unknown. */
 export function consumeChannelAdmissionEvidence(
   evidence: ChannelAdmissionEvidence | undefined,
 ): ConsumedChannelAdmissionEvidence {
@@ -612,7 +607,6 @@ export function consumeChannelAdmissionEvidence(
   });
 }
 
-/** Queue the channel decision after its exact identity tuple on the shared audit FIFO. */
 export function recordChannelAdmissionDecision(
   evidence: ChannelAdmissionEvidence | undefined,
   params: ChannelAdmissionDecisionReceiptInput,

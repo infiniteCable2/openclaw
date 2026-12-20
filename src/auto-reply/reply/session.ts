@@ -138,6 +138,7 @@ import { prepareReplySessionParentFork } from "./session-parent-fork-prepare.js"
 import {
   clearCommittedSessionResetRuntimeState,
   prepareSessionResetCleanupGuard,
+  SessionResetCleanupConflictError,
   stopSessionResetWork,
 } from "./session-reset-cleanup.js";
 import { resolveAuthorizedSessionResetCommand } from "./session-reset-command.js";
@@ -196,14 +197,11 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
   const parentSessionKey = await measureDiagnosticsTimelineSpan("reply.session.hydrate", () =>
     prepareReplySessionInitialization(params, attemptContext),
   );
-  // Parent forks and legacy-main retirement can touch other sessions.
   const storeWriterIdentity =
     !parentSessionKey &&
     ((params.cfg.session?.dmScope ?? "main") === "main" || !attemptContext.inputDeliveryKey)
       ? attemptContext.sessionKey
       : undefined;
-  // Guarded revision checks only serialize correctly when the snapshot and
-  // commit share the same writer lane.
   const runLockedAttempt = (
     lifecycleMutationIdentity?: InitSessionLifecycleMutation,
     writerIdentity?: string,
@@ -215,7 +213,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
           await measureDiagnosticsTimelineSpan("reply.session.initialize", () =>
             initSessionStateAttemptLocked(params, attemptContext, lifecycleMutationIdentity),
           ),
-        { identities: writerIdentity ? [writerIdentity] : undefined },
+        { identities: writerIdentity ? [writerIdentity] : undefined, signal: params.signal },
       ),
     );
   let rollover = await runLockedAttempt(undefined, storeWriterIdentity);
@@ -226,8 +224,6 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
       await applyParentStop();
       return { stopped: 0, failed: 0 };
     };
-    // Drain foreign owners before the rollover takes the writer lane. Holding
-    // that lane while waiting would deadlock owners that release after a write.
     rollover = await runReplySessionRolloverMutation<InitSessionStateAttemptOutcome>({
       storePath: attemptContext.storePath,
       sessionKey: candidate.sessionKey,
@@ -240,8 +236,6 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
       },
       stopChildren: async (applyParentStop) => await stopResetSubagents(applyParentStop),
       prepare: async () => {
-        // Cancellation affects live work; do not drain a replacement session
-        // selected while this rollover waited for its lifecycle turn.
         const currentEntry = await readSessionEntryReadOnlyInWorker({
           agentId: attemptContext.agentId,
           storePath: attemptContext.storePath,
@@ -256,8 +250,6 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
         }
         if (candidate.resetTriggered) {
           stopResetSubagents = async (applyParentStop) => {
-            // Child cancellation must still target the parent selected by this
-            // mutation after any awaited preparation or stopping-owner callback.
             const current = await runLockedAttempt();
             if (
               current.kind === "complete" ||
@@ -296,9 +288,48 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
           };
         }
       },
-      // Check the current identity once at the commit instead of rebuilding the
-      // complete initialization before and after draining.
-      run: async () => preparedOutcome ?? runLockedAttempt(candidate),
+      run: async () => {
+        if (preparedOutcome) {
+          return preparedOutcome;
+        }
+        const current = await runLockedAttempt();
+        if (current.kind === "complete") {
+          return current;
+        }
+        let cleanup: Awaited<ReturnType<typeof prepareSessionResetCleanupGuard>> | undefined;
+        try {
+          cleanup = await prepareSessionResetCleanupGuard({
+            agentId: attemptContext.agentId,
+            sessionKey: current.sessionKey,
+            storePath: attemptContext.storePath,
+            expectedSession: candidate,
+            assertCurrent: () => params.signal?.throwIfAborted(),
+          });
+          cleanup.assertCurrent();
+        } catch (error) {
+          cleanup?.release();
+          if (!(error instanceof SessionResetCleanupConflictError)) {
+            throw error;
+          }
+          cleanup = undefined;
+        }
+        if (!cleanup) {
+          return current;
+        }
+        try {
+          await resetRegisteredAgentHarnessSessions({
+            agentId: attemptContext.agentId,
+            sessionId: current.sessionId,
+            sessionKey: current.sessionKey,
+            sessionFile: current.sessionKey,
+            reason: current.endReason,
+          });
+          cleanup.assertCurrent();
+          return await runLockedAttempt(current);
+        } finally {
+          cleanup.release();
+        }
+      },
     });
   }
   return rollover.result;
@@ -424,8 +455,6 @@ async function initSessionStateAttemptLocked(
   });
   const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
   assertReplySessionInitializationAllowed(sessionKey, entry, params, resetTriggered);
-  // Locked model selection is coupled to the current native session id. Reject before
-  // lifecycle cleanup so a reset cannot detach the durable harness binding.
   const lockedModelSelection = isModelSelectionLocked(entry);
   if (resetTriggered && lockedModelSelection) {
     throw new ModelSelectionLockedError(MODEL_SELECTION_LOCKED_RESET_MESSAGE);
@@ -456,8 +485,6 @@ async function initSessionStateAttemptLocked(
     Boolean(entry?.sessionId) &&
     typeof entry?.updatedAt === "number" &&
     Number.isFinite(entry.updatedAt);
-  // Gateway admission pins the source session. A conversation or command target owns a
-  // different session id, so applying the source constraint there rejects valid routing.
   const expectedExistingSessionId = retargetedSession
     ? undefined
     : params.expectedExistingSessionId?.trim() || undefined;
@@ -467,13 +494,10 @@ async function initSessionStateAttemptLocked(
   const pinExpectedExistingSession =
     params.pinExpectedExistingSession === true && expectedExistingSessionId !== undefined;
   const requestedSessionId = params.requestedSessionId?.trim() || undefined;
-  // Control UI sends sessionId on ordinary sends too, so only the one-shot reconnect
-  // resume signal is allowed to suppress configured idle/daily rollover.
   const reconnectResumeRequested =
     params.resumeRequestedSession === true &&
     requestedSessionId !== undefined &&
     entry?.sessionId === requestedSessionId;
-  // Implicit expiry must preserve the same identity for model-locked native sessions too.
   const skipImplicitExpiry =
     lockedModelSelection || (hasProviderOwnedSession(entry) && resetPolicy.configured !== true);
   const lifecycleTimestamps =
@@ -522,12 +546,8 @@ async function initSessionStateAttemptLocked(
     entryFreshness?.fresh === false &&
     activeReplyOperation?.phase !== "queued" &&
     activeReplyOperation?.sessionId === entry?.sessionId;
-  // An implicit reset must not append a boundary or interrupt this exact active writer.
-  // A bare stale result is the legacy updatedAt=0 pending-reset tombstone.
   const effectiveFreshEntry = deferImplicitRolloverForActiveRun || freshEntry;
-  // Keep the owed reset pending until the active writer completes.
   const retainPendingResetMarker = deferImplicitRolloverForActiveRun && entry?.updatedAt === 0;
-  // Explicit and scheduled resets both retain the prior entry for lifecycle hooks.
   const previousSessionEntry =
     (resetTriggered || !effectiveFreshEntry) && entry ? { ...entry } : undefined;
   const previousSessionEndReason = resetTriggered
@@ -550,6 +570,7 @@ async function initSessionStateAttemptLocked(
       sessionKey,
       lifecycleRevision: previousSessionEntry.lifecycleRevision,
       resetTriggered,
+      endReason: previousSessionEndReason ?? "unknown",
       cyberAccessProgram: previousSessionEntry.cyberAccessProgram,
     };
   }
@@ -564,8 +585,6 @@ async function initSessionStateAttemptLocked(
   const isNewSession = !baseEntry;
   const systemSent = baseEntry?.systemSent ?? false;
   const abortedLastRun = baseEntry?.abortedLastRun ?? false;
-  // Durable resets retain their transcript identity for cursor continuity; ACP
-  // resets still rotate the local session id that owns provider conversation state.
   const retainedTranscript = baseEntry ?? (isAcpSessionKey(sessionKey) ? undefined : entry);
   let sessionId =
     initialContext?.targetSessionId ?? retainedTranscript?.sessionId ?? crypto.randomUUID();
@@ -576,7 +595,6 @@ async function initSessionStateAttemptLocked(
     : entry
       ? resolveReplySessionRolloverState(entry, sessionKey)
       : undefined;
-  // Repository attachments retain their implicit-only rollover policy.
   if (isNewSession && !resetTriggered && entry && preservedState) {
     if (entry.repositoryWorkspaceId) {
       preservedState.repositoryWorkspaceId = entry.repositoryWorkspaceId;
@@ -597,10 +615,12 @@ async function initSessionStateAttemptLocked(
     : baseEntry?.usageFamilySessionIds;
   const originatingChannelRaw = ctx.OriginatingChannel as string | undefined;
   const isInterSession = isInterSessionInputProvenance(ctx.InputProvenance);
-  // Automated turns must not replace the conversation's external delivery route.
-  let deliveryContext = deliveryContextFromSession(baseEntry);
-  const baseDeliveryOrigin = sessionDeliveryOrigin(baseEntry);
-  if (!isSystemEvent) {
+  const pinnedMainDmRoute = params.pinnedMainDmRouteSessionKey === sessionKey;
+  const keepDeliveryRoute = isSystemEvent || pinnedMainDmRoute;
+  const deliverySource = pinnedMainDmRoute ? (baseEntry ?? entry) : baseEntry;
+  let deliveryContext = deliveryContextFromSession(deliverySource);
+  const baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);
+  if (!keepDeliveryRoute) {
     const { channel, to } = resolveSessionDeliveryRoute({
       originatingChannelRaw,
       originatingToRaw: ctx.OriginatingTo,
@@ -610,7 +630,6 @@ async function initSessionStateAttemptLocked(
       sessionKey,
       isInterSession,
     });
-    // Internal turns retain the external thread; external non-thread turns clear stale routing.
     const preservePersistedThread = isThread || isInternalMessageChannel(originatingChannelRaw);
     deliveryContext = {
       channel,
@@ -631,7 +650,7 @@ async function initSessionStateAttemptLocked(
     isSystemEvent && !isThread
       ? withoutThreadDelivery(baseEntry)
       : normalizeSessionDeliveryState({
-          route: isSystemEvent ? sessionDeliveryRoute(baseEntry) : undefined,
+          route: keepDeliveryRoute ? sessionDeliveryRoute(deliverySource) : undefined,
           context: deliveryContext,
           origin: baseDeliveryOrigin,
         });
@@ -639,7 +658,7 @@ async function initSessionStateAttemptLocked(
   const recordedActivity =
     !isNewSession &&
     params.recordedSessionActivity?.sessionId === sessionId &&
-    params.recordedSessionActivity.sessionKey === sessionKey
+    params.recordedSessionActivity?.sessionKey === sessionKey
       ? params.recordedSessionActivity
       : undefined;
   const preserveAutomationActivity = isCronExecutionInputProvenance(ctx.InputProvenance);
@@ -661,7 +680,6 @@ async function initSessionStateAttemptLocked(
     sessionStartedAt: isNewSession
       ? now
       : (baseEntry?.sessionStartedAt ?? lifecycleTimestamps.sessionStartedAt),
-    // An inbound message is visible chat content; internal turns keep both stored values.
     ...(!isSystemEvent && {
       lastInteractionAt: Math.max(baseEntry?.lastInteractionAt ?? 0, recordedActivity?.at ?? now),
       lastActivityAt: Math.max(baseEntry?.lastActivityAt ?? 0, recordedActivity?.at ?? now),
@@ -684,13 +702,13 @@ async function initSessionStateAttemptLocked(
     existing: sessionEntry,
     groupResolution,
     skipSystemEventOrigin: isSystemEvent,
+    keepDeliveryRoute: pinnedMainDmRoute,
   });
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };
   }
   sessionEntry.chatType ||= "direct";
   const threadLabel = normalizeOptionalString(ctx.ThreadLabel);
-  // Derived labels initialize titles; channel renames and generated titles own later changes.
   if (threadLabel && !sessionEntry.displayName) {
     sessionEntry.displayName = threadLabel;
   }
@@ -736,8 +754,6 @@ async function initSessionStateAttemptLocked(
         isDeepStrictEqual(sessionEntry[key], entry[key]),
       )
     ) {
-      // Snapshot and initialization share the writer lane. An unchanged entry
-      // needs neither another lifecycle read nor a no-write maintenance trigger.
       const sessionStoreView: Record<string, SessionEntry> = {};
       for (const key of new Set([sessionKey, ...relatedSessionKeys, entry.parentSessionKey])) {
         if (!key) {
@@ -828,18 +844,9 @@ async function initSessionStateAttemptLocked(
         if (!previousSessionEntry || !currentEntry) {
           return;
         }
-        await resetRegisteredAgentHarnessSessions({
-          agentId,
-          sessionId: currentEntry.sessionId,
-          sessionKey,
-          sessionFile: sessionKey,
-          reason: previousSessionEndReason ?? "unknown",
-        });
         const memoryEvent = resetTriggered ? "command" : "session";
         const memoryAction = resetTriggered ? (previousSessionEndReason ?? "new") : "auto-reset";
         if (hasInternalHookListeners(memoryEvent, memoryAction)) {
-          // Capture before the same-identity reset changes the visible window.
-          // Only the successful lifecycle commit publishes this bounded snapshot.
           previousSessionMemory = await captureSessionMemoryTranscript(
             {
               ...sessionTarget,
@@ -849,8 +856,6 @@ async function initSessionStateAttemptLocked(
           );
         }
         if (resetTriggered && getGlobalHookRunner()?.hasHooks("before_reset")) {
-          // Plugin observers retain their full-message contract independently of
-          // the bounded memory excerpt. This preparation runs outside the commit.
           previousSessionResetMessages = await readBeforeResetMessages({
             ...sessionTarget,
             sessionId: currentEntry.sessionId,
@@ -869,7 +874,6 @@ async function initSessionStateAttemptLocked(
     });
   });
   if (!committed.ok) {
-    // The outer retry owns conflicts; never retry while holding the writer lane.
     throw new ReplySessionInitConflictError(sessionKey);
   }
   await acknowledgeCommittedReplyInitialization(
@@ -887,8 +891,6 @@ async function initSessionStateAttemptLocked(
   });
   sessionEntry = committed.sessionEntry;
   sessionId = sessionEntry.sessionId;
-  // Admission may commit the first row before dispatch. Preserve its Goal and generation
-  // through initialization, then report the first lifecycle only for that winning dispatch.
   const createdByAdmission =
     pinExpectedExistingSession &&
     params.newlyCreatedSessionId === sessionId &&
@@ -925,8 +927,6 @@ async function initSessionStateAttemptLocked(
     sessionKey,
     sessionStore,
   });
-  // Every reader of this turn uses this one runtime identity: a direct message in the
-  // main session gets its peer-scoped key, so policy and browser tabs do not leak across DMs.
   const runtimePolicySessionKey =
     resolveRuntimePolicySessionKey({ agentId, cfg, ctx: sessionCtxForState, sessionKey }) ??
     sessionKey;
@@ -975,9 +975,6 @@ async function initSessionStateAttemptLocked(
   const hookRunner = getGlobalHookRunner();
   if (hookRunner && isFirstSessionTurn) {
     if (previousSessionEntry?.sessionId) {
-      // The shutdown finalizer must not re-fire session_end for a session
-      // that is being replaced here; forget unconditionally so the next drain
-      // skips this id even when no `session_end` plugin is currently attached.
       forgetActiveSessionForShutdown(previousSessionEntry.sessionId);
       if (hookRunner.hasHooks("session_end")) {
         emitReplySessionEndHook({
@@ -992,9 +989,6 @@ async function initSessionStateAttemptLocked(
     }
 
     if (sessionId) {
-      // Track the new session so the shutdown finalizer fires a typed
-      // session_end with reason="shutdown"/"restart" if the gateway stops
-      // while this session is still active.
       noteActiveSessionForShutdown({
         ...sessionTarget,
         sessionId,

@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { MessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
+import { isSilentReplyText } from "openclaw/plugin-sdk/reply-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import {
   resolveUserMessages,
@@ -15,7 +16,6 @@ import {
 import { workshopReviewIdOf } from "./review-undo.js";
 import { getWorkshopRuntime, workshopLog } from "./runtime.js";
 
-/** The reviewed session generation a notice belongs to. */
 export type WorkshopSessionGeneration = Parameters<
   PluginRuntime["system"]["postSessionNotice"]
 >[0]["generation"];
@@ -29,7 +29,29 @@ const ACTION_VERB: Record<WorkshopChange["action"], SkillWorkshopNoticeAction> =
   restore: "restored",
 };
 
-/** The notice keeps a creation or latest edit; undo keeps the version before the first edit. */
+export async function postWorkshopProposalNotice(params: {
+  generation: WorkshopSessionGeneration;
+  runId: string;
+  text?: string;
+}): Promise<void> {
+  const proposal = params.text?.trim();
+  if (!proposal || isSilentReplyText(proposal)) {
+    return;
+  }
+  const result = await getWorkshopRuntime().system.postSessionNotice({
+    generation: params.generation,
+    notice: {
+      type: "skill-proposal",
+      text: `Suggested skill improvement. Nothing was applied.\n\n${proposal}`,
+      data: { runId: params.runId },
+    },
+    idempotencyKey: `skill-workshop-proposal:${params.runId}`,
+  });
+  if (result.status === "failed") {
+    workshopLog().warn(`skill workshop proposal ${result.stage} failed: ${result.error}`);
+  }
+}
+
 function formatWorkshopChangeNotice(
   agentId: string,
   runId: string,
@@ -96,15 +118,8 @@ function formatWorkshopChangeNotice(
   };
 }
 
-/**
- * Opted-in, supported channels except Slack also get a durable send; every session gets the
- * Learned row. The next foreground turn also gets a system event naming the exact revert call,
- * because an assistant line the model did not write is weak evidence that "undo" means it.
- * A conversation reset or replaced since the review started gets none of it.
- */
 export async function postWorkshopChangeNotice(params: {
   config: OpenClawConfig;
-  /** The reviewed session generation; the notice belongs to it, not to a later reset. */
   generation: WorkshopSessionGeneration;
   runId: string;
   changes: readonly WorkshopChange[];
@@ -124,7 +139,6 @@ export async function postWorkshopChangeNotice(params: {
     notice: { type: SKILL_WORKSHOP_CHANGE_NOTICE_TYPE, text, data, presentation },
     idempotencyKey: `skill-workshop-notice:${params.runId}`,
     systemEvent: undoContext,
-    // Slack never gets a channel message (owner decision).
     ...(resolveSkillWorkshopConfig(params.config).autonomous.channelNotices
       ? { deliver: { skipChannels: ["slack"] } }
       : {}),
@@ -134,7 +148,6 @@ export async function postWorkshopChangeNotice(params: {
       `skill workshop notice skipped: session ${params.generation.sessionKey} was reset`,
     );
   } else if (result.status === "failed") {
-    // The system event still carries the change to the next turn.
     workshopLog().warn(`skill workshop notice ${result.stage} failed: ${result.error}`);
   }
 }

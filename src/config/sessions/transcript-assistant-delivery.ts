@@ -24,13 +24,11 @@ type AssistantDirectiveMessage = {
 
 type AssistantDeliveryFacts = NonNullable<AssistantHistoryMessage["openclawDelivery"]>;
 
-/** Turn-owned display preparation; source text precedes transcript-only hook rewrites. */
 export type PrepareAssistantTranscriptMessage = <T extends AssistantHistoryMessage>(
   message: T,
   sourceText: string | undefined,
 ) => T;
 
-/** Record display ownership without rewriting bytes used by runtime transcript identity. */
 export function recordAssistantManagedMediaUrls<T extends AssistantDirectiveMessage>(
   message: T,
   urls: readonly string[] | undefined,

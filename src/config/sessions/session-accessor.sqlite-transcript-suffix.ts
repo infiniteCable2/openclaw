@@ -233,7 +233,6 @@ function prepareIncrementalTranscriptSuffixMutation(
           .select(["active.active_position", "identity.event_id"])
           .where("identity.session_id", "=", resolved.sessionId)
           .where("identity.event_id", "=", anchorId)
-          // A deleted anchor would cascade away rows counted as the retained prefix.
           .where("identity.seq", "<", startSeq),
       )
     : undefined;
@@ -261,9 +260,6 @@ function prepareIncrementalTranscriptSuffixMutation(
       .where("event_seq", "=", startSeq),
   );
   if (!changedEventWasActive || !anchorId || !anchor || suffixRedirectsOutsideProjection) {
-    // Root-level, inactive, and externally redirected branches can expose durable history outside
-    // the prepared suffix.
-    // Rebuild their derived rows after the fenced mutation instead of publishing an incomplete view.
     return prepareReconciledMutation();
   }
   const retainedActiveCount = anchor.active_position + 1;
@@ -363,7 +359,6 @@ function prepareSqliteTranscriptSuffixMutation(
   return prepareFullTranscriptSuffixMutation(database, resolved, expectedEvents, nextEvents);
 }
 
-/** Mutates an exact transcript suffix while retaining a healthy materialized projection. */
 export function replaceSqliteTranscriptSuffixInTransaction(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
@@ -381,8 +376,6 @@ export function replaceSqliteTranscriptSuffixInTransaction(
   } = {},
 ): void {
   const db = getSessionKysely(database.db);
-  // Planning and mutation share the writer transaction; there is no yield or second writer
-  // between the exact source read and its replacement.
   const plan = prepareSqliteTranscriptSuffixMutation(
     database,
     resolved,
@@ -543,8 +536,6 @@ export function replaceSqliteTranscriptSuffixInTransaction(
     );
   }
 
-  // Destructive suffix rewrites may reuse removed sequence positions. Rotate the raw and visible
-  // cursor generation in the same transaction so a resumed reader cannot silently skip replacements.
   const previousGeneration = readTranscriptGenerationInTransaction(database, resolved.sessionId);
   const generation = rotateTranscriptGenerationInTransaction(database, resolved.sessionId);
   priorWorkspace?.commit(generation, {
@@ -582,8 +573,6 @@ export function replaceSqliteTranscriptSuffixInTransaction(
     unchangedPrefix: previousGeneration
       ? { previousGeneration, firstChangedSeq: plan.startSeq }
       : undefined,
-    // Removing existing suffix rows is destructive even when a prefix survives; a pure
-    // append (no expected rows) keeps the recall revision.
     destructiveRewrite: plan.expectedRows.length > 0,
   });
   if (previousGeneration) {

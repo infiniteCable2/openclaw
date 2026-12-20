@@ -14,7 +14,6 @@ import {
 } from "./runtime/gateway-request-scope.js";
 import type { OpenClawPluginServiceContext } from "./types.js";
 
-/** Issue node access owned by one service, independent of incoming RPC scopes. */
 export function createPluginServiceNodeInvoker(options: {
   registry: PluginRegistry;
   record: PluginRecord;
@@ -32,7 +31,6 @@ export function createPluginServiceNodeInvoker(options: {
   | undefined {
   const { registry, record, lease } = options;
   const runtime = getPluginRegistryRuntime(registry);
-  // Host metadata must not initialize the lazy subagent runtime during service startup.
   const resolver = runtime && getGatewayContextResolver(runtime);
   const gatewayOwner = resolver && getCanonicalGatewayContextResolver(resolver);
   if (!resolver || !gatewayOwner) {
@@ -91,7 +89,6 @@ export function createPluginServiceNodeInvoker(options: {
   ) => {
     const { assertCurrent } = authority;
     const signal = streamSignal ?? authority.signal;
-    // Service creation must not eagerly load the Gateway dispatch graph.
     const [{ dispatchGatewayRequestInProcess }, { createSyntheticPluginRuntimeClient }] =
       await Promise.all([
         import("../gateway/server-in-process-dispatch.js"),
@@ -111,7 +108,6 @@ export function createPluginServiceNodeInvoker(options: {
     if (stream) {
       client.internal = { ...client.internal, nodeInvokeStream: stream };
     }
-    // Ordinary node.invoke still enforces pairing, command grants and path policy.
     const result = await dispatchGatewayRequestInProcess(
       "node.invoke",
       {
@@ -177,8 +173,7 @@ export function createPluginServiceNodeInvoker(options: {
     },
     async openDuplex(request) {
       const authority = prepare(request, true);
-      const { openOwnedGatewayNodeDuplex } =
-        await import("../gateway/server-plugins-node-runtime.js");
+      const { openOwnedGatewayNodeDuplex } = await import("../gateway/node-duplex-invoke.js");
       authority.assertCurrent();
       const context = resolver();
       if (!context?.nodeRegistry) {
@@ -202,7 +197,7 @@ export function createPluginServiceNodeInvoker(options: {
       };
       return await openOwnedGatewayNodeDuplex({
         params: request,
-        context,
+        sendInvokeInput: (invokeId, frame) => context.nodeRegistry.sendInvokeInput(invokeId, frame),
         ...boundAuthority,
         invokeNode: (params, stream, signal) => invoke(params, boundAuthority, stream, signal),
       });

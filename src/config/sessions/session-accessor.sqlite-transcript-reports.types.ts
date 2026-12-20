@@ -96,6 +96,7 @@ export type TranscriptReport =
        * Producers compare their monotonic accepted endpoint here and skip
        * older/equal ranges; naming a receipt alone does not deduplicate history.
        */
+      customRunId?: string;
       selectReport: (
         latest: CustomMessageReport | undefined,
       ) => CustomMessageReportAppend | undefined;
@@ -114,7 +115,7 @@ export type TranscriptReportSelection =
   | { kind: "assistant"; responseId: string }
   | Pick<
       Extract<TranscriptReport, { kind: "custom" }>,
-      "kind" | "customTypes" | "receipt" | "suppressWhenAssistantRun"
+      "kind" | "customTypes" | "receipt" | "suppressWhenAssistantRun" | "customRunId"
     >;
 
 export type PreparedTranscriptReport = {

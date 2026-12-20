@@ -49,7 +49,12 @@ test("binds two signed operator devices to one person and retires an unlinked co
   );
   testState.agentsConfig = { ownership: "explicit", entries: { assistant: {}, other: {} } };
   const devices = ["desk", "kitchen"].map((label) => {
-    const identityPath = path.join(tempDirs.make("openclaw-paired-person-"), `${label}.sqlite`);
+    const identityPath = path.join(
+      tempDirs.make("openclaw-paired-person-"),
+      label,
+      "client",
+      "credentials.sqlite",
+    );
     return {
       identityPath,
       identity: {
@@ -108,9 +113,9 @@ test("binds two signed operator devices to one person and retires an unlinked co
       });
       expect(created).toMatchObject({
         ok: true,
-        payload: { profile: { displayName: "Ada", emails: [], githubIdentity: null } },
+        payload: { profileId: expect.any(String) },
       });
-      const profileId = created.payload?.profile.id;
+      const profileId = created.payload?.profileId;
       if (!profileId) {
         throw new Error("Expected a native person profile");
       }

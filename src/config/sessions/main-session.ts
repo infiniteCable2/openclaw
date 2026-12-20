@@ -3,7 +3,6 @@ import {
   resolveAmbientOwnerAgentId,
   tryResolveAmbientOwnerAgentId,
 } from "../../agents/agent-scope-config.js";
-// Main-session keys normalize configured agents and legacy aliases into store keys.
 import {
   buildAgentMainSessionKey,
   normalizeAgentId,
@@ -19,7 +18,6 @@ import type { SessionScope } from "./types.js";
 const FALLBACK_DEFAULT_AGENT_ID = "main";
 export const SESSION_ROUTING_CHANGED_ERROR_REASON = "session-routing-changed";
 
-/** Resolves the configured main session key, honoring global session scope. */
 export function resolveMainSessionKey(cfg: OpenClawConfig): string {
   return resolveCanonicalMainSessionKey({
     agentId: resolveAmbientOwnerAgentId(cfg, undefined, {
@@ -31,7 +29,6 @@ export function resolveMainSessionKey(cfg: OpenClawConfig): string {
   });
 }
 
-/** Resolves the owner and canonical session target for ambient system work. */
 export function resolveSystemMainSessionTarget(cfg: OpenClawConfig): {
   agentId: string;
   sessionKey: string;
@@ -47,16 +44,12 @@ export function resolveSystemMainSessionTarget(cfg: OpenClawConfig): {
   };
 }
 
-/** Resolves the main session owned by configured ambient system work. */
 export function resolveSystemMainSessionKey(cfg: OpenClawConfig): string {
   return resolveSystemMainSessionTarget(cfg).sessionKey;
 }
 
-/** Stable fingerprint for the config values that canonicalize chat session keys. */
 export function resolveSessionRoutingContract(cfg: OpenClawConfig): string {
   const scope = cfg?.session?.scope ?? "per-sender";
-  // Global keys carry no agent namespace, so their durable fixed-store owner is
-  // part of the routing contract; otherwise stale clients can target a changed row.
   const persistedOwner =
     scope === "global"
       ? resolvePersistedSessionStoreOwnerForKey(cfg, "global")
@@ -79,7 +72,6 @@ export function resolveSessionRoutingContract(cfg: OpenClawConfig): string {
 
 export { resolveAgentIdFromSessionKey };
 
-/** Resolves the main session key for one explicit agent. */
 export function resolveAgentMainSessionKey(params: {
   cfg?: { session?: { mainKey?: string } };
   agentId: string;
@@ -90,7 +82,6 @@ export function resolveAgentMainSessionKey(params: {
   });
 }
 
-/** Resolves an explicit agent id to its canonical main session key. */
 export function resolveExplicitAgentSessionKey(params: {
   cfg?: { session?: { scope?: SessionScope; mainKey?: string } };
   agentId?: string | null;
@@ -102,7 +93,6 @@ export function resolveExplicitAgentSessionKey(params: {
   return resolveAgentMainSessionKey({ cfg: params.cfg, agentId });
 }
 
-/** Canonicalizes main-session aliases to the current scoped session key. */
 export function canonicalizeMainSessionAlias(params: {
   cfg?: { session?: { scope?: SessionScope; mainKey?: string } };
   agentId: string;
@@ -114,7 +104,6 @@ export function canonicalizeMainSessionAlias(params: {
   }
 
   const mainKey = normalizeMainKey(params.cfg?.session?.mainKey);
-  // Ordinary session keys cannot match a main alias; avoid constructing all four aliases.
   if (
     raw !== "main" &&
     raw !== mainKey &&
@@ -127,10 +116,6 @@ export function canonicalizeMainSessionAlias(params: {
   const agentMainSessionKey = buildAgentMainSessionKey({ agentId, mainKey });
   const agentMainAliasKey = buildAgentMainSessionKey({ agentId, mainKey: "main" });
 
-  // Also recognize legacy keys built with the hardcoded DEFAULT_AGENT_ID ("main")
-  // when the configured agent differs. resolveSessionKey() historically used
-  // DEFAULT_AGENT_ID="main" for all write paths, producing "agent:main:<mainKey>"
-  // even when the configured agent is e.g. "ops".
   const legacyMainKey = buildAgentMainSessionKey({ agentId: FALLBACK_DEFAULT_AGENT_ID, mainKey });
   const legacyMainAliasKey = buildAgentMainSessionKey({
     agentId: FALLBACK_DEFAULT_AGENT_ID,

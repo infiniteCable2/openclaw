@@ -22,7 +22,6 @@ function respondVerification(request: MatrixGatewayRequest, result: unknown, suc
       cfg: request.context.getRuntimeConfig(),
       accountId: normalizeOptionalString(request.params.accountId),
     }).accountId;
-    // Owner-routed CLI calls preserve structured failure output and the selected account.
     request.respond(true, { result, accountId });
   } else {
     request.respond(success, result);

@@ -22,6 +22,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { listCoreGatewayMethodNames } from "./methods/core-method-policy.js";
+import { expectRpcFailure, expectRpcSuccess } from "./rpc-frame.test-support.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayRequestOptions } from "./server-methods/types.js";
 
@@ -77,7 +78,6 @@ beforeEach(async () => {
     ),
   };
   await state.writeConfig(config);
-  // The skills.workshop.* methods belong to the bundled skill-workshop plugin.
   await shareCoreWithWorkshopPluginForTest();
   registry = loadOpenClawPlugins({
     config,
@@ -108,21 +108,16 @@ afterEach(async () => {
 describe("Workshop through Gateway authorization and dispatch", () => {
   it("lets operator.read list, read and page changes but refuses every mutation", async () => {
     const readScopes = ["operator.read"];
-    expect(await dispatch("skills.workshop.list", { agentId: "ops" }, readScopes)).toMatchObject({
-      ok: true,
-      payload: {
-        agentId: "ops",
-        mode: "off",
-        skills: [{ name: "deploy-notes", description: "Prepare a deployment receipt." }],
-        archived: [],
-      },
+    expectRpcSuccess(await dispatch("skills.workshop.list", { agentId: "ops" }, readScopes), {
+      agentId: "ops",
+      mode: "off",
+      skills: [{ name: "deploy-notes", description: "Prepare a deployment receipt." }],
+      archived: [],
     });
-    expect(
+    expectRpcSuccess(
       await dispatch("skills.workshop.read", { agentId: "ops", name: "deploy-notes" }, readScopes),
-    ).toMatchObject({
-      ok: true,
-      payload: { name: "deploy-notes", filePath: "SKILL.md", content: skill, files: ["SKILL.md"] },
-    });
+      { name: "deploy-notes", filePath: "SKILL.md", content: skill, files: ["SKILL.md"] },
+    );
     expect(
       await dispatch("skills.workshop.changes", { agentId: "ops", limit: 1 }, readScopes),
     ).toMatchObject({ ok: true, payload: { changes: [] } });
@@ -149,15 +144,13 @@ describe("Workshop through Gateway authorization and dispatch", () => {
   });
 
   it("archives and restores on disk as the user and exposes the persisted change feed", async () => {
-    expect(
+    expectRpcSuccess(
       await dispatch("skills.workshop.archive", {
         agentId: "ops",
         name: "deploy-notes",
         reason: "superseded",
       }),
-    ).toMatchObject({
-      ok: true,
-      payload: {
+      {
         change: {
           agentId: "ops",
           skillName: "deploy-notes",
@@ -166,7 +159,7 @@ describe("Workshop through Gateway authorization and dispatch", () => {
           summary: "archived: superseded",
         },
       },
-    });
+    );
     await expect(fs.stat(path.join(root, "deploy-notes"))).rejects.toMatchObject({
       code: "ENOENT",
     });
@@ -175,25 +168,21 @@ describe("Workshop through Gateway authorization and dispatch", () => {
     expect(
       await dispatch("skills.workshop.read", { agentId: "ops", name: "deploy-notes", versionId }),
     ).toMatchObject({ ok: true, payload: { content: skill } });
-    expect(
+    expectRpcSuccess(
       await dispatch("skills.workshop.restore", {
         agentId: "ops",
         name: "deploy-notes",
         versionId,
       }),
-    ).toMatchObject({
-      ok: true,
-      payload: { change: { action: "restore", actor: "user", summary: "restored from archive" } },
-    });
+      { change: { action: "restore", actor: "user", summary: "restored from archive" } },
+    );
     expect(await fs.readFile(path.join(root, "deploy-notes", "SKILL.md"), "utf8")).toBe(skill);
-    expect(await dispatch("skills.workshop.changes", { agentId: "ops", limit: 1 })).toMatchObject({
-      ok: true,
-      payload: { changes: [{ skillName: "deploy-notes", action: "restore", actor: "user" }] },
+    expectRpcSuccess(await dispatch("skills.workshop.changes", { agentId: "ops", limit: 1 }), {
+      changes: [{ skillName: "deploy-notes", action: "restore", actor: "user" }],
     });
   });
 
   it("lists and reads on-disk drafts for operator.read, and applies or discards them for admin only", async () => {
-    // Drafts are plain directories under .drafts/; Doctor writes this same shape.
     const drafted = skill.replace(
       "Keep the signed receipt.",
       "Keep and attach the signed receipt.",
@@ -228,45 +217,37 @@ describe("Workshop through Gateway authorization and dispatch", () => {
       },
     ]);
     const first = { agentId: "ops", name: "deploy-notes", draftId: "deploy-notes-1a2b3c4d" };
-    expect(await dispatch("skills.workshop.read", first, readScopes)).toMatchObject({
-      ok: true,
-      payload: {
-        name: "deploy-notes",
-        filePath: "SKILL.md",
-        content: drafted,
-        files: ["SKILL.md"],
-      },
+    expectRpcSuccess(await dispatch("skills.workshop.read", first, readScopes), {
+      name: "deploy-notes",
+      filePath: "SKILL.md",
+      content: drafted,
+      files: ["SKILL.md"],
     });
     for (const method of ["skills.workshop.applyDraft", "skills.workshop.discardDraft"]) {
-      expect(await dispatch(method, first, readScopes)).toMatchObject({
-        ok: false,
-        error: { code: "FORBIDDEN", message: "missing scope: operator.admin" },
+      expectRpcFailure(await dispatch(method, first, readScopes), {
+        code: "FORBIDDEN",
+        message: "missing scope: operator.admin",
       });
     }
-    expect(
+    expectRpcFailure(
       await dispatch("skills.workshop.applyDraft", { ...first, name: "other-skill" }),
-    ).toMatchObject({
-      ok: false,
-      error: {
+      {
         code: "INVALID_REQUEST",
         message:
           'Draft "deploy-notes-1a2b3c4d" is for skill "deploy-notes", not "other-skill". Reload the drafts.',
       },
-    });
+    );
 
-    expect(await dispatch("skills.workshop.applyDraft", first)).toMatchObject({
-      ok: true,
-      payload: {
-        changes: [
-          {
-            skillName: "deploy-notes",
-            action: "write_file",
-            actor: "user",
-            summary: "attach the receipt",
-            versionId: expect.any(String),
-          },
-        ],
-      },
+    expectRpcSuccess(await dispatch("skills.workshop.applyDraft", first), {
+      changes: [
+        {
+          skillName: "deploy-notes",
+          action: "write_file",
+          actor: "user",
+          summary: "attach the receipt",
+          versionId: expect.any(String),
+        },
+      ],
     });
     expect(await fs.readFile(path.join(root, "deploy-notes", "SKILL.md"), "utf8")).toBe(drafted);
     await expect(fs.stat(path.join(root, ".drafts", first.draftId))).rejects.toMatchObject({
@@ -282,10 +263,7 @@ describe("Workshop through Gateway authorization and dispatch", () => {
     await expect(fs.stat(path.join(root, ".drafts", second.draftId))).rejects.toMatchObject({
       code: "ENOENT",
     });
-    expect(await dispatch("skills.workshop.list", { agentId: "ops" })).toMatchObject({
-      ok: true,
-      payload: { drafts: [] },
-    });
+    expectRpcSuccess(await dispatch("skills.workshop.list", { agentId: "ops" }), { drafts: [] });
   });
 
   const reviewRunId = `skill-workshop-review:${reviewId}`;
@@ -348,10 +326,7 @@ describe("Workshop through Gateway authorization and dispatch", () => {
       const final = doc("Rewritten checklist.");
       await review("create", { content: final });
       const target = { agentId: "ops", name };
-      expect(await dispatch("skills.workshop.read", target)).toMatchObject({
-        ok: true,
-        payload: { content: final },
-      });
+      expectRpcSuccess(await dispatch("skills.workshop.read", target), { content: final });
       const writes = [
         recorded(name, "create"),
         ...(scenario === "interleaved"
@@ -360,25 +335,15 @@ describe("Workshop through Gateway authorization and dispatch", () => {
         recorded(name, "archive"),
         ...(scenario === "existing" ? [] : [recorded(name, "create")]),
       ];
-      expect(await dispatch("skills.workshop.changes", { agentId: "ops" })).toMatchObject({
-        ok: true,
-        payload: { changes: writes },
+      expectRpcSuccess(await dispatch("skills.workshop.changes", { agentId: "ops" }), {
+        changes: writes,
       });
       const undone = await dispatch("skills.workshop.undo", { agentId: "ops", runId: reviewRunId });
       if (scenario === "existing") {
-        expect(undone).toMatchObject({
-          ok: true,
-          payload: { status: "undone", changes: [{ action: "restore" }] },
-        });
-        expect(await dispatch("skills.workshop.read", target)).toMatchObject({
-          ok: true,
-          payload: { content: skill },
-        });
+        expectRpcSuccess(undone, { status: "undone", changes: [{ action: "restore" }] });
+        expectRpcSuccess(await dispatch("skills.workshop.read", target), { content: skill });
       } else {
-        expect(undone).toMatchObject({
-          ok: true,
-          payload: { status: "undone", changes: [{ action: "archive" }] },
-        });
+        expectRpcSuccess(undone, { status: "undone", changes: [{ action: "archive" }] });
         await expect(fs.stat(path.join(root, name))).rejects.toMatchObject({ code: "ENOENT" });
       }
     },
@@ -406,23 +371,16 @@ describe("Workshop through Gateway authorization and dispatch", () => {
       recorded(name, "archive"),
       recorded(name, "patch"),
     ];
-    expect(await dispatch("skills.workshop.changes", { agentId: "ops" })).toMatchObject({
-      ok: true,
-      payload: { changes: writes },
+    expectRpcSuccess(await dispatch("skills.workshop.changes", { agentId: "ops" }), {
+      changes: writes,
     });
-    expect(
+    expectRpcSuccess(
       await dispatch("skills.workshop.undo", { agentId: "ops", runId: reviewRunId }),
-    ).toMatchObject({
-      ok: true,
-      payload: { status: "undone", changes: [{ action: "restore" }] },
-    });
-    expect(await dispatch("skills.workshop.read", target)).toMatchObject({
-      ok: true,
-      payload: { content: replacement },
-    });
-    expect(await dispatch("skills.workshop.read", { ...target, filePath })).toMatchObject({
-      ok: true,
-      payload: { content: support },
+      { status: "undone", changes: [{ action: "restore" }] },
+    );
+    expectRpcSuccess(await dispatch("skills.workshop.read", target), { content: replacement });
+    expectRpcSuccess(await dispatch("skills.workshop.read", { ...target, filePath }), {
+      content: support,
     });
   });
 
@@ -475,9 +433,9 @@ describe("Workshop through Gateway authorization and dispatch", () => {
     await expect(fs.stat(path.join(root, "deploy-notes"))).rejects.toMatchObject({
       code: "ENOENT",
     });
-    expect(await dispatch("skills.workshop.undo", params)).toMatchObject({
-      ok: true,
-      payload: { status: "already-undone", changes: [] },
+    expectRpcSuccess(await dispatch("skills.workshop.undo", params), {
+      status: "already-undone",
+      changes: [],
     });
   });
 
@@ -486,10 +444,7 @@ describe("Workshop through Gateway authorization and dispatch", () => {
     const target = { agentId: "ops", name: "deploy-notes" };
     expect(await dispatch("skills.workshop.archive", target)).toMatchObject({ ok: true });
     expect(await dispatch("skills.workshop.restore", target)).toMatchObject({ ok: true });
-    expect(await dispatch("skills.workshop.read", target)).toMatchObject({
-      ok: true,
-      payload: { content: skill },
-    });
+    expectRpcSuccess(await dispatch("skills.workshop.read", target), { content: skill });
     expect(
       await dispatch("skills.workshop.undo", {
         agentId: target.agentId,
@@ -507,9 +462,9 @@ describe("Workshop through Gateway authorization and dispatch", () => {
       const undo = { agentId: target.agentId, runId: `skill-workshop-review:${reviewId}` };
       expect(await dispatch("skills.workshop.archive", target)).toMatchObject({ ok: true });
       if (action === "create") {
-        expect(await dispatch("skills.workshop.undo", undo)).toMatchObject({
-          ok: true,
-          payload: { status: "already-undone", changes: [] },
+        expectRpcSuccess(await dispatch("skills.workshop.undo", undo), {
+          status: "already-undone",
+          changes: [],
         });
       }
 
@@ -521,27 +476,19 @@ describe("Workshop through Gateway authorization and dispatch", () => {
       await fs.mkdir(path.join(draft, "templates"), { recursive: true });
       await fs.writeFile(path.join(draft, "SKILL.md"), replacement);
       await fs.writeFile(path.join(draft, filePath), checklist);
-      expect(await dispatch("skills.workshop.applyDraft", { ...target, draftId })).toMatchObject({
-        ok: true,
-        payload: { changes: [{ action: "create", actor: "user" }] },
+      expectRpcSuccess(await dispatch("skills.workshop.applyDraft", { ...target, draftId }), {
+        changes: [{ action: "create", actor: "user" }],
       });
       const changes = { agentId: target.agentId };
       const before = await dispatch("skills.workshop.changes", changes);
       expect(before.ok).toBe(true);
 
       const result = await dispatch("skills.workshop.undo", undo);
-      expect(await dispatch("skills.workshop.read", target)).toMatchObject({
-        ok: true,
-        payload: { content: replacement },
+      expectRpcSuccess(await dispatch("skills.workshop.read", target), { content: replacement });
+      expectRpcSuccess(await dispatch("skills.workshop.read", { ...target, filePath }), {
+        content: checklist,
       });
-      expect(await dispatch("skills.workshop.read", { ...target, filePath })).toMatchObject({
-        ok: true,
-        payload: { content: checklist },
-      });
-      expect(result).toMatchObject({
-        ok: true,
-        payload: { status: "already-undone", changes: [] },
-      });
+      expectRpcSuccess(result, { status: "already-undone", changes: [] });
       expect(await dispatch("skills.workshop.changes", changes)).toEqual(before);
     },
   );
@@ -563,19 +510,14 @@ describe("Workshop through Gateway authorization and dispatch", () => {
         },
       });
     }
-    expect(await dispatch("skills.workshop.list", { agentId: "ghost" })).toMatchObject({
-      ok: false,
-      error: { code: "INVALID_REQUEST", message: 'unknown agent id "ghost"' },
+    expectRpcFailure(await dispatch("skills.workshop.list", { agentId: "ghost" }), {
+      code: "INVALID_REQUEST",
+      message: 'unknown agent id "ghost"',
     });
-    expect(
-      await dispatch("skills.workshop.archive", { agentId: "ops", name: "ghost" }),
-    ).toMatchObject({
-      ok: false,
-      error: {
-        code: "INVALID_REQUEST",
-        message:
-          'No workshop skill named "ghost". Call action=list to see skills, or action=create to add one.',
-      },
+    expectRpcFailure(await dispatch("skills.workshop.archive", { agentId: "ops", name: "ghost" }), {
+      code: "INVALID_REQUEST",
+      message:
+        'No workshop skill named "ghost". Call action=list to see skills, or action=create to add one.',
     });
     expect(
       await dispatch("skills.workshop.undo", {
@@ -609,23 +551,17 @@ describe("Workshop through Gateway authorization and dispatch", () => {
     ];
     const curators = ["status", "pin", "unpin", "restore"];
     for (const method of proposals.map((name) => `skills.proposals.${name}`)) {
-      expect(await dispatch(method, { proposalId: "retired", anything: true })).toMatchObject({
-        ok: false,
-        error: {
-          code: "INVALID_REQUEST",
-          message:
-            "Skill Workshop proposals are retired. Workshop changes apply immediately and are undoable: use skills.workshop.list/changes/read/archive/restore (CLI: openclaw skills workshop ...).",
-        },
+      expectRpcFailure(await dispatch(method, { proposalId: "retired", anything: true }), {
+        code: "INVALID_REQUEST",
+        message:
+          "Skill Workshop proposals are retired. Workshop changes apply immediately and are undoable: use skills.workshop.list/changes/read/archive/restore (CLI: openclaw skills workshop ...).",
       });
     }
     for (const method of curators.map((name) => `skills.curator.${name}`)) {
-      expect(await dispatch(method, {})).toMatchObject({
-        ok: false,
-        error: {
-          code: "INVALID_REQUEST",
-          message:
-            "Skill curator methods are retired. Use skills.workshop.list for Workshop skills, usage, and saved versions, and skills.workshop.archive/restore to change them (CLI: openclaw skills workshop ...).",
-        },
+      expectRpcFailure(await dispatch(method, {}), {
+        code: "INVALID_REQUEST",
+        message:
+          "Skill curator methods are retired. Use skills.workshop.list for Workshop skills, usage, and saved versions, and skills.workshop.archive/restore to change them (CLI: openclaw skills workshop ...).",
       });
     }
   });

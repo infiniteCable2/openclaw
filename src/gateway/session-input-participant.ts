@@ -11,7 +11,6 @@ import type { InputProvenance } from "../sessions/input-provenance.js";
 import { isOperatorUiClient } from "../utils/message-channel.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 
-/** Only the live authenticated profile establishes a person; client metadata stays unresolved. */
 export function resolveGatewayInputParticipant(
   client:
     | Pick<GatewayClient, "authenticatedUserProfile" | "internal" | "connect">
@@ -30,7 +29,6 @@ export function resolveGatewayInputParticipant(
   if (profileId) {
     return { type: "profile", id: profileId };
   }
-  // Direct dispatch can omit transport metadata; absence cannot identify a sender.
   const clientInfo = client.connect?.client;
   return !clientInfo || isOperatorUiClient(clientInfo)
     ? undefined

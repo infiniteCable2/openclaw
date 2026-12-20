@@ -61,10 +61,10 @@ test("requires manual operator pairing and a matching personal profile before na
             })
           ).ok,
         ).toBe(true);
-        const person = await rpcReq<{ profile: { id: string } }>(admin, "users.create", {
+        const person = await rpcReq<{ profileId: string }>(admin, "users.create", {
           displayName: "Matrix Reviewer",
         });
-        const profileId = person.payload?.profile.id;
+        const profileId = person.payload?.profileId;
         if (!profileId) {
           throw new Error("Missing test person");
         }

@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   CONVERSATION_PUBLICATIONS_TABLE,
@@ -26,6 +27,9 @@ it("adds the publication journal to an admitted older database and retains its n
       const older = new DatabaseSync(databasePath);
       older.exec(`DROP TABLE ${CONVERSATION_PUBLICATIONS_TABLE}`);
       older.close();
+      // A raw fixture connection bypasses the native schema mutation listener.
+      // Reopen with cold admission, as on first start against an older database.
+      retireSqliteDatabaseAdmissionForPath(databasePath);
 
       const reopened = openOpenClawAgentDatabase(options);
       expect(
@@ -33,6 +37,7 @@ it("adds the publication journal to an admitted older database and retains its n
           .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?")
           .get(CONVERSATION_PUBLICATIONS_TABLE),
       ).toBeUndefined();
+      ensureConversationPublicationsSchema(reopened.db);
       ensureConversationPublicationsSchema(reopened.db);
       expect(
         reopened.db.prepare(`PRAGMA foreign_key_list(${CONVERSATION_PUBLICATIONS_TABLE})`).all(),

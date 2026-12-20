@@ -5,7 +5,6 @@ import { normalizeMediaFacts, resolveMediaFactKind } from "../media/media-facts.
 import { resolveMediaProcessingIntent } from "../media/media-processing.js";
 import type { MediaAttachment } from "./types.js";
 
-/** Normalizes a local attachment path while rejecting remote file URLs and Windows UNC paths. */
 export function normalizeAttachmentPath(raw?: string | null): string | undefined {
   const value = normalizeOptionalString(raw);
   if (!value) {
@@ -26,12 +25,14 @@ export function normalizeAttachmentPath(raw?: string | null): string | undefined
   return value;
 }
 
-/** Converts ordered media facts into indexed attachment records. */
 export function normalizeAttachments(
   media: Parameters<typeof normalizeMediaFacts>[0],
 ): MediaAttachment[] {
   return normalizeMediaFacts(media)
-    .map((fact, index) => {
+    .flatMap((fact, index) => {
+      if (fact.nativeAudio && resolveMediaFactKind(fact) === "audio") {
+        return [];
+      }
       const attachment: MediaAttachment = {
         path: fact.path,
         url: fact.url,
@@ -60,7 +61,6 @@ export function normalizeAttachments(
     .filter((entry) => Boolean(entry.path ?? entry.url));
 }
 
-/** Classifies an attachment by authoritative kind, MIME, then canonical filename metadata. */
 export function resolveAttachmentKind(attachment: MediaAttachment): Exclude<MediaKind, "sticker"> {
   const kind = resolveMediaFactKind({
     path: attachment.path,
@@ -71,7 +71,6 @@ export function resolveAttachmentKind(attachment: MediaAttachment): Exclude<Medi
   return kind === "sticker" ? "image" : kind === "document" ? "unknown" : (kind ?? "unknown");
 }
 
-/** Returns true when the attachment is classified as audio media. */
 export function isAudioAttachment(attachment: MediaAttachment): boolean {
   return (
     resolveMediaProcessingIntent(attachment).automaticUnderstanding &&
@@ -79,7 +78,6 @@ export function isAudioAttachment(attachment: MediaAttachment): boolean {
   );
 }
 
-/** Returns true when the attachment is classified as image media. */
 export function isImageAttachment(attachment: MediaAttachment): boolean {
   return (
     resolveMediaProcessingIntent(attachment).automaticUnderstanding &&

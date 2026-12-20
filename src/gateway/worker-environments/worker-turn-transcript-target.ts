@@ -45,32 +45,7 @@ type PreparedWorkerTranscript = {
 };
 
 const preparedWorkerTranscript = new AsyncLocalStorage<PreparedWorkerTranscript>();
-const admittedWorkerTranscript = new AsyncLocalStorage<{
-  target: BoundAgentRunSessionTarget;
-  assertCurrent: () => void;
-}>();
 
-/** Only the launching worker owner can attest setup before input consumption. */
-export function captureWorkerTurnInputSource(
-  identity: Pick<BoundAgentRunSessionTarget, "agentId" | "sessionKey" | "sessionId">,
-): SessionSourceAssertion {
-  const admitted = admittedWorkerTranscript.getStore();
-  if (
-    !admitted ||
-    admitted.target.agentId !== identity.agentId ||
-    admitted.target.sessionKey !== identity.sessionKey ||
-    admitted.target.sessionId !== identity.sessionId
-  ) {
-    throw new Error("Worker input requires current placement admission");
-  }
-  admitted.assertCurrent();
-  return composeSessionSourceAssertion([
-    admitted.assertCurrent,
-    captureWorkerTurnTranscriptSource(admitted.target),
-  ]);
-}
-
-/** Keep receipt-published facts alive from the worker read through the final effect. */
 async function prepareWorkerTranscript(
   target: BoundAgentRunSessionTarget,
   assertPreparing: () => void,
@@ -112,7 +87,6 @@ async function prepareWorkerTranscript(
               before?.archivedAt === after?.archivedAt,
           });
         predicate = retainPredicate(target.expectedWriterRunId !== undefined);
-        // Completed results retain the session while their caller releases its writer.
         settlementPredicate =
           target.expectedWriterRunId === undefined ? predicate : retainPredicate(false);
         facts.release();
@@ -126,7 +100,6 @@ async function prepareWorkerTranscript(
         });
         let active = true;
         prepared = {
-          // The source owns physical routing; turn admission keeps its logical store identity.
           target,
           source,
           readCurrent: ({ expectedWriterRunId }) => {
@@ -260,7 +233,6 @@ export function resolveWorkerTurnTranscriptTarget(
   return target;
 }
 
-/** Keep the chosen session backend through worker turn settlement. */
 export async function withWorkerTurnTranscriptDatabase<T>(
   turn: WorkerTranscriptTurn,
   controls: {
@@ -275,7 +247,6 @@ export async function withWorkerTurnTranscriptDatabase<T>(
   let executing = false;
   let authority: Awaited<ReturnType<typeof controls.prepareAuthority>> | undefined;
   const assertPreparing = () => {
-    // Execution owns subsequent liveness and can settle after releasing its placement claim.
     if (executing) {
       return;
     }
@@ -295,10 +266,7 @@ export async function withWorkerTurnTranscriptDatabase<T>(
     const originalSessionTarget = turn.sessionTarget;
     turn.sessionTarget = current;
     try {
-      return await admittedWorkerTranscript.run(
-        { target: current, assertCurrent: () => controls.assertCurrent() },
-        () => run(current),
-      );
+      return await run(current);
     } finally {
       turn.sessionTarget = originalSessionTarget;
     }
@@ -342,7 +310,6 @@ export async function withWorkerTurnTranscriptDatabase<T>(
   }
 }
 
-/** Reuse the accepted turn identity as a transaction-local source predicate. */
 export function captureWorkerTurnTranscriptSource(
   target: BoundAgentRunSessionTarget,
   predicate?: {
@@ -390,7 +357,6 @@ export function captureWorkerTurnTranscriptSource(
   if (memory) {
     return () => assertEntry(readCapturedSessionActorEntry(memory, target.sessionKey));
   }
-  // RPC callbacks run in the connection context, outside the launching turn scope.
   const captured = findPreparedTranscript(target);
   const assertCurrent = () =>
     assertEntry(currentPreparedTranscript(target, captured).readCurrent(target));
@@ -425,7 +391,6 @@ export function captureWorkerTurnTranscriptSource(
   });
 }
 
-/** Callers retaining a source outside a turn must own its prepared lifetime. */
 export async function prepareWorkerTurnTranscriptSource(
   ...args: Parameters<typeof captureWorkerTurnTranscriptSource>
 ) {

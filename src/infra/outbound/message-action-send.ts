@@ -27,7 +27,7 @@ import type { AssistantDeliveryTtsFacts } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { resolveLocalMediaPath } from "../../media/local-media-path.js";
-import { resolveOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
+import { stageOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
@@ -51,7 +51,11 @@ import {
   applyMessageCrossContextMarker,
   executeGatewayAction,
 } from "./message-action-execution.js";
-import { collectAttachmentSources, normalizeSandboxMediaSource } from "./message-action-params.js";
+import {
+  collectAttachmentSources,
+  isLocalMessageMediaSource,
+  normalizeSandboxMediaSource,
+} from "./message-action-params.js";
 import { annotateSourceDelivery } from "./message-action-result-acceptance.js";
 import {
   applySendLocationToActionParams,
@@ -93,7 +97,6 @@ export async function buildMessagePayload(params: {
   if (actionParams.pin === true && actionParams.delivery == null) {
     actionParams.delivery = { pin: { enabled: true } };
   }
-  // Models may emit message body under non-canonical aliases.
   if (typeof actionParams.message !== "string" || !actionParams.message.trim()) {
     for (const alias of ["SendMessage", "content", "text"] as const) {
       const value = actionParams[alias];
@@ -119,8 +122,6 @@ export async function buildMessagePayload(params: {
   const hasPresentation = hasMessagePresentationBlocks(actionParams.presentation);
   const hasInteractive = hasLegacyInteractiveReplyBlocks(actionParams.interactive);
   const rawLocation = actionParams.location;
-  // The flat tool schema also carries scheduled-event `location` as a string,
-  // and some models pad unused optional slots with blanks. Keep real send locations strict.
   let location =
     typeof rawLocation === "string" && normalizeOptionalString(rawLocation) === undefined
       ? undefined
@@ -219,7 +220,6 @@ export async function buildMessagePayload(params: {
   message = stripPlainTextToolCallBlocks(stripUnsupportedCitationControlMarkers(parsed.text), {
     resolveProtectedRanges: findCodeRegions,
   });
-  // Append verified text after processing authored directives, never as another directive.
   if (params.appendedReplyText) {
     message = appendDistinctReplyText(message, params.appendedReplyText);
   }
@@ -372,8 +372,6 @@ export async function buildMessagePayload(params: {
   };
 }
 
-// Detects leftover `{variable}` placeholders after prefix interpolation. Non-global so
-// `.test()` stays stateless; mirrors the variable shape in response-prefix-template.ts.
 const UNRESOLVED_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 
 export async function executeMessageSend(ctx: ResolvedActionContext): Promise<MessageActionResult> {
@@ -402,13 +400,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     agentId,
   });
 
-  // `message(action=send)` crosses into other conversations, so mirror the direct-reply
-  // egress and prepend messages.responsePrefix here too; otherwise the disambiguation
-  // prefix is silently dropped on tool sends while replies keep it. Interpolate the
-  // template like normalize-reply.ts so identity tokens render. model/provider/thinking
-  // tokens come from the calling run's model selection; callers without one (CLI, Gateway
-  // RPC) leave them unresolved, and we skip prefixing instead of leaking a literal `{model}`.
-  // The startsWith guard matches normalize-reply.ts and keeps re-runs idempotent.
   const responsePrefix = resolveResponsePrefixTemplate(
     resolveResponsePrefix(cfg, agentId ?? "", {
       channel,
@@ -453,8 +444,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     resolveReplyTransport: channelPlugin.threading?.resolveReplyTransport,
     replyToIsExplicit: initialReply?.source === "explicit",
   });
-  // Route resolution is read-only; persist only after the send succeeds so a
-  // failed probe cannot rebind the main session's delivery route.
   const outboundRoute =
     agentId && !dryRun
       ? await resolveOutboundSessionRoute({
@@ -470,9 +459,18 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
         })
       : null;
+  await input.checkSessionRoute?.(outboundRoute);
   if (outboundRoute) {
     params["__sessionKey"] = outboundRoute.sessionKey;
   }
+  const sessionRoute = outboundRoute
+    ? {
+        sessionKey: outboundRoute.sessionKey,
+        ...(outboundRoute.threadId !== undefined
+          ? { threadId: String(outboundRoute.threadId) }
+          : {}),
+      }
+    : undefined;
   if (agentId) {
     params["__agentId"] = agentId;
   }
@@ -481,10 +479,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     initialReply && canonicalReplyToId && canonicalReplyToId !== initialReply.replyToId
       ? { ...initialReply, replyToId: canonicalReplyToId }
       : initialReply;
-  // Durable route/session persistence commits only on send success. A failed
-  // probe (missing channel credentials above all) must not rebind the folded
-  // main session's delivery route or mint a conversation identity. Once-only:
-  // multi-payload sends report several platform results for one route.
   let outboundRoutePersisted = false;
   const commitOutboundSessionRoute = async () => {
     if (outboundRoutePersisted || !outboundRoute) {
@@ -549,8 +543,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   delete params.voiceId;
   delete params.voiceExpression;
   throwIfAborted(abortSignal);
-  // Send payload construction performs the final media-list normalization, so
-  // bind access to those canonical sources instead of the earlier action hints.
   const mediaAccess =
     input.mediaAccess ??
     resolveAgentScopedOutboundMediaAccess({
@@ -562,8 +554,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       accountId: input.sessionKey ? (input.requesterAccountId ?? accountId) : accountId,
     });
 
-  // Required queue persistence is itself an ownership decision: neither the
-  // remote gateway action nor a provider-native action may bypass core queueing.
   const requiresCoreDelivery =
     input.forceCoreDelivery === true || input.requireQueuePersistence === true;
   const usesGatewayAction =
@@ -580,17 +570,24 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       const stagedMediaUrls = await Promise.all(
         mediaUrls.map(async (mediaUrl) => {
           const localPath = resolveLocalMediaPath(mediaUrl);
-          // The Gateway sees only the session key, so a turn's room policy is applied here.
-          const staged =
+          const workspaceRead =
             localPath &&
-            (workspaceRoots.some((root) =>
+            workspaceRoots.some((root) =>
               isPathInside(path.resolve(root), path.resolve(localPath)),
-            ) ||
-              (input.requesterOrigin && !resolveManagedMediaRoot(localPath)));
-          if (!staged) {
+            );
+          const turnRead =
+            input.requesterOrigin &&
+            (localPath ? !resolveManagedMediaRoot(localPath) : isLocalMessageMediaSource(mediaUrl));
+          if (!workspaceRead && !turnRead) {
             return mediaUrl;
           }
-          return (await resolveOutboundAttachmentFromUrl(mediaUrl, maxBytes, { mediaAccess })).path;
+          const staged = await stageOutboundAttachmentFromUrl(
+            mediaUrl,
+            maxBytes,
+            { mediaAccess },
+            sendPayload.forceDocument,
+          );
+          return staged.path;
         }),
       );
       if (!stagedMediaUrls.every((mediaUrl, index) => mediaUrl === mediaUrls[index])) {
@@ -610,8 +607,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     applySendPayloadPartsToActionParams(params, sendPayload);
   }
 
-  // Gateway action ownership wins even when this process has a render-capable
-  // outbound adapter; credentials and account selection may exist only remotely.
   const gatewayPluginAction = requiresCoreDelivery
     ? null
     : await executeGatewayAction(ctx, {
@@ -625,12 +620,11 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           accountId: accountId ?? undefined,
           handledBy: "plugin",
           payload,
+          ...(sessionRoute ? { sessionRoute } : {}),
           dryRun,
         }),
       });
   if (gatewayPluginAction) {
-    // The Gateway commits the route and transcript together. Repeating the route
-    // write here opens a second process-local owner behind its resident session.
     return await annotateSourceDelivery(
       withSendNormalization(gatewayPluginAction, sendPayload.normalization),
       ctx,
@@ -659,8 +653,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       ...ctx,
       mediaAccess,
       conversationType: outboundRoute?.chatType,
-      // Model-authored sends get the failure back and resend it themselves; every
-      // other caller only reports the error, so recovery keeps its replay right.
       deliveryRetryOwner: input.actionOrigin === "message-tool" ? "caller" : undefined,
       onSendAccepted: commitOutboundSessionRoute,
       transcriptRoute: outboundRoute ?? undefined,
@@ -682,9 +674,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     threadId: resolvedThreadId ?? undefined,
   });
 
-  // Local plugin acceptance commits through onSendAccepted. Gateway-relayed core
-  // sends may return no identified platform result locally; their successful
-  // return still commits the route unless the payload proves non-delivery.
   if (send.handledBy === "core") {
     const coreDeliveryStatus = send.sendResult?.deliveryStatus;
     const deliveryFact = projectPluginMessageDeliveryFact(send.payload);
@@ -706,14 +695,13 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     handledBy: send.handledBy,
     payload: send.payload,
     ...(send.deliveredText ? { deliveredText: send.deliveredText } : {}),
+    ...(send.deliveredPayloads?.length ? { deliveredPayloads: send.deliveredPayloads } : {}),
     toolResult: send.toolResult,
     sendResult: send.sendResult,
+    ...(sessionRoute ? { sessionRoute } : {}),
     dryRun,
   };
   const delivery = projectPluginMessageDeliveryFact(send.payload);
-  // Both local plugin actions and prepared core sends reach this settlement.
-  // Gateway-owned calls already mirror at their RPC boundary. Use the delivered
-  // payload, not tool arguments that may predate adapter preparation or hooks.
   if (
     !dryRun &&
     !input.gatewayOwnedDelivery &&
@@ -744,7 +732,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
         runId: input.runId,
       });
     } catch (error) {
-      // Delivery is already committed; a transcript failure must not resend it.
       log.warn(`Source reply transcript commit failed: ${formatErrorMessage(error)}`);
     }
   }

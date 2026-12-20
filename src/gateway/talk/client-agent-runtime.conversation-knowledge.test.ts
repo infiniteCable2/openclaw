@@ -5,26 +5,22 @@ import { recordConversationKnowledgeTurn } from "../../config/sessions/conversat
 import { recordSessionParticipantInWorker } from "../../config/sessions/session-sharing-store.async.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 
-type NativeRunParams = Parameters<
-  typeof import("../../agents/embedded-agent.js").runEmbeddedAgent
->[0];
+type NativeRun = typeof import("../../agents/embedded-agent.js").runEmbeddedAgent;
 const mocks = vi.hoisted(() => ({
-  runEmbeddedAgent: vi.fn<(params: NativeRunParams) => Promise<{ payloads: [] }>>(),
+  runEmbeddedAgent: vi.fn<NativeRun>(),
 }));
 // mock-isolation: The plugin catalog and production model execution are outside this native read test.
 vi.mock("../../plugins/runtime/index.js", () => ({ createPluginRuntime: () => ({ agent: {} }) }));
 // mock-isolation: Native admission and Knowledge/storage remain real; only model execution is controlled.
 vi.mock("../../agents/embedded-agent.js", () => ({ runEmbeddedAgent: mocks.runEmbeddedAgent }));
-// mock-isolation: Generated consult-input persistence is not part of this exact native context-read contract.
-vi.mock("../../sessions/user-turn-transcript.js", () => ({
-  buildRunUserTurnIdempotencyKey: (runId: string) => runId,
-  createUserTurnTranscriptRecorder: () => undefined,
-}));
 import { createTalkClientAgentRuntime } from "./client-agent-runtime.js";
 import { createTestTalkRunAuthority } from "./client-agent-runtime.test-support.js";
 
 beforeEach(() => {
-  mocks.runEmbeddedAgent.mockReset().mockResolvedValue({ payloads: [] });
+  mocks.runEmbeddedAgent.mockReset().mockResolvedValue({
+    payloads: [{ text: "Confirmed." }],
+    meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Confirmed." } },
+  });
 });
 
 describe("Talk personal conversation context through native SQLite", () => {
@@ -34,6 +30,8 @@ describe("Talk personal conversation context through native SQLite", () => {
       async (state) => {
         const f = await createConversationKnowledgeScenario(state);
         try {
+          f.cfg.agents = { ...f.cfg.agents, defaults: { model: { primary: "openai/gpt-5" } } };
+          await state.writeConfig(f.cfg);
           const participant = { type: "profile" as const, id: "operator-alpha" };
           const call = await f.branch("personal-provider", participant);
           expect(
@@ -73,7 +71,13 @@ describe("Talk personal conversation context through native SQLite", () => {
               if (index === 0) {
                 expect(fragments).not.toContain("second-live-fact");
               }
-              return { payloads: [] };
+              return {
+                payloads: [{ text: "Confirmed." }],
+                meta: {
+                  durationMs: 1,
+                  terminalReply: { disposition: "visible", text: "Confirmed." },
+                },
+              };
             });
             await runtime.runEmbeddedAgent({
               config: f.cfg,

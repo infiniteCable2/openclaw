@@ -24,6 +24,7 @@ export type VideoMediaOptions = {
   signal?: AbortSignal;
   assertCurrent?: () => void;
   provider?: boolean;
+  supportsNativeVideo?: boolean;
 };
 /** The existing prompt-media loader owns sandbox and attachment access. */
 type VideoMediaReader = (fact: MediaFact, maxBytes: number) => Promise<WebMediaResult | null>;
@@ -162,6 +163,7 @@ async function materializeVideoFact(
 }
 
 export async function projectOrderedPromptMedia(params: {
+  audio?: ReadonlyMap<number, ModelInputContent>;
   content: Array<TextContent | ImageContent>;
   media: MediaFact[];
   images: ImageContent[];
@@ -179,7 +181,7 @@ export async function projectOrderedPromptMedia(params: {
       !VIDEO_FRAME_LABEL.test(block.text),
   );
   // Hydration already resolved image order, including inline blocks with no managed fact.
-  if (!params.media.some(isVideoMediaFact)) {
+  if (!params.audio?.size && !params.media.some(isVideoMediaFact)) {
     return { content: [...projected, ...params.images], imageFactIndexes: params.imageFactIndexes };
   }
   const imageFactIndexes: ImageFactIndex[] = [];
@@ -194,7 +196,10 @@ export async function projectOrderedPromptMedia(params: {
     }
   });
   for (const [factIndex, fact] of params.media.entries()) {
-    if (isImageMediaFact(fact)) {
+    const audio = params.audio?.get(factIndex);
+    if (audio) {
+      projected.push(audio);
+    } else if (isImageMediaFact(fact)) {
       const images = imagesByFact.get(factIndex) ?? [];
       projected.push(...images);
       imageFactIndexes.push(...images.map(() => factIndex));
@@ -221,7 +226,7 @@ export async function projectOrderedPromptMedia(params: {
         projected.push({ type: "text", text: VIDEO_OMISSION.suppressed });
       } else if (route.kind === "ready" && !route.steps.includes("video-frames")) {
         projected.push(
-          params.options.provider
+          params.options.provider && params.options.supportsNativeVideo !== false
             ? await materializeVideoFact(fact, params.budget, params.loadVideo)
             : { type: "text", text: VIDEO_OMISSION.unsupported },
         );

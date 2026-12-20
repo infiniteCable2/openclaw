@@ -47,7 +47,6 @@ import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import { roundedChatSendTimingMs } from "./chat-server-timing.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-// Preparing the canonical creator defaults does not itself persist a session.
 export async function prepareChatSendSessionEntry(params: {
   cfg: OpenClawConfig;
   client: GatewayRequestHandlerOptions["client"];
@@ -67,8 +66,7 @@ export async function prepareChatSendSessionEntry(params: {
   const assertSkillSelection = () =>
     assertPreparedSkillLibrarySelection(creation.skillLibrarySelections);
   const createdAt = Date.now();
-  // A caller's retry ID must never revive a retained transcript window.
-  const sessionId = randomUUID();
+  const freshSessionId = randomUUID();
   return {
     entry: {
       ...buildSessionCreationStamp({
@@ -76,7 +74,7 @@ export async function prepareChatSendSessionEntry(params: {
         sandbox: resolveCreatorSandbox(cfg, creation),
         now: createdAt,
       }),
-      sessionId,
+      sessionId: freshSessionId,
       lifecycleRevision: randomUUID(),
       updatedAt: createdAt,
       sessionStartedAt: createdAt,
@@ -203,7 +201,6 @@ async function loadChatSendSessionContext(params: {
   };
 }
 
-/** Load and validate the session/model facts shared by later admission and dispatch phases. */
 export async function prepareChatSendSession(params: {
   request: NormalizedChatSendRequest;
   context: GatewayRequestHandlerOptions["context"];
@@ -259,7 +256,6 @@ export async function prepareChatSendSession(params: {
       return { ok: false as const, error: creationError };
     }
   }
-  // Stop starts no turn, so it must not depend on reading the parent session.
   const resolvedSessionModel = request.stopCommand
     ? resolveSessionModelRef(cfg, entry, agentId)
     : await resolveGatewaySessionTurnModelRef({ cfg, agentId, sessionKey, entry });
@@ -314,7 +310,6 @@ export async function qualifyChatSendSession(
   };
 }
 
-/** Validate a worker-prepared admission row against the qualified session source. */
 function assertCurrentChatSendSession(
   session: PreparedChatSendSession,
   latest: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
@@ -382,7 +377,6 @@ export function withCurrentChatSendSession<T>(params: {
         { ...session.sessionLoadOptions, includeMembership: params.includeMembership },
         transcript
           ? (latest, membership, assertSourceCurrent) => {
-              // Matches the facts qualified worker reads attach to their entry snapshot.
               const current = { ...latest, transcript };
               return consume(current, membership, assertSourceCurrent);
             }
@@ -422,7 +416,6 @@ export function withCurrentChatSendSession<T>(params: {
     assertConfigCurrent,
   }).catch((error: unknown) => {
     if (isSessionTranscriptProjectionUnavailableError(error)) {
-      // Read workers report readiness; the host owns deferred repair and retry.
       startSessionTranscriptIndexReconcile({
         agentId: session.agentId,
         path: session.sessionTarget.storePath,

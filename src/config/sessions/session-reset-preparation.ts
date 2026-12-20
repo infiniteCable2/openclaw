@@ -21,6 +21,7 @@ import type { ReplySessionInitializationSnapshot } from "./session-accessor.type
 import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
 import { assertSessionEntryCohortScope } from "./session-entry-cohort-scope.js";
 import type { SessionEntryCohortReader } from "./session-entry-read-runtime.types.js";
+import type { SessionEntrySnapshotField } from "./session-entry-snapshot-values.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
@@ -172,6 +173,7 @@ export async function loadReplySessionInitializationSnapshot(
   params: ReplySessionInitializationSelection,
   options: {
     reader?: SessionEntryCohortReader;
+    readerSnapshotFields?: readonly SessionEntrySnapshotField[];
     includeLifecycle?: boolean;
     includeColdMetadata?: boolean;
     assertCurrent?: () => void;
@@ -202,6 +204,7 @@ export async function loadReplySessionInitializationSnapshot(
           ]),
         ],
         replyInitializationSessionKey: sessionKey,
+        ...(options.readerSnapshotFields ? { snapshotFields: options.readerSnapshotFields } : {}),
         ...(options.includeColdMetadata ? { includeColdMetadata: true } : {}),
         ...(includeLifecycle ? { lifecycleSessionKey: sessionKey } : {}),
       },

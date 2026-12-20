@@ -1,5 +1,3 @@
-// Attachment path normalization tests cover file URL host checks and Windows
-// network path rejection.
 import { describe, expect, it } from "vitest";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import {
@@ -24,38 +22,36 @@ describe("normalizeAttachmentPath", () => {
 
 describe("normalizeAttachments", () => {
   it("marks only conversational input, never ordinary audio or relay media", () => {
-    const attachments = normalizeAttachments({
-      media: [
-        { path: "/tmp/voice.ogg", contentType: "audio/ogg", voiceMessage: true },
-        { path: "/tmp/file.wav", contentType: "audio/wav", voiceMessage: false },
-        { path: "/tmp/device.wav", contentType: "audio/wav", speechInput: true },
-        { path: "/tmp/relay.wav", contentType: "audio/wav" },
-        {
-          path: "/tmp/explicit-voice.wav",
-          contentType: "audio/wav",
-          purpose: "communication",
-          voiceMessage: false,
-        },
-        {
-          path: "/tmp/analysis.wav",
-          contentType: "audio/wav",
-          purpose: "analysis",
-          speechInput: true,
-        },
-        {
-          path: "/tmp/raw-relay.wav",
-          contentType: "audio/wav",
-          purpose: "relay",
-          voiceMessage: true,
-        },
-        {
-          path: "/tmp/recording.wav",
-          contentType: "audio/wav",
-          purpose: "recording",
-          speechInput: true,
-        },
-      ],
-    });
+    const attachments = normalizeAttachments([
+      { path: "/tmp/voice.ogg", contentType: "audio/ogg", voiceMessage: true },
+      { path: "/tmp/file.wav", contentType: "audio/wav", voiceMessage: false },
+      { path: "/tmp/device.wav", contentType: "audio/wav", speechInput: true },
+      { path: "/tmp/relay.wav", contentType: "audio/wav" },
+      {
+        path: "/tmp/explicit-voice.wav",
+        contentType: "audio/wav",
+        purpose: "communication",
+        voiceMessage: false,
+      },
+      {
+        path: "/tmp/analysis.wav",
+        contentType: "audio/wav",
+        purpose: "analysis",
+        speechInput: true,
+      },
+      {
+        path: "/tmp/raw-relay.wav",
+        contentType: "audio/wav",
+        purpose: "relay",
+        voiceMessage: true,
+      },
+      {
+        path: "/tmp/recording.wav",
+        contentType: "audio/wav",
+        purpose: "recording",
+        speechInput: true,
+      },
+    ]);
     expect(attachments.map((entry) => entry.speechInput === true)).toEqual([
       true,
       false,
@@ -70,24 +66,20 @@ describe("normalizeAttachments", () => {
 
   it("preserves original fact indexes when empty slots are not materializable", () => {
     expect(
-      normalizeAttachments({
-        media: [
-          {},
-          { path: "/tmp/voice.ogg", contentType: "audio/ogg" },
-          { url: "https://example.test/photo.jpg", contentType: "image/jpeg" },
-        ],
-      }).map((attachment) => attachment.index),
+      normalizeAttachments([
+        {},
+        { path: "/tmp/voice.ogg", contentType: "audio/ogg" },
+        { url: "https://example.test/photo.jpg", contentType: "image/jpeg" },
+      ]).map((attachment) => attachment.index),
     ).toEqual([1, 2]);
   });
 
   it("normalizes ordered facts", () => {
     expect(
-      normalizeAttachments({
-        media: [
-          { path: " /tmp/voice.ogg ", contentType: " audio/ogg ", transcribed: true },
-          { url: "https://example.test/photo.jpg", kind: "image" },
-        ],
-      }),
+      normalizeAttachments([
+        { path: " /tmp/voice.ogg ", contentType: " audio/ogg ", transcribed: true },
+        { url: "https://example.test/photo.jpg", kind: "image" },
+      ]),
     ).toEqual([
       {
         path: "/tmp/voice.ogg",

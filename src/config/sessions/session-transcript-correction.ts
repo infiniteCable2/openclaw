@@ -9,6 +9,7 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { readSessionTranscriptWatermark } from "./session-accessor.sqlite-transcript-watermark.js";
 import {
   rewriteTranscriptEventRowsExact,
@@ -24,7 +25,10 @@ import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { executeSessionMessageRewriteOperation } from "./session-message-rewrite-domain.js";
 import { loadTranscriptCorrectionEventRowsAfterSeqSync } from "./session-transcript-correction-read.js";
 import { withTranscriptLockSettlement } from "./session-transcript-lock-settlement.js";
-import type { SessionTranscriptCorrectionCommitted } from "./session-transcript-mutation.types.js";
+import type {
+  ExactTranscriptCorrection,
+  SessionTranscriptCorrectionCommitted,
+} from "./session-transcript-mutation.types.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import {
@@ -58,7 +62,6 @@ function selectCorrectionRows(
   });
 }
 
-/** Pure display preparation retains its source until exact-row commit and cleanup settle. */
 export async function withPreparedTranscriptCorrection<T>(
   requested: SessionTranscriptWriteScope,
   run: (context: TranscriptCorrectionContext) => Promise<T>,
@@ -291,4 +294,43 @@ async function runPreparedTranscriptCorrection<T>(
     undefined,
     sessionStoreLane,
   );
+}
+
+/** Keep generation, exact source bytes and continuity renewal in one worker transaction. */
+export async function commitExactTranscriptCorrection(
+  scope: ResolvedTranscriptScope & { env: NodeJS.ProcessEnv; path: string },
+  fence: SessionTranscriptWriteScope,
+  correction: ExactTranscriptCorrection,
+): Promise<{ generation: string } | null> {
+  const database = { ...toDatabaseOptions(scope), path: scope.path };
+  const assertCurrent = captureOwnedTranscriptWriteAssertion(fence);
+  return runSessionEntryWorkerOperation<
+    SessionTranscriptCorrectionCommitted,
+    { generation: string } | null
+  >({
+    database,
+    agentId: scope.agentId,
+    assertCurrent,
+    candidateKind: "session-transcript-correction",
+    prepareWorker: () => ({
+      async prepare() {
+        const { restoreSessionColdTranscript } = await import("./session-cold-storage.js");
+        await restoreSessionColdTranscript({ ...scope, storePath: scope.path }, assertCurrent);
+      },
+      beforeWrite: assertCurrent,
+    }),
+    run: (worker, commit) =>
+      commit(() =>
+        executeSessionMessageRewriteOperation(worker, database.agentId, {
+          type: "session.transcript.correct",
+          input: {
+            scope,
+            fence,
+            expectedGeneration: correction.expectedGeneration,
+            rows: correction.rows,
+          },
+        }),
+      ),
+    onCommitted: ({ generation }) => (generation ? { generation } : null),
+  });
 }

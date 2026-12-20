@@ -776,7 +776,6 @@ describe("appendAssistantMessageToSessionTranscript", () => {
 
   describe("entry-change lifecycle", () => {
     let retire: (() => Promise<void>) | undefined;
-    // Vitest may start teardown before a cancelled body unwinds; join it before fixture drain.
     afterEach(async () => {
       const finish = retire;
       retire = undefined;
@@ -792,7 +791,6 @@ describe("appendAssistantMessageToSessionTranscript", () => {
           retirement ??= (async () => {
             void change?.finish();
             const [primary] = await Promise.allSettled([scenario]);
-            // Setup can finish after cancellation; retire any change it acquired before joining.
             const outcomes = [
               ...(await Promise.allSettled([change?.finish()])),
               ...(await Promise.all(appends)).flat(),

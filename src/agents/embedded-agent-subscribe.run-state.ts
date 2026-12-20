@@ -29,7 +29,6 @@ import type { ReplyDeliveryState } from "./reply-completion.js";
 import { ToolActivityPresentation } from "./tool-activity-presentation.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
 
-/** Per-tool metadata tracked between tool start/update/end events. */
 export type ToolCallSummary = {
   meta?: string;
   commandBearing: boolean;
@@ -73,7 +72,6 @@ export type CommentaryStream = (
   breaks?: readonly number[],
 ) => { visible: string; text: string | undefined };
 
-/** Incremental tag and Markdown parsing state, owned by one stream lane. */
 export type StreamBlockState = {
   reasoningDepth: number;
   final: boolean;
@@ -95,7 +93,6 @@ export type CompletedAssistantAnswer = {
   messageStartIndex?: number;
 };
 
-/** Mutable subscription state shared by embedded-agent event handlers. */
 export class EmbeddedAgentSubscribeState {
   assistantTexts: string[] = [];
   /** Exact persisted source entry from the latest agent_end. */
@@ -108,9 +105,7 @@ export class EmbeddedAgentSubscribeState {
     keptAnswer?: CompletedAssistantAnswer;
     sourceReplyDeliveryState?: ReplyDeliveryState;
   }> = [];
-  /** Latest response-ending answer to the current input. */
   declare inputAnswer?: CompletedAssistantAnswer;
-  /** That answer while the latest assistant message added no reply of its own: the turn's reply. */
   declare keptAnswer?: CompletedAssistantAnswer;
   toolMetas: Array<
     EmbeddedRunAttemptResult["toolMetas"][number] & {
@@ -130,10 +125,6 @@ export class EmbeddedAgentSubscribeState {
   itemActiveIds = new Set<string>();
   itemStartedCount = 0;
   itemCompletedCount = 0;
-  /**
-   * Completed assistant round trips in this attempt. Survives compaction-retry
-   * presentation resets, matching how usage totals keep counting model calls.
-   */
   assistantTurnCount = 0;
   lastToolError?: ToolErrorSummary = undefined;
   declare latestMcpAppChannelView?: McpAppChannelView;
@@ -146,24 +137,14 @@ export class EmbeddedAgentSubscribeState {
   streamReasoning: boolean;
 
   deltaBuffer = "";
-  /** Raw text received for the current native block, independent of snapshot separators. */
   streamBlockText = "";
   streamBlockFinal = false;
-  /** Native source boundary from which the prepared block chunker's frame begins. */
   blockReplyScopeStart: { contentIndex: number; itemId?: string; after?: boolean } | undefined =
     undefined;
-  /** Preserve the projection's hold across updates without a new text snapshot. */
   blockReplyTextUnsettled = false;
   declare blockReplySpeechSource?: AssistantHistoryMessage;
   /** Scanner state shares deltaBuffer's lifecycle so each provider byte is parsed once. */
   thinkingTagStream = createThinkingTagStreamState();
-  /**
-   * True while the buffered stream text belongs to an explicit commentary
-   * item (e.g. the Responses API "commentary" phase). Commentary is routed to
-   * a separate lane by the normal stream path, so the run-budget timeout
-   * flush must skip it too: flushing the raw deltaBuffer without this marker
-   * would publish reasoning/commentary bytes as assistant text.
-   */
   deltaBufferIsCommentary = false;
   declare nextCommentaryAt?: number;
   declare commentaryStreams?: {
@@ -173,11 +154,9 @@ export class EmbeddedAgentSubscribeState {
   declare commentaryAppend?: CommentaryAppend | null;
   declare commentaryDelta?: string;
   declare commentaryTextProjection?: ReturnType<typeof createAssistantVisibleStreamText>;
-  /** Whether timeout settlement committed visible text for this message. */
   hasFlushedPartialText = false;
   partialBlockState: StreamBlockState & { inlineCode: InlineCodeState } =
     createAssistantStreamBlockState();
-  /** Accepted audio occurrences in the current partial-directive snapshot. */
   lastAssistantAudioDirectiveCount = 0;
   assistantStream?: {
     raw: string;
@@ -187,7 +166,6 @@ export class EmbeddedAgentSubscribeState {
       projector: ReturnType<typeof createAssistantVisibleStreamText>;
       resolveReply: StreamingReplyResolver;
       blockProjector?: ReturnType<typeof createAssistantVisibleStreamText>;
-      /** Source length last aligned with the canonical block projection. */
       blockSourceLength?: number;
     };
   } = undefined;
@@ -199,11 +177,8 @@ export class EmbeddedAgentSubscribeState {
   toolExecutionSinceLastBlockReply = false;
   reasoningStreamOpen = false;
   assistantMessageIndex = 0;
-  /** Physical message boundary; assistantMessageIndex also advances between content blocks. */
   assistantMessageStartIndex = 0;
-  /** Physical message whose pre-tool text already reached onCommentaryText. */
   commentaryMessageStartIndex = -1;
-  /** Input snapshot for the physical assistant message, shared by all its blocks. */
   declare assistantReplyToId?: string;
   lastAssistantStreamContentIndex?: number = undefined;
   lastAssistantStreamItemId?: string = undefined;
@@ -213,7 +188,7 @@ export class EmbeddedAgentSubscribeState {
   lastAssistantTextNormalized?: string = undefined;
   lastAssistantTextTrimmed?: string = undefined;
   assistantTextBaseline = 0;
-  suppressBlockChunks = false; // Avoid late chunk inserts after final text merge.
+  suppressBlockChunks = false;
   lastReasoningSent?: string = undefined;
 
   compactionInFlight = false;
@@ -242,15 +217,12 @@ export class EmbeddedAgentSubscribeState {
   successfulCronAdds = 0;
   pendingToolMediaUrls: string[];
   pendingToolMediaAttachments?: ReplyMediaAttachment[];
-  /** Per-URL local-media trust; keys are normalized pending media URLs. */
   pendingToolMediaTrustByUrl: Map<string, boolean>;
-  /** Exact media URLs whose owning built-in tool contract requires source delivery. */
   toolAutoDeliveryMediaUrls = new Set<string>();
   pendingToolAudioAsVoice = false;
   pendingToolMediaDeliveryFailed = false;
   hasToolMediaBlockReply = false;
   visibleBlockReplyCount = 0;
-  /** Media selection belongs to message_end; only voice/reply intent waits for a block. */
   pendingAssistantReplyDirectives?: Pick<
     BlockReplyPayload,
     "audioAsVoice" | "replyToId" | "replyToTag" | "replyToCurrent"
@@ -259,7 +231,6 @@ export class EmbeddedAgentSubscribeState {
   deterministicApprovalPromptSent = false;
   declare lastAssistant?: AssistantHistoryMessage;
 
-  // Terminal results outlive the subscription; retain only its recorded facts.
   setTerminalLifecycleMeta(meta: {
     replayInvalid?: boolean;
     livenessState?: EmbeddedRunLivenessState;

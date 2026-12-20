@@ -18,11 +18,10 @@ can be invoked:
 3. The Gateway's platform-and-approval-derived allowlist must include the declared command.
 
 Use `openclaw nodes pending` and `openclaw nodes approve <nodeRequestId>` to
-approve a pending surface. This request ID differs from the device request ID.
-An initial unapproved surface has no effective commands. During a pending
-expansion, only previously approved commands that remain declared and allowed
-stay effective. Local exec approvals and operating-system permissions still
-apply after these checks.
+approve a pending surface (this ID differs from the device request ID). An
+unapproved surface has no effective commands; during a pending expansion, only
+previously approved commands that remain declared and allowed stay effective.
+Local exec approvals and OS permissions still apply.
 
 Default allowlists by platform (before plugin defaults and `commands.allow`/`commands.deny` overrides):
 
@@ -35,7 +34,7 @@ Default allowlists by platform (before plugin defaults and `commands.allow`/`com
 | Windows  | `camera.list`, `location.get`, `device.info`, `device.status`, `system.notify`, `computer.act`                                                                                                                                                                                                                                                              |
 | Linux    | `system.notify`, `computer.act` (node host commands like `system.run` are approval-gated, see below)                                                                                                                                                                                                                                                        |
 
-These rows describe the Gateway policy ceiling, not the commands implemented by every node app. A command is usable only when the connected node also declares it. In particular, Android advertises mobile UI commands only while Accessibility Control is enabled, and desktop nodes advertise `computer.act` only while their local Computer Control fulfiller is enabled. The current macOS app does not declare the device and personal-data families listed in the macOS policy row.
+These rows are the Gateway policy ceiling; a command is usable only when the node also declares it. Android advertises mobile UI commands only while Accessibility Control is enabled, and desktop nodes advertise `computer.act` only while Computer Control is enabled. The macOS app does not declare the device and personal-data families in the macOS row.
 
 Plugin-owned defaults extend the platform table only for the plugin's supported
 surface:
@@ -45,16 +44,15 @@ surface:
 | Canvas | macOS    | `canvas.present`, `canvas.hide`, `canvas.navigate` |
 
 The Canvas commands present hosted widget documents in the macOS app's native
-panel. iOS, Android, Windows, Linux, and unknown platforms do not receive Canvas
-plugin defaults.
+panel. Other platforms do not receive Canvas defaults.
 
 `talk.ptt.start`, `talk.ptt.stop`, `talk.ptt.cancel`, and `talk.ptt.once` are allowed by default for any node that advertises the `talk` capability or declares `talk.*` commands, independent of platform label.
 
-Desktop host commands (`system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `mcp.tools.call.v1`, `screen.snapshot`, and `desktop.stream` on macOS/Windows/Linux) are not part of the static platform-default table above. They become available once the operator approves a pairing request that declares them, after which the node's approved command set carries them forward on reconnect. Desktop sharing is enabled by default on desktop nodes; the Mac app exposes its local switch under **Settings → This Mac → Capabilities → Desktop sharing**.
+Desktop host commands (`system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `mcp.tools.call.v1`, `screen.snapshot`, and `desktop.stream` on macOS/Windows/Linux) are not in the default table. They become available once you approve a pairing request that declares them, and stay approved on reconnect. Desktop sharing is on by default on desktop nodes; the Mac app's switch is under **Settings → This Mac → Capabilities → Desktop sharing**.
 
 Dangerous or privacy-heavy commands require a one-time persistent opt-in with `gateway.nodes.commands.allow`, even if a node declares them: `camera.snap`, `camera.clip`, `camera.ptz.control`, `screen.record`, `contacts.add`, `calendar.add`, `reminders.add`, `health.summary`, `sms.send`, `sms.search`. `gateway.nodes.commands.deny` always wins over defaults and extra allowlist entries. See [Paired node desktops](/gateway/config-browser-ui-desktop#paired-node-desktops), [HealthKit summaries](/platforms/ios-healthkit), and [Computer use](/nodes/computer-use) for the local enablement, pairing, capability, and tool-policy gates around desktop access.
 
-Plugin-owned node commands can add a Gateway node-invoke policy. That policy runs after the allowlist check and before forwarding to the node, so raw `node.invoke`, CLI helpers, and dedicated agent tools share the same plugin permission boundary. Dangerous plugin node commands still require explicit `gateway.nodes.commands.allow` opt-in.
+Plugin-owned node commands can add their own Gateway policy check, which applies equally to raw `node.invoke`, CLI helpers, and agent tools. Dangerous plugin node commands still require `gateway.nodes.commands.allow`.
 
 The Gateway reserves `network.probe.v1` and `network.transport.v1` for a host-owned
 network integration. A generic node invocation would need to establish the
@@ -95,8 +93,8 @@ connection. Charger-specific reads require a separate device adapter.
 
 After a node expands its declared commands, capabilities, or permissions,
 reconnect it, inspect `openclaw nodes pending`, and approve the widened surface
-with `openclaw nodes approve <nodeRequestId>`. Removing declarations does not
-grant new access or require approval for an expansion.
+with `openclaw nodes approve <nodeRequestId>`. Removing declarations needs no
+approval.
 
 Matrix-connected go-e nodes use `network.device.read.v2` for **read-only** status of one assigned charger. The command requires an active authorized Matrix run, explicit Gateway command allowance, and node command approval. The `goe_status` plugin chooses the configured six-digit device key and sends it with the provider field `plugin: "go-e"`. Element checks its local charger and Wi-Fi grants before reading. The generic agent Nodes tool and node-published agent descriptors do not expose this keyed command.
 
@@ -113,14 +111,11 @@ Node-related settings live under `gateway.nodes` and `tools.exec`:
   gateway: {
     nodes: {
       // Auto-approve first-time node pairing from trusted networks (CIDR list).
-      // Disabled when unset. Only applies to first-time role:node requests
-      // with no requested scopes; does not auto-approve upgrades. This
-      // approves the device only: the node's command/capability surface still
-      // needs `openclaw nodes approve <requestId>` (see `openclaw nodes
-      // pending`), because device pairing alone must not grant commands.
+      // Disabled when unset. Only first-time role:node requests with no
+      // requested scopes; never upgrades. Approves the device only: the
+      // command surface still needs `openclaw nodes approve <requestId>`.
       // Silent same-host pairing behaves the same way. SSH-verified pairing
-      // and node-profile setup codes approve the initial surface, since both
-      // record explicit machine-ownership or admin consent.
+      // and node-profile setup codes also approve the initial surface.
       pairing: {
         autoApproveCidrs: ["192.168.1.0/24"],
         // SSH-verified auto-approval (default: enabled). Approves first-time

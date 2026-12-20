@@ -54,7 +54,6 @@ export async function prepareEmbeddedRunTransport(input: {
   ) => void;
   fallbackConfigured: boolean;
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
-  /** Refreshing transport cannot admit another model, harness, or credential source. */
   refreshTransport?: {
     provider: string;
     modelId: string;
@@ -168,7 +167,7 @@ export async function prepareEmbeddedRunTransport(input: {
   input.markStartupStage("model-resolution");
   input.notifyExecutionPhase("model_resolution", { provider, model: modelId });
 
-  agentHarness = selectHarness(models.effective);
+  agentHarness = nativeModelOwned ? agentHarness : selectHarness(models.effective);
   let pluginHarnessOwnsTransport = agentHarness.id !== "openclaw";
   const preparedAuthPlan = await prepareEmbeddedRunAuthPlan({
     assertCurrent: input.assertCurrent,
@@ -235,21 +234,32 @@ export async function prepareEmbeddedRunTransport(input: {
       prepared: true as const,
     };
   };
-  let profileRuntimeHandle = prepareProviderRuntimeHandle();
-  const prepareModelProfile = (previous?: PreparedCandidateModelProfile) =>
-    input.refreshTransport?.preparedModelProfile ??
-    prepareCandidateModelProfile({
-      provider,
-      modelId,
-      wireModelId: models.effective.id,
-      modelParams: models.effective.params,
-      runtime: agentHarness.id,
-      policy: resolveProviderModelProfilePolicy({
+  let providerRuntimeHandle = prepareProviderRuntimeHandle();
+  const prepareModelProfile = (previous?: PreparedCandidateModelProfile) => {
+    // A supervised native connection selects its own model. Its prompt owner
+    // validates the profile once that identity is known, not against this outer route.
+    if (nativeSessionRuntime?.auth === "native") {
+      return undefined;
+    }
+    return (
+      input.refreshTransport?.preparedModelProfile ??
+      prepareCandidateModelProfile({
+        config: params.config,
+        agentId: params.agentId,
         provider,
-        runtimeHandle: profileRuntimeHandle,
-      }),
-      previous,
-    });
+        modelId,
+        wireModelId: models.effective.id,
+        selectedModel: models.effective,
+        modelParams: models.effective.params,
+        runtime: agentHarness.id,
+        policy: resolveProviderModelProfilePolicy({
+          provider,
+          runtimeHandle: providerRuntimeHandle,
+        }),
+        previous,
+      })
+    );
+  };
   let preparedModelProfile = prepareModelProfile(params.preparedModelProfile);
   const genericCompactionRecoveryAllowed =
     !pluginHarnessOwnsTransport && !params.disableCompactionRecovery;
@@ -288,7 +298,13 @@ export async function prepareEmbeddedRunTransport(input: {
       (params.thinkingExplicit === false ? undefined : params.thinkLevel);
   } else {
     const requestedThinkLevel = resolveInitialThinkLevel({
-      requested: speechAgentOverrides?.thinking ?? params.thinkLevel,
+      // The candidate planner may have resolved a default before the route hook ran.
+      // Carry explicit choices across model changes and resolve implicit ones on the target.
+      requested:
+        speechAgentOverrides?.thinking ??
+        (modelSelectionChangedByHook && params.thinkingExplicit === false
+          ? undefined
+          : params.thinkLevel),
       config: params.config,
       agentId: params.agentId,
       provider,
@@ -373,7 +389,9 @@ export async function prepareEmbeddedRunTransport(input: {
       commit() {
         applyResolvedRuntimeModel(nextRuntimeModel, nextResolvedModel);
         activePreparedAuthPlan = attempt.plan;
-        profileRuntimeHandle = prepareProviderRuntimeHandle();
+        // A retry can keep the logical ID but change its owner. Publish the same
+        // handle used for profile selection with the newly committed model.
+        providerRuntimeHandle = prepareProviderRuntimeHandle();
         preparedModelProfile = prepareModelProfile(preparedModelProfile);
       },
     };
@@ -442,7 +460,6 @@ export async function prepareEmbeddedRunTransport(input: {
       while (nextIndex < preparedAuthAttempts.length) {
         const candidateIndex = nextIndex++;
         const candidateAttempt = preparedAuthAttempts[candidateIndex];
-        // Harness-owned auth shares the controller's run-local exhaustion invariant.
         authState.profileIndex = candidateIndex;
         if (!candidateAttempt) {
           continue;
@@ -505,8 +522,6 @@ export async function prepareEmbeddedRunTransport(input: {
     }
     input.markStartupStage("auth");
     input.notifyExecutionPhase("auth", { provider, model: modelId });
-    // Keep the existing hook-owner lifetime; later retries refresh only profile facts.
-    const providerRuntimeHandle = profileRuntimeHandle;
     return {
       speechAgentOverrides,
       provider,

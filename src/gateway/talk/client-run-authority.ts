@@ -17,7 +17,6 @@ import {
 } from "../session-sharing-read.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 
-/** Retain the authenticated source at ingress; audio replacement is not revocation. */
 export async function retainTalkClientRunAuthority(
   params: Pick<GatewayRequestHandlerOptions, "client" | "context" | "hasCurrentClientAuthority"> & {
     session?: { target: PreparedTalkSessionTarget; sessionId: string };
@@ -103,8 +102,6 @@ export async function retainTalkClientRunAuthority(
       assertSessionCurrent();
     },
     accept() {
-      // Retention during provider setup is not acceptance. The logical voice
-      // owner calls this only after its final request/target commit checks.
       if (released || params.hasCurrentClientAuthority?.() === false) {
         throw new Error("Talk caller source is no longer current for admission");
       }

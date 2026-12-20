@@ -2,15 +2,6 @@ import * as Checks from "../compiled/protocol.generated/validators-conversations
 import { createProtocolValidator } from "../protocol-validator.js";
 import * as S from "../schema-modules.js";
 
-export const validateUsersCreateParams = createProtocolValidator(
-  S.UsersCreateParamsSchema,
-  Checks.isUsersCreateParams,
-);
-export const validateUsersCreateResult = createProtocolValidator(
-  S.UsersCreateResultSchema,
-  Checks.isUsersCreateResult,
-);
-
 export const validateConversationListParams = createProtocolValidator(
   S.ConversationListParamsSchema,
   Checks.isConversationListParams,
@@ -122,6 +113,14 @@ export const validateUsersLinkEmailParams = createProtocolValidator(
 export const validateUsersLinkEmailResult = createProtocolValidator(
   S.UsersLinkEmailResultSchema,
   Checks.isUsersLinkEmailResult,
+);
+export const validateUsersCreateParams = createProtocolValidator(
+  S.UsersCreateParamsSchema,
+  Checks.isUsersCreateParams,
+);
+export const validateUsersCreateResult = createProtocolValidator(
+  S.UsersCreateResultSchema,
+  Checks.isUsersCreateResult,
 );
 export const validateUsersMergeParams = createProtocolValidator(
   S.UsersMergeParamsSchema,

@@ -54,7 +54,6 @@ type ApplyDirectiveResult =
       kind: "continue";
       directives: InlineDirectives;
       provider: string;
-      /** Undefined when nothing configured or selected a model; only inference needs one. */
       model: string | undefined;
       contextTokens: number;
       contextTokenProjection?: ModelContextTokenProjection;
@@ -90,7 +89,6 @@ export async function applyInlineDirectiveOverrides(params: {
   defaultModel: string | undefined;
   aliasIndex: HandleDirectiveOnlyParams["aliasIndex"];
   provider: string;
-  /** Undefined when nothing configured or selected a model. */
   model: string | undefined;
   modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
   initialModelLabel: string;
@@ -139,14 +137,11 @@ export async function applyInlineDirectiveOverrides(params: {
   let directiveAck: ReplyPayload | undefined;
   let selectionCatalog = modelState.allowedModelCatalog;
 
-  // Fire on the reason, not the boolean: a temporarily-unavailable override
-  // surfaces a notice without destroying the pin, so resetModelOverride stays false.
   if (modelState.resetModelOverrideReason) {
     function formatModelOverrideResetEvent(): string {
       const rejectedRef = modelState.resetModelOverrideRef;
       const reason = modelState.resetModelOverrideReason;
       if (reason === "temporarily-unavailable") {
-        // Non-destructive: the pin is preserved and comes back once the catalog reloads.
         const subject = rejectedRef
           ? `Model override ${rejectedRef}`
           : "Your pinned model override";
@@ -175,10 +170,6 @@ export async function applyInlineDirectiveOverrides(params: {
     directives = clearInlineDirectives(directives.cleaned);
   }
 
-  // Derive the persistent write target from the directives that survived the
-  // unauthorized-sender clearing above. Reading the pre-clearing value would let
-  // an unauthorized "/model … -a|-g" reach the authority error below instead of
-  // the plain-text path every other directive takes.
   const modelSelectionScope = resolveStickyModelSelectionScope({
     cfg,
     scope: directives.modelScope,
@@ -249,7 +240,6 @@ export async function applyInlineDirectiveOverrides(params: {
     };
   }
 
-  // Model-only directives have a focused persistence service; reject leftovers before that mutation.
   if (directives.command?.name === "model") {
     const unexpectedArguments = maybeHandleUnexpectedDirectiveArguments(directives);
     if (unexpectedArguments) {
@@ -314,6 +304,7 @@ export async function applyInlineDirectiveOverrides(params: {
       canPersistStickyModelSelection,
       ...(stickyModelSelectionTarget ? { stickyModelSelectionTarget } : {}),
       ...currentLevels,
+      resolveThinkingCatalog: modelState.resolveThinkingCatalog,
       thinkingCatalog,
       messageProvider: ctx.Provider,
       surface: ctx.Surface,
@@ -333,8 +324,6 @@ export async function applyInlineDirectiveOverrides(params: {
       typing.cleanup();
       return { kind: "reply", reply: undefined };
     }
-    // Only the exact model-only case uses the focused service; mixed directives
-    // fall through so their settings remain one broad atomic session transaction.
     if (
       directives.hasModelDirective &&
       !hasSessionDirectives(directives, "model") &&
@@ -379,8 +368,6 @@ export async function applyInlineDirectiveOverrides(params: {
           request: {
             ...modelSelection,
             profileOverride: modelResolution.profileOverride,
-            // Preserve model-only intent so the service prepares the configured runtime
-            // after discarding an incompatible inherited pin.
             runtime: directives.rawModelRuntime ? runtime : { kind: "unchanged" },
           },
           patchModel: effectiveModelDirective,
@@ -389,8 +376,6 @@ export async function applyInlineDirectiveOverrides(params: {
         if (applied.status === "rejected" || applied.status === "conflict") {
           return directiveRejection(`model-selection-${applied.status}`, applied.message);
         }
-        // Model change first, then the thinking remap it triggered: the remap is a
-        // consequence of the model switch, so the cause is announced before the effect.
         const parts = [
           formatModelSelectionScopeAck({
             selection: modelSelection,

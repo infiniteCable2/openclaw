@@ -31,6 +31,9 @@ export function buildNoVisibleReplyFallbackText(runId?: string, language?: strin
 
 export const QUEUE_CAP_REJECTION_TEXT = resolveUserMessages().replyQueueFull;
 
+export const REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT =
+  "The earlier turn in this session is stuck and could not be stopped. Your message is queued but hasn’t run, and it runs only if that turn is cleared. To continue now, start a new session. Stop removes your queued message but doesn’t clear the stuck turn. Restarting the Gateway clears it.";
+
 export const COLLABORATIVE_STEERING_DISABLED_TEXT =
   "Someone else’s turn is still running, and collaborative steering is disabled. Your message wasn’t queued. Resend it as /followup <message> to run it afterward.\n\nAdmins can enable collaborative steering with messages.queue.allowCollaborativeSteering: true.";
 
@@ -83,13 +86,16 @@ export function hasAskUserPayload(payload: ReplyPayload): boolean {
   return isRecord(payload.channelData?.askUser);
 }
 
-export function requiresDurableToolResultDelivery(payload: ReplyPayload): boolean {
+export function isToolResultPrompt(payload: ReplyPayload): boolean {
   return (
-    resolveSendableOutboundReplyParts(payload).hasMedia ||
     hasExecApprovalPayload(payload) ||
     hasExecApprovalUnavailablePayload(payload) ||
     hasAskUserPayload(payload)
   );
+}
+
+export function requiresDurableToolResultDelivery(payload: ReplyPayload): boolean {
+  return resolveSendableOutboundReplyParts(payload).hasMedia || isToolResultPrompt(payload);
 }
 
 export function createFinalDispatchPayloadDedupeKey(payload: ReplyPayload): string {
@@ -167,7 +173,6 @@ export async function maybeApplyTtsToReplyPayload(
     : copyReplyPayloadMetadata(params.payload, ttsPayload);
 }
 
-/** Applies dispatcher normalization before TTS or transcript-visible side effects. */
 export function prepareReplyPayloadForSideEffects(
   dispatcher: ReplyDispatcher,
   kind: ReplyDispatchKind,

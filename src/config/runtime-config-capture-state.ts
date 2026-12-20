@@ -6,7 +6,6 @@ import type { OpenClawConfig } from "./types.openclaw.js";
 type RuntimeConfigCapture = Readonly<{
   source: OpenClawConfig;
   origin: OpenClawConfig;
-  /** Explicit live readers retain the owner selected before preparation yields. */
   runtimeOwned: boolean;
 }>;
 
@@ -23,11 +22,6 @@ const publishedSources = new WeakMap<
   { source: OpenClawConfig; capture?: OpenClawConfig }
 >();
 
-/**
- * Record the authored source last published with a runtime config object, without cloning it.
- * Holders of an older generation then project their own source, not a newer one. Unlike a
- * capture, the config stays mutable: callers that need an isolated pair still capture it.
- */
 export function recordPublishedRuntimeConfigSource(
   config: OpenClawConfig,
   source: OpenClawConfig,
@@ -57,7 +51,6 @@ export function discardPublishedRuntimeConfigCapture(config: OpenClawConfig): vo
   }
 }
 
-/** Freeze a selected runtime/source pair before its publication owner yields. */
 export function captureRuntimeConfigWithSource(
   config: OpenClawConfig,
   source: OpenClawConfig,

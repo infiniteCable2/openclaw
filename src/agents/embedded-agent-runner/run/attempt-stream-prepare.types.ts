@@ -13,6 +13,7 @@ import type { EmbeddedRunAttemptParams, StreamRunState } from "./types.js";
 
 export type PrepareEmbeddedAttemptStreamInput = {
   attempt: EmbeddedRunAttemptInternalParams;
+  supportsNativeAudio?: boolean;
   toolSearchCatalogRef?: ToolSearchCatalogRef;
   agentSession: { activityTools?: ReadonlyMap<string, ActivityTool> } & Pick<
     Awaited<ReturnType<typeof prepareEmbeddedAttemptAgentSession>>,

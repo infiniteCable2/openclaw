@@ -51,7 +51,6 @@ type CreationSource = {
   | { kind: "worker"; databaseIdentity: string; databasePath: string; assertCurrent: () => void }
 );
 
-/** One creation owner retains source custody across preparation, commit, and publication. */
 export async function createSessionEntryWithTranscriptInScope<TError>(
   scope: CreationScope,
   createEntry: (
@@ -140,7 +139,6 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
         assertCurrent,
       };
     } else {
-      // This is the retained physical locator, not a logical selector to resolve again.
       const database = openOpenClawAgentDatabase(databaseOptions);
       const snapshot = readSessionCreationSnapshotInDatabase(
         database,
@@ -280,7 +278,6 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
           ? (context: SessionEntryCommitContext) => afterSourceCommit(created.entry, context)
           : undefined;
         if (source.kind === "native") {
-          // Native lifecycle replacement retires an old SID; canonical alias adoption rehomes it.
           await applySessionEntryLifecycleMutation({
             agentId: scope.agentId,
             env: scope.env,

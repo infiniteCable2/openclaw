@@ -30,6 +30,7 @@ import type {
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionEntryReadWorkerInput } from "./session-entry-read.types.js";
 import type {
+  SessionModelContextForkRead,
   SessionModelContextLimits,
   SessionTranscriptEventMatch,
   SessionTranscriptMatchCaller,
@@ -128,6 +129,7 @@ export type SessionModelContextWorkerInput = {
   admission?: UserTurnTranscriptAdmissionReceipt;
   through?: TranscriptEntryAnchor;
   limits?: SessionModelContextLimits;
+  forkRead?: SessionModelContextForkRead;
   expectedIdentity?: DatabaseFileIdentity;
 };
 
@@ -228,20 +230,16 @@ export type SessionEntriesWorkerInput = {
       storePath: string;
     };
     admission?: UserTurnTranscriptAdmissionReceipt;
-    /** Deliver rendered pages; otherwise only the summary returns. */
     pages: boolean;
-    /** Deliver each observed original message with the pages. */
     messages: boolean;
     prefixLineCount?: number;
   }[];
 };
 
-/** The worker's acknowledged deliveries, in order, for one requested entry. */
 export type SessionEntriesWorkerUpdate =
   | { page: SessionEntryRenderedPage }
   | {
       reset: true;
-      /** Source restarts discard observations; late classification only discards rendered text. */
       resetMessages?: true;
     }
   | {

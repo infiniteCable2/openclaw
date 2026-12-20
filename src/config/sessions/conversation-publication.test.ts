@@ -568,10 +568,10 @@ it("publishes original input, steered input and commentary before final completi
             );
             expect(savedSecond.anchor).toBeDefined();
             const beforeSteerAdmission = first.getAdmissionReceipt();
-            const steered = await confirmPersistedSteerTargetRunId({
-              admission: { ...savedSecond.anchor!, logicalTurnId: "input-two", role: "user" },
-              targetRunId: "run-one",
-            });
+            const steered = await confirmPersistedSteerTargetRunId(
+              { ...savedSecond.anchor!, logicalTurnId: "input-two", role: "user" },
+              "run-one",
+            );
             expect(steered).toBeDefined();
             expect(first.getAdmissionReceipt()?.generation).toBe(steered!.admission.generation);
             // Native steering changes correlation, not the admitted original input.

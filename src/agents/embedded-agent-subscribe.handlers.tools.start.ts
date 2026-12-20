@@ -58,7 +58,6 @@ function reserveQuestionPromptDelivery(
       timeoutSeconds,
     });
   } catch {
-    // Argument validation owns malformed calls; do not deliver an unusable prompt first.
     return undefined;
   }
 }
@@ -81,7 +80,6 @@ export function countActiveToolExecutions(runId: string): number {
   return count;
 }
 
-/** Cleans up tool start data for a run that has been unsubscribed or aborted. */
 export function cleanupRunToolStartData(runId: string): void {
   for (const [key] of iterateRunToolStarts(runId)) {
     toolStartData.delete(key);
@@ -129,7 +127,6 @@ export function emitTrackedItemEvent(
     ctx.state.itemActiveIds.add(itemData.itemId);
     ctx.state.itemStartedCount += 1;
   }
-  // Reply liveness and channel delivery still consume every original callback.
   if (itemData.phase !== "update" || emitLiveUpdate) {
     emitToolActivityEvent(ctx, { stream: "item", data: itemData });
   } else {
@@ -163,7 +160,6 @@ export function emitToolActivityEvent(ctx: ToolHandlerContext, event: ActivityWi
 
 export function finalizeToolActivity(ctx: ToolHandlerContext): void {
   const active = ctx.state.toolMetaById.size;
-  // Overlapping duplicate starts cannot prove a complete lifecycle graph.
   if (
     active !== ctx.state.itemActiveIds.size ||
     ctx.state.itemStartedCount !== ctx.state.itemCompletedCount + active ||
@@ -189,7 +185,6 @@ function extendExecMeta(toolName: string, args: unknown, meta?: string): string 
   return meta ? `${meta} · ${suffix}` : suffix;
 }
 
-/** Unphased text the issuing message wrote before its first tool call. Phased text has its own lane. */
 function readPreToolCommentary(message: AssistantTextSource | undefined): string {
   if (!message || !Array.isArray(message.content) || normalizeAssistantPhase(message.phase)) {
     return "";
@@ -216,7 +211,6 @@ function emitPreToolCommentary(ctx: ToolHandlerContext): void {
   ) {
     return;
   }
-  // One announcement per message: a batch of calls shares the text that introduced it.
   ctx.state.commentaryMessageStartIndex = messageIndex;
   const text = readPreToolCommentary(ctx.state.lastAssistant);
   if (!text) {
@@ -255,7 +249,6 @@ export function handleToolExecutionStart(
   const questionPromptReservation =
     isQuestionTool &&
     ctx.params.onToolResult &&
-    // Native credential cards arrive through question.requested, not a public link.
     (startToolName === "ask_user" || isDeliverableMessageChannel(ctx.params.messageChannel ?? ""))
       ? reserveQuestionPromptDelivery(
           startToolName === "ask_user" ? "ask_user" : "secrets",
@@ -424,7 +417,6 @@ export function handleToolExecutionStart(
       }),
       startedAt,
     };
-    // Commentary precedes the tool line it introduces.
     if (!hideFromChannelProgress && evt.lifecycleProvenance !== "nested") {
       emitPreToolCommentary(ctx);
     }
@@ -441,7 +433,6 @@ export function handleToolExecutionStart(
       },
     });
     emitAgentEvent({ runId: ctx.params.runId, ...createStartEvent() });
-    // Best-effort typing signal; do not block tool summaries on slow emitters.
     emitAgentEventCallbackBestEffort(ctx, createStartEvent());
 
     if (
@@ -481,7 +472,6 @@ export function handleToolExecutionStart(
     }
   };
 
-  // Only the outer provider tool owns the block-reply presentation boundary.
   if (evt.lifecycleProvenance === "nested") {
     return continueToolExecutionStart();
   }

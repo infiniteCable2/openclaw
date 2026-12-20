@@ -20,6 +20,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { OutboundPayloadJson } from "../infra/outbound/payloads.js";
 import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
 import type { RuntimeLogger, PluginRuntimeCore } from "../plugins/runtime/types-core.js";
+import {
+  GatewayDrainingError,
+  tryBeginGatewayRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { createNonExitingRuntime } from "../runtime.js";
 import type { ReplyToolAuthorityOverlay } from "../sessions/session-controller.contracts.js";
@@ -105,13 +109,6 @@ export type RealtimeVoiceAgentConsultSpeechEvent =
   | { type: "done"; text: string }
   | { type: "abort" };
 
-/**
- * Sender-auth contract revision for official realtime voice plugins.
- *
- * Revision 1 forwards ingress-authenticated `senderId` and `senderIsOwner` unchanged. A sender
- * listed in `commands.ownerAllowFrom` is also the owner. Ingress owns authentication; consumers
- * that require this handoff must fail closed on other revisions.
- */
 export const REALTIME_VOICE_AGENT_CONSULT_SENDER_AUTH_VERSION = 1;
 
 /**
@@ -169,8 +166,6 @@ async function resolveSessionRuntimeWorkspacePreparation(params: {
 }
 
 function resolveRealtimeVoiceAgentSandboxSessionKey(agentId: string, sessionKey: string): string {
-  // Embedded agent runs expect agent-scoped sandbox keys; keep already-scoped keys intact so
-  // callers can deliberately share a sandbox with an existing agent session.
   const trimmed = sessionKey.trim();
   if (trimmed.toLowerCase().startsWith("agent:")) {
     return trimmed;
@@ -211,8 +206,6 @@ function assertRealtimeVoiceConsultNotInterrupted(
     abortSignal,
   });
   const classification = classifyAgentRunTerminalOutcome(outcome);
-  // Preserve the run owner's interruption before projecting partial or empty text
-  // into speech. A timeout must remain a failure, not a silent cancellation.
   if (classification === "cancellation") {
     throw new DOMException("Realtime voice agent consult cancelled", "AbortError");
   }
@@ -226,7 +219,6 @@ type ConsultRealtimeVoiceAgentParams = {
   agentRuntime: RealtimeVoiceAgentConsultRuntime;
   logger: Pick<RuntimeLogger, "warn">;
   sessionKey: string;
-  /** Prepared concrete store; omitted callers retain their configured store selection. */
   storePath?: string;
   messageProvider: string;
   lane: string;
@@ -244,11 +236,10 @@ type ConsultRealtimeVoiceAgentParams = {
   /** Host-admitted snapshot source only; never infers task authority, sender rights, or delivery. */
   contextSourceSessionKey?: string;
   /** Sender identity established by the caller's ingress authorization boundary. */
+  toolPolicyCeilingSessionKey?: string;
   senderId?: string | null;
-  /** Trusted owner bit established by the caller's ingress authorization boundary. */
   senderIsOwner?: boolean;
   contextMode?: RealtimeVoiceAgentConsultContextMode;
-  /** Defaults to `embedded`. `agent-turn` omits `thinkLevel` unless the caller sets it. */
   runner?: RealtimeVoiceAgentConsultRunner;
   provider?: RunEmbeddedAgentParams["provider"];
   model?: RunEmbeddedAgentParams["model"];
@@ -311,7 +302,6 @@ export function consultRealtimeVoiceAgent(params: ConsultRealtimeVoiceAgentParam
   return consultRealtimeVoiceAgentInternal(params, false);
 }
 
-/** Gateway-only entry point; deliberately not re-exported by the plugin SDK. */
 export function consultRealtimeVoiceAgentInSessionRuntime(params: ConsultRealtimeVoiceAgentParams) {
   return consultRealtimeVoiceAgentInternal(params, true);
 }
@@ -320,10 +310,26 @@ async function consultRealtimeVoiceAgentInternal(
   params: ConsultRealtimeVoiceAgentParams,
   dispatchesInSessionRuntime: boolean,
 ): Promise<RealtimeVoiceAgentConsultResult> {
+  const admission = tryBeginGatewayRootWorkAdmission("realtime-voice-agent-consult");
+  if (!admission) {
+    throw new GatewayDrainingError();
+  }
+  try {
+    return await admission.run(() =>
+      runRealtimeVoiceAgentConsult(params, dispatchesInSessionRuntime),
+    );
+  } finally {
+    admission.release();
+  }
+}
+
+async function runRealtimeVoiceAgentConsult(
+  params: ConsultRealtimeVoiceAgentParams,
+  dispatchesInSessionRuntime: boolean,
+): Promise<RealtimeVoiceAgentConsultResult> {
   params.abortSignal?.throwIfAborted();
   const runsAgentTurn = params.runner === "agent-turn";
   if (runsAgentTurn && params.prepareToolContext) {
-    // Tool context comes from the turn's own ingress; there is no embedded context to adapt.
     throw new Error("An agent-turn consult cannot adapt embedded tool context.");
   }
   const [{ beginSessionEffect }, { resolveSessionWorkStartError }, { readIngressSenderAdmission }] =
@@ -333,7 +339,7 @@ async function consultRealtimeVoiceAgentInternal(
       import("../gateway/operator-admission.js"),
     ]);
   const senderIsOwner =
-    params.senderIsOwner === true ||
+    params.senderIsOwner ??
     readIngressSenderAdmission(params.cfg, {
       messageChannel: params.messageProvider,
       senderId: params.senderId,
@@ -355,8 +361,6 @@ async function consultRealtimeVoiceAgentInternal(
       const { cfg, agentRuntime, sessionKey, spawnedBy } = params;
       const requesterSessionKey = spawnedBy?.trim();
       try {
-        // Prefer the live requester session, then its base thread, then the voice consult session.
-        // This preserves channel/account/thread routing when a voice bridge delegates back to agent.
         const candidates: Array<{ sessionKey: string; storePath?: string }> = [];
         if (requesterSessionKey) {
           const { baseSessionKey } = resolveLoadedSessionThreadInfo(requesterSessionKey);
@@ -393,9 +397,7 @@ async function consultRealtimeVoiceAgentInternal(
             return context;
           }
         }
-      } catch {
-        // Best-effort routing enrichment only; consults should still work without it.
-      }
+      } catch {}
       return undefined;
     })()) ?? deliveryContextFromSession(initialSessionEntry);
   const agentDir = params.agentRuntime.resolveAgentDir(params.cfg, agentId);
@@ -427,6 +429,7 @@ async function consultRealtimeVoiceAgentInternal(
     "Realtime voice agent consult interrupted by a session lifecycle change.",
   );
   const sessionWorkAdmission = await beginSessionEffect({
+    producer: "talk-consult",
     agentId,
     scope: storePath,
     identities: [params.sessionKey, initialSessionEntry?.sessionId],
@@ -460,8 +463,6 @@ async function consultRealtimeVoiceAgentInternal(
 
   try {
     return await sessionWorkAdmission.run(async () => {
-      // An agent turn prepares its workspace with the typed-turn bootstrap policy; preparing it
-      // here first under another policy would leave it attested but unseeded.
       if (!runsAgentTurn) {
         await params.agentRuntime.ensureAgentWorkspace({
           dir: workspaceDir,
@@ -571,9 +572,6 @@ async function consultRealtimeVoiceAgentInternal(
           >
         >;
         if (runsAgentTurn) {
-          // The command owner selects runtime, fallbacks and tool policy from the consult session
-          // and the caller's sender, as for a typed message. The answer is spoken, not delivered,
-          // but tools still see the resolved account, destination and thread.
           runPromise = params.agentRuntime.runCommandFromIngress(
             {
               message: buildRealtimeVoiceAgentConsultPrompt(params),
@@ -595,10 +593,8 @@ async function consultRealtimeVoiceAgentInternal(
               provider: params.provider,
               model: params.model,
               thinkingOnce: params.thinkLevel,
-              // A bridge's one-run preference can fall back per selected model.
               thinkingOnceClosest: true,
               fastMode: params.fastMode,
-              // Speech needs no run diagnostics; the session keeps its saved verbose level.
               verboseOnce: "off",
               timeout: String(Math.max(1, Math.ceil(timeoutMs / 1000))),
               runId,
@@ -619,14 +615,13 @@ async function consultRealtimeVoiceAgentInternal(
                 : {}),
               toolsAllow: params.toolsAllow,
               toolBindings: params.toolBindings,
+              toolPolicyCeilingSessionKey: params.toolPolicyCeilingSessionKey,
               deliver: false,
               abortSignal,
             },
             createNonExitingRuntime(),
           );
         } else {
-          // Voice consults suppress verbose/reasoning output because the bridge needs a short,
-          // speakable answer, not agent-run diagnostics or hidden reasoning artifacts.
           runPromise = params.agentRuntime.runEmbeddedAgent({
             sessionId,
             sessionKey: params.sessionKey,
@@ -643,7 +638,6 @@ async function consultRealtimeVoiceAgentInternal(
             ),
             agentId,
             ...toolAuthorityOverlay,
-            // ASR voice ingress has no trace/client-tool or privileged handoff capability.
             messageProvider: toolAuthorityOverlay.messageProvider,
             messageTo: consultDeliveryContext?.to,
             messageThreadId: consultDeliveryContext?.threadId,
@@ -709,6 +703,7 @@ async function consultRealtimeVoiceAgentInternal(
             sessionRoot: normalizeOptionalString(sessionEntry.sessionRoot),
             toolsAllow: params.toolsAllow,
             toolBindings: params.toolBindings,
+            toolPolicyCeilingSessionKey: params.toolPolicyCeilingSessionKey,
             timeoutMs,
             runId,
             lane: params.lane,

@@ -79,6 +79,7 @@ function registerNode(pairedNode: PairedDevice, connId = `connection-${pairedNod
   return client;
 }
 
+const runtimeConfig = vi.fn<() => object>(() => ({}));
 function invoke(
   method: string,
   params: Record<string, unknown>,
@@ -91,6 +92,7 @@ function invoke(
     expectDefined(handlers[method], method),
     {
       nodeRegistry: registry,
+      getRuntimeConfig: runtimeConfig,
       broadcast: vi.fn(),
       logGateway: { warn: vi.fn() },
     } as unknown as GatewayRequestHandlerOptions["context"],
@@ -346,4 +348,15 @@ it("names the pending capability surface approval when inventory publication lac
   expectNodeFailure(respond, {
     message: expect.stringContaining("openclaw nodes approve surface-request-1"),
   });
+});
+
+it("keeps configured SSH hosts out of the personal Matrix node inventory", async () => {
+  publishPairing([]);
+  const config = { gateway: { nodes: { ssh: { privateHost: { host: "example.invalid" } } } } };
+  runtimeConfig.mockReturnValueOnce(config).mockReturnValueOnce(config);
+  expect((await request()).nodes).toMatchObject([{ nodeId: "ssh:privateHost" }]);
+  const personal = {
+    connect: { scopes: ["operator.read"], caps: ["matrix.operator.v1"] },
+  } as GatewayRequestHandlerOptions["client"];
+  expect((await request("node.list", {}, personal)).nodes).toEqual([]);
 });

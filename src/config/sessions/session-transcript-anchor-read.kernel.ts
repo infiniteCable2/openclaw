@@ -63,7 +63,6 @@ export type SessionTranscriptAnchorSelection = {
   inheritedMessage?: InheritedTranscriptMessage;
   activePathEntryId?: string | null;
   afterSeq?: number;
-  /** Payload selection stays in the history lane and shares the anchor snapshot. */
   includeMessagesForRunId?: string;
   includeSession?: boolean;
   includeHeader?: boolean;
@@ -132,7 +131,6 @@ export function readSessionEntryTranscriptFacts(
   };
 }
 
-/** Load display policy before entering the synchronous anchor snapshot. */
 export async function prepareSessionTranscriptAnchorMessageReader(
   selection: SessionTranscriptAnchorSelection,
 ): Promise<AnchorMessageReader | undefined> {
@@ -150,7 +148,6 @@ export async function prepareSessionTranscriptAnchorMessageReader(
     )?.message;
 }
 
-/** The cohort's entry and optional reply-tail facts belong to the same snapshot. */
 export function readSessionTranscriptAnchorFactsInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   resolved: ResolvedTranscriptScope,
@@ -214,7 +211,6 @@ export function readSessionTranscriptAnchorFactsInDatabase(
           watermark: readWatermark(),
         }
       : undefined;
-    // Session replacement and permission refusal precede transcript-anchor refusal.
     if (
       selection.contextAuthority &&
       (!contextEntry ||
@@ -275,7 +271,6 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         : {}),
       ...(selection.includeMessagePresence
         ? {
-            // A selected message proves presence; a bounded window cannot prove absence.
             messagePresence:
               messagePresence ??
               hasSessionTranscriptMessageInDatabase(database, resolved.sessionId),
@@ -306,9 +301,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
     if (selection.includeHeader) {
       try {
         header.header = readTranscriptHeaderFromDatabase(database, resolved.sessionId);
-      } catch {
-        // Lifecycle header metadata is best effort; reader admission and owner checks still fail closed.
-      }
+      } catch {}
     }
     const readAnchors = (currentProjection?: CurrentTranscriptProjection) => {
       const watermark = selection.includeWatermark
@@ -516,7 +509,6 @@ export function readSessionTranscriptAnchorFactsInDatabase(
       (selection.replayValidation && selection.entryIds.length > 0) ||
       selection.includeMessagesForRunId !== undefined
     ) {
-      // Complete cold navigation can validate a displayed leaf without restoring bodies.
       const allowCold =
         selection.activePathEntryId !== undefined &&
         selection.inheritedMessage === undefined &&

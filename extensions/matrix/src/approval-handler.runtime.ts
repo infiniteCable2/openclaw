@@ -117,13 +117,9 @@ async function retryMatrixApprovalDelivery<T>(
   operation: () => Promise<T>,
   params: { shouldRetry?: (error: unknown) => boolean } = {},
 ): Promise<T> {
-  // With a 3-attempt budget the core exponential schedule (250ms, 500ms)
-  // matches the previous linear attempt*250ms backoff exactly; revisit the
-  // delay curve if MATRIX_APPROVAL_DELIVERY_ATTEMPTS grows.
   return await retryAsync(operation, {
     attempts: MATRIX_APPROVAL_DELIVERY_ATTEMPTS,
     minDelayMs: MATRIX_APPROVAL_DELIVERY_RETRY_DELAY_MS,
-    // Deliveries default to retryable; callers opt out per error class.
     shouldRetry: (error) => params.shouldRetry?.(error) !== false,
   });
 }
@@ -476,7 +472,9 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
       }
       if (typeof payload !== "string") {
         const native = entry.native;
-        if (!native) throw new Error("Missing original Matrix approval event");
+        if (!native) {
+          throw new Error("Missing original Matrix approval event");
+        }
         const client = resolved.context.client;
         await sendApprovalTimelineEvent(
           client,
@@ -490,8 +488,9 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
             "m.relates_to": { rel_type: "m.reference", event_id: primaryMessageId },
           },
           () => {
-            if (!client.createNodeCarrier().isEncryptedDirectRoom(entry.roomId, native.senderId))
+            if (!client.createNodeCarrier().isEncryptedDirectRoom(entry.roomId, native.senderId)) {
               throw new Error("Private approval audience changed");
+            }
           },
         );
         return;

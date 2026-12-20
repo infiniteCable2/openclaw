@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   recordConversationKnowledgeTurn,
   readConversationKnowledgeRoot,
@@ -9,6 +9,7 @@ import { loadSessionEntry, loadTranscriptEvents } from "../../config/sessions/se
 import { recordSessionParticipantInWorker } from "../../config/sessions/session-sharing-store.async.js";
 import type { ConversationPrivateAudience } from "../../sessions/conversation-private-audience.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import * as knowledgeStatus from "./conversation-knowledge-status.js";
 import { prepareReplyConversationKnowledge } from "./conversation-knowledge.js";
 import {
   createConversationKnowledgeScenario,
@@ -45,9 +46,18 @@ describe("private contributions on an unchanged native channel branch", () => {
           await recordConversationKnowledgeTurn({ ...chatOwner, ...historical });
           const callTurn = await f.append(call, "verified-call");
           await recordConversationKnowledgeTurn({ ...callOwner, ...callTurn });
-          expect((await f.read(chatOwner)).text).toContain(
-            "private-destination-audience-unconfirmed",
-          );
+          const diagnostic = vi.spyOn(knowledgeStatus, "logConversationKnowledgeDiagnostic");
+          try {
+            expect(await f.read(chatOwner)).toEqual({ text: "", observed: [] });
+            expect(diagnostic).toHaveBeenCalledWith(
+              expect.objectContaining({
+                recipient: chat.sessionId,
+                reason: "private-destination-audience-unconfirmed",
+              }),
+            );
+          } finally {
+            diagnostic.mockRestore();
+          }
 
           let current = true;
           const audience: ConversationPrivateAudience = Object.freeze({

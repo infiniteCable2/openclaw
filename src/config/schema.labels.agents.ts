@@ -1,4 +1,11 @@
 export const AGENT_FIELD_LABELS: Record<string, string> = {
+  "agents.entries.*.publicCard": "Public Session Card",
+  "agents.entries.*.publicCard.backgroundColor": "Card Background Color",
+  "agents.entries.*.publicCard.artwork": "Public Card Artwork",
+  "agents.defaults.modelProfile": "Default Model Profile",
+  "agents.entries.*.modelProfile": "Agent Model Profile",
+  "agents.defaults.cliLiveSessionMinFreeMiB": "CLI Live Session Minimum Free Memory (MiB)",
+  "agents.entries.*.sharedUserDir": "Agent Shared USER.md Directory",
   "agents.entries.*.description": "Description",
   "agents.entries.*.recommendedPrompts": "Recommended Prompts",
   "agents.entries.*.identity.language": "Persona Language",

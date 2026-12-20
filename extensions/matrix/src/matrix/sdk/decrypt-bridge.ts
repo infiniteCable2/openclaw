@@ -362,7 +362,6 @@ export class MatrixDecryptBridge<TRawEvent extends DecryptBridgeRawEvent> {
       await (this.retryDecryptionIfNeeded(state.event) ??
         this.deps.client.decryptEventIfNeeded(state.event, { isRetry: true }));
     } catch {
-      // Retry with backoff until we hit the configured retry cap.
     } finally {
       state.inFlight = false;
     }

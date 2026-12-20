@@ -1,4 +1,3 @@
-// Lets plugin policies gate dangerous node commands before transport dispatch.
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -41,8 +40,6 @@ function parsePayload(payloadJSON: string | null | undefined, payload: unknown):
   }
 }
 
-// Dangerous commands must have an explicit policy. Without this check, a plugin
-// could mark a command dangerous but rely on the gateway default allow path.
 function findDangerousPluginNodeCommand(registry: PluginRegistry | null, command: string) {
   const normalizedCommand = command.trim();
   if (!normalizedCommand) {
@@ -78,7 +75,6 @@ function resolveStandingApprovalScope(value: unknown): string | undefined {
     : undefined;
 }
 
-/** Host-owned dispatch binding; private endpoints supply a separately probed capability declaration. */
 export type PluginNodeInvokePrivateTransport = {
   commands?: readonly string[];
   isCurrent: () => boolean;
@@ -93,7 +89,6 @@ export type PluginNodeInvokePrivateTransport = {
   }) => Promise<NodeInvokeResult>;
 };
 
-/** Applies the registered plugin policy for a node.invoke command, if one exists. */
 export async function applyPluginNodeInvokePolicy(params: {
   context: GatewayRequestContext;
   client: GatewayClient | null;
@@ -118,7 +113,6 @@ export async function applyPluginNodeInvokePolicy(params: {
   matrixDispatch?: () => boolean;
   isApprovalAuthorityActive?: () => boolean;
   privateTransport?: PluginNodeInvokePrivateTransport;
-  /** Internal callers carry an admitted run without inventing a client connection. */
   agentRuntimeIdentity?: AgentRuntimeIdentity;
 }): Promise<OpenClawPluginNodeInvokePolicyResult | null> {
   const registry = getActivePluginGatewayNodePolicyRegistry();
@@ -159,7 +153,6 @@ export async function applyPluginNodeInvokePolicy(params: {
       ]),
     });
   };
-  // Route metadata comes only from an authenticated or host-bound agent runtime.
   const trustedTurnSource =
     callerIdentity && params.turnSource
       ? {
@@ -199,10 +192,7 @@ export async function applyPluginNodeInvokePolicy(params: {
         validateRiskClassification(
           entry.policy.classifyRisk({ command: params.command, params: params.params }),
         ) ?? undefined;
-    } catch {
-      // Argument classifiers run before the policy handler and transport. Do
-      // not expose rejected arguments or plugin exception text to the caller.
-    }
+    } catch {}
     if (!risk) {
       recordNodeDecision({
         pluginId: entry.pluginId,
@@ -254,8 +244,6 @@ export async function applyPluginNodeInvokePolicy(params: {
       return { ok: false, ...error };
     };
     sessionAuthority?.assertCurrent();
-    // Policies invoke the real node through this narrowed transport wrapper so
-    // they can retry/override params without getting direct registry access.
     if (params.isInvocationCurrent && !(await params.isInvocationCurrent())) {
       return deny("node_pairing_changed", {
         code: "PAIRING_CHANGED",
@@ -280,8 +268,6 @@ export async function applyPluginNodeInvokePolicy(params: {
         message: "node pairing changed before dispatch",
       });
     }
-    // A private owner supplies only its probed capability declaration. The
-    // public node advertisement remains untouched, and config denies still win.
     const resolveCommandAuthorization = () => {
       const declaredCommands = params.privateTransport?.commands
         ? [...params.privateTransport.commands]
@@ -323,8 +309,6 @@ export async function applyPluginNodeInvokePolicy(params: {
         : typeof requestedTimeoutMs === "number" && requestedTimeoutMs > 0
           ? Math.min(params.deadlineAtMs, performance.now() + requestedTimeoutMs)
           : params.deadlineAtMs;
-    // Pairing and policy checks above may await. Revalidate the exact runtime
-    // capability at the final transport handoff so closure wins that race.
     sessionAuthority?.assertCurrent();
     if (params.privateTransport?.isCurrent() === false) {
       return deny("node_private_owner_closed", {
@@ -421,8 +405,6 @@ export async function applyPluginNodeInvokePolicy(params: {
         return true;
       },
       onDispatchReady: (invokeId: string) => {
-        // Only the registry knows that the transport send succeeded. Preserve
-        // pre-send failures as retry-safe while making later failures ambiguous.
         nodeCommandDispatched = true;
         params.onNodeCommandDispatched?.();
         params.nodeInvokeStream?.onDispatchReady(invokeId);
@@ -646,7 +628,6 @@ export async function applyPluginNodeInvokePolicy(params: {
         : {}),
     });
   } catch (error) {
-    // Observer closure is not a denial.
     const policyFailed = !(error instanceof ApprovalObserverClosedError);
     if (policyFailed && !nodeCommandDispatched) {
       recordNodeDecision({
@@ -662,6 +643,8 @@ export async function applyPluginNodeInvokePolicy(params: {
     artifactLifetime = false;
     revokeArtifactDownload?.();
   }
+  const policyDenied =
+    !result.ok && !result.unavailable && !nodeCommandDispatched && !nodeGateDecisionRecorded;
   if (!nodeCommandDispatched && !nodeGateDecisionRecorded) {
     recordNodeDecision({
       pluginId: entry.pluginId,
@@ -686,8 +669,6 @@ export async function applyPluginNodeInvokePolicy(params: {
     ? result
     : {
         ...result,
-        // Core owns dispatch and must override a plugin-supplied claim. Callers may
-        // clear speculative state only when this value is definitively false.
-        details: { ...result.details, nodeCommandDispatched },
+        details: { ...result.details, nodeCommandDispatched, policyDenied },
       };
 }

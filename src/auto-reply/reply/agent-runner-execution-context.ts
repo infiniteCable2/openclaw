@@ -8,7 +8,7 @@ import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { logSessionTurnCreated } from "../../logging/diagnostic.js";
 import {
   isCronExecutionInputProvenance,
-  progressCardRefreshRunProjection,
+  internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { readRunReplyOrigin } from "./agent-runner-admission.js";
@@ -38,10 +38,14 @@ export function registerAgentTurnExecutionContext(
       lifecycleGeneration,
       verboseLevel: params.resolvedVerboseLevel,
       isControlUiVisible: shouldSurfaceToControlUi,
-      ...progressCardRefreshRunProjection(params.followupRun.run.inputProvenance),
+      ...internalTurnRunProjection(params.followupRun.run.inputProvenance),
       // Scheduled checks must not replace foreground status; their authored results still publish.
       ...(isCronExecutionInputProvenance(params.followupRun.run.inputProvenance)
-        ? { projectSessionActive: false, projectSessionLifecycle: false, preserveSessionActivity: true }
+        ? {
+            projectSessionActive: false,
+            projectSessionLifecycle: false,
+            preserveSessionActivity: true,
+          }
         : {}),
       completionSource: params.completionSource,
       ...(params.opts?.onRestartResumeSaved &&

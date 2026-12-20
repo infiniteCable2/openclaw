@@ -22,7 +22,6 @@ export type PreparedSessionEntryPredicate = {
   projection?: SessionEntryProjection;
 };
 
-/** Missing optional full facts cannot certify a predicate that selected snapshots. */
 export function projectSessionEntryPredicatePostimage(
   predicate: PreparedSessionEntryPredicate,
   entry: SessionEntry | undefined,
@@ -72,7 +71,6 @@ export type SessionSharingAcquisition = {
 
 export type PreparedSessionSharingRead = {
   followLifecycle?: boolean;
-  /** Transcript compaction preserves the logical session incarnation. */
   followTranscript?: boolean;
   predicate?: PreparedSessionEntryPredicate;
   pending: Set<object>;
@@ -95,9 +93,7 @@ export type PreparedSessionSharingRead = {
 export type SessionSharingRetentionRequest = {
   databaseIdentity: string;
   sessionKey: string;
-  /** Input custody owns same-session rollovers; access facts follow committed postimages. */
   followLifecycle?: boolean;
-  /** Transcript compaction preserves the logical session incarnation. */
   followTranscript?: boolean;
   predicate?: PreparedSessionEntryPredicate;
 } & (
@@ -146,8 +142,6 @@ export function publishRetainedSessionEntryPredicate(
   }
   const postimage = projectSessionEntryPredicatePostimage(predicate, entry, options?.fullEntry);
   const postimageKnown = known && postimage.known;
-  // Seed acquisition with the first committed fact. Later facts must agree before
-  // the selecting read can acknowledge them, including superseded receipts.
   if (predicate.state === "acquiring" && predicate.revision === 0) {
     predicate.entry = postimage.entry;
     predicate.revision += 1;
@@ -159,9 +153,7 @@ export function publishRetainedSessionEntryPredicate(
   let matches: boolean | undefined;
   try {
     matches = postimageKnown ? predicate.matches(postimage.entry) : undefined;
-  } catch {
-    // A failed comparison fences this claim without stranding the committed batch.
-  }
+  } catch {}
   if (matches === undefined) {
     predicate.revision += 1;
     predicate.state = "unknown";
@@ -180,7 +172,6 @@ export function revokePreparedSessionEntryPredicate(read: PreparedSessionSharing
   }
 }
 
-/** Partial publications change only their named fields, independently of row-cache warmth. */
 export function projectSessionEntryPredicateChange(
   predicate: Pick<PreparedSessionEntryPredicate, "entry">,
   change: SessionRowFacts,
@@ -226,7 +217,6 @@ export function publishRetainedSessionGeneration(
 ) {
   const generation = read.generation;
   if (generation?.initiallyAbsent) {
-    // An appearance revokes an absence lease even if a later write deletes the row again.
     if (generation.current === null) {
       generation.current = known ? (entry ?? null) : undefined;
     }
@@ -247,7 +237,6 @@ export function publishRetainedSessionGeneration(
     generation.current.permissionMode !== entry.permissionMode ||
     !isDeepStrictEqual(generation.current.toolOverrides, entry.toolOverrides)
   ) {
-    // Keep the same fact for metadata-only writes; policy changes narrow the next effect.
     generation.current = entry;
   }
 }
@@ -366,7 +355,6 @@ export function recordAcquiringSessionParticipants(
   acquisition.participants = structuredClone(change);
 }
 
-/** The committing producer supplies both identities; a matching final snapshot cannot undo reset. */
 export function recordAcquiringSessionEntry(
   acquisition: SessionSharingAcquisition | undefined,
   entry: SessionSharingEntry | undefined,
@@ -409,7 +397,6 @@ export function recordAcquiringSessionMember(
   }
 }
 
-/** Apply a committed field postimage only to its original session generation. */
 export function updateSessionSharingField(
   facts: CommittedSessionSharingFacts,
   change: Extract<SessionRowFacts, { kind: "member" | "owner" | "category" }>,

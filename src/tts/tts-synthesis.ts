@@ -2,7 +2,11 @@ import { resolveChannelTtsVoiceDelivery } from "../channels/plugins/tts-capabili
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose } from "../globals.js";
 import { transcodeAudioBuffer } from "../media/audio-transcode.js";
+import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
+import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { truncateUtf16Safe } from "../utils.js";
 import { isSpeechExpressionEnabled } from "./expression.js";
 import type { MessageSpeechAdmission } from "./message-speech-admission.js";
 import type { SpeechSynthesisRequest } from "./provider-types.js";
@@ -10,6 +14,7 @@ import { assertSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { normalizeSpeechText } from "./speech-text.js";
 import { resolveTtsSynthesisTarget, shouldDeliverTtsAsVoice } from "./tts-delivery.js";
 import type { TtsDirectiveOverrides, TtsResult, TtsSynthesisResult } from "./tts-runtime-types.js";
+import { resolveTtsConfig } from "./tts-settings.js";
 import {
   executeTtsProviderAttempts,
   sanitizeTtsErrorForLog,
@@ -69,6 +74,7 @@ export async function textToSpeechCore(
   };
 
   let audioPath: string;
+  params.signal?.throwIfAborted();
   try {
     assertCommitAllowed();
     audioPath = await persistTtsAudio({
@@ -92,6 +98,7 @@ export async function textToSpeechCore(
   }
   assertCommitAllowed();
 
+  params.signal?.throwIfAborted();
   return {
     success: true,
     audioPath,
@@ -170,26 +177,36 @@ type SpeechSynthesisParams = {
 };
 
 export async function synthesizeSpeech(params: SpeechSynthesisParams): Promise<TtsSynthesisResult> {
+  params.signal?.throwIfAborted();
   assertSpeechRuntimeAvailable();
-  return synthesizeSpeechInternal(params);
+  return synthesizeSpeechInternal(params, params.text, normalizeSpeechText(params.text));
 }
 
-/** Host-only Talk synthesis retains its own capability boundary instead of bypassing public TTS. */
 export async function synthesizeTalkSpeech(
   params: SpeechSynthesisParams,
 ): Promise<TtsSynthesisResult> {
   assertSecretOwnerAvailable("capability", "talk:speech");
-  return synthesizeSpeechInternal(params, true);
+  const { maxTextLength } = resolveTtsConfig(params.cfg, {
+    agentId: params.agentId,
+    channelId: params.channel,
+    accountId: params.accountId,
+  });
+  const spoken = normalizeSpeechText(params.text);
+  const text =
+    spoken.length > maxTextLength ? `${truncateUtf16Safe(spoken, maxTextLength - 3)}...` : spoken;
+  return synthesizeSpeechInternal(params, text, text, true);
 }
 
 async function synthesizeSpeechInternal(
   params: SpeechSynthesisParams,
+  requestText: string,
+  synthesisText: string,
   isTalk = false,
 ): Promise<TtsSynthesisResult> {
   params.signal?.throwIfAborted();
   return await withOwnedTtsRequest(
     {
-      text: params.text,
+      text: requestText,
       cfg: params.cfg,
       prefsPath: params.prefsPath,
       providerOverride: params.overrides?.provider,
@@ -212,32 +229,47 @@ async function synthesizeSpeechInternal(
       })
         ? params.overrides?.expression
         : undefined;
-      return await executeTtsProviderAttempts({
-        ...setup,
-        isTalk,
-        synthesisText: expression ? params.text : normalizeSpeechText(params.text),
-        expression,
-        localServiceAdmission: params.localServiceAdmission,
-        expectedSpeechSelection: params.expectedSpeechSelection,
-        providerOverrides: params.overrides?.providerOverrides,
-        timeoutMs: params.timeoutMs,
-        signal: params.signal,
-        target,
-        logLabel: "TTS",
-        selectOperation: ({ resolvedProvider }) => ({
-          kind: "ready",
-          synthesize: (request) => resolvedProvider.provider.synthesize(request),
-        }),
-        buildSuccess: ({ synthesis, ...metadata }) => ({
-          success: true,
-          ...metadata,
-          audioBuffer: synthesis.audioBuffer,
-          outputFormat: synthesis.outputFormat,
-          voiceCompatible: synthesis.voiceCompatible,
-          fileExtension: synthesis.fileExtension,
+      const run = (signal?: AbortSignal): Promise<TtsSynthesisResult> =>
+        executeTtsProviderAttempts({
+          ...setup,
+          isTalk,
+          synthesisText: expression ? requestText : synthesisText,
+          expression,
+          localServiceAdmission: params.localServiceAdmission,
+          expectedSpeechSelection: params.expectedSpeechSelection,
+          providerOverrides: params.overrides?.providerOverrides,
+          timeoutMs: params.timeoutMs,
+          signal,
           target,
-        }),
-      });
+          logLabel: "TTS",
+          selectOperation: ({ resolvedProvider }) => ({
+            kind: "ready",
+            synthesize: (request) => resolvedProvider.provider.synthesize(request),
+          }),
+          buildSuccess: ({ synthesis, ...metadata }) => ({
+            success: true,
+            ...metadata,
+            audioBuffer: synthesis.audioBuffer,
+            outputFormat: synthesis.outputFormat,
+            voiceCompatible: synthesis.voiceCompatible,
+            fileExtension: synthesis.fileExtension,
+            target,
+          }),
+        });
+      const signal = params.signal;
+      return await (signal
+        ? withCommandProcessScope(async () => {
+            const work = new AsyncWorkScope();
+            try {
+              return await work.track(() => runWithTrackedCancellation(signal, run));
+            } finally {
+              await AsyncWorkScope.runWhenAllIdle(
+                () => [work],
+                () => work.drain(),
+              );
+            }
+          })
+        : run());
     },
   );
 }

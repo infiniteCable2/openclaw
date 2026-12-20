@@ -27,8 +27,6 @@ export function resolveReplySessionInitializationUpserts(
   }
   return {
     kind: "ready" as const,
-    // Identity checks permit unrelated background metadata updates. Preserve those changes
-    // without restoring fields that this reset deliberately cleared.
     entry: currentEntry
       ? mergeConcurrentReplySessionMetadata({
           currentEntry,

@@ -9,164 +9,125 @@ title: "Versioning contract"
 
 ## Versioning contract
 
-An admitted empty shared-state database is created directly at the current
-version in the migration owner's transaction. It does not replay historical
-row transforms or validate and repair the canonical schema it just installed.
-Database-open admission still applies. Existing and native-bootstrap databases
-retain the versioned migration and validation path; creation preserves the same
-catalog SQL and first-use table policy.
+SQLite records the writer's schema version in `PRAGMA user_version` and in the primary `schema_meta.schema_version` row. That row also records `role`, `agent_id`, and the last schema writer's `app_version`.
 
-SQLite records the writer's schema version in `PRAGMA user_version` and the
-primary `schema_meta.schema_version` row. The ownership row also records `role`,
-`agent_id`, and the last schema writer's `app_version`.
+Migrations run forward only. Gateway startup checks registered stores before serving. Each store also records a **reader floor**: the oldest schema reader that can safely use its content. A build opens a store when its supported schema version is at least the floor, and leaves the newer version number in place.
 
-Shared state, per-agent SQLite, and PostgreSQL also record a **reader floor**:
-the oldest schema reader that can safely use the installed content.
+| Store               | Reader floor                                                               |
+| ------------------- | -------------------------------------------------------------------------- |
+| Shared-state SQLite | `config_machine_state.min_reader` on the `state.schema.contentVersion` row |
+| Per-agent SQLite    | `schema_meta.min_reader` on the primary row                                |
+| PostgreSQL          | `openclaw_schema_meta.min_reader`, beside `version`                        |
 
-| Store               | Reader-floor owner                                                                                                              |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Shared-state SQLite | `config_machine_state.min_reader` on the `state.schema.contentVersion` row; `value_json` remains the numeric content version    |
-| Per-agent SQLite    | `schema_meta.min_reader` on the primary ownership row                                                                           |
-| PostgreSQL          | `openclaw_schema_meta.min_reader`, beside `version`; SQLite anchor files and server-side `schema_meta` do not own another floor |
+A missing or null floor means the writer version. Agent schema 43 introduced floor-aware readers. Never lower a floor or a version marker by hand.
 
-An absent column, absent shared marker, or null floor means the writer version
-(the greater of shared-state header and content versions). Strict steps keep
-this implicit encoding or clear a retained lower floor to null. A tolerable step
-adds the nullable floor column and records a lower integer. Agent schema 43
-introduced floor-aware readers. `AGENT_STRICT_READER_FLOOR` records the last
-strict agent step (43), while `AGENT_SCHEMA_READER_FLOOR` sets the floor for fresh
-stores and upgrades from before schema 43 (45).
+### When a build refuses a store
 
-Every agent publisher uses `agentReaderFloor(previous, targetVersion)`. Floor-aware
-stores retain their recorded floor, or their writer version when no floor is recorded.
-Fresh stores and older upgrades start from `AGENT_SCHEMA_READER_FLOOR`.
-The result is at least `AGENT_STRICT_READER_FLOOR` and at most the target version.
-PostgreSQL steps retain the greater of the stored floor and the step's floor.
+- The Gateway exits with status 78. Direct-Gateway systemd units use `RestartPreventExitStatus=78` to stop restarting. Launcher-managed installs outside a trial retry after 1, 2, 5, 10, then every 30 seconds. On macOS, direct-Gateway startup parks its LaunchAgent to stop `KeepAlive` retries.
+- Start a build that supports the floor. The older install cannot repair the store with `openclaw doctor --fix`. If a migration is required, run Doctor from the compatible install, then restart through the service or deployment owner.
+- Doctor refuses a newer schema before it stops the Gateway service. If this build can read the store's floor, as after a launcher rollback, Doctor says so and does not advise restoring a backup.
+- [`openclaw update`](/cli/update) target checks compare writer versions and report all incompatible stores without changing them. A launcher rollback uses the reader floor instead.
+- An unsealed newer PostgreSQL store is refused.
+- Installing OpenClaw manually through npm bypasses the updater guard, but the database open checks still refuse an incompatible build.
 
-A build admits a store when its supported schema version is at least the floor.
-It retains the actual writer version without downgrading metadata or repairing
-newer DDL. A higher floor causes an actionable schema refusal. Never lower a floor
-manually. A tolerable step must remain safe for every reader at or above its floor,
-including after an interrupted boot.
+Two databases at the same version can have different shapes, because a release can add a first-use or startup-repaired table, column, index, or trigger without a bump. OpenClaw validates the definitions that the running release owns.
 
-Schema changes are additive by default. The `schema-reader-floor` CI check
-(`scripts/check-schema-reader-floor.mts`) reports:
+For the upgrade and rollback effect of each version, see [agent schema history](/reference/database-schemas/agent-schema-history) and [state schema history](/reference/database-schemas/state-schema-history).
+
+### When a change needs a version bump
+
+This section is for contributors. A change can stay at the same version only when older readers remain safe. Schema changes are additive by default.
+
+- **Compatible column:** nullable, with a SQLite `STRICT` type (`ANY`, `BLOB`, `INT`, `INTEGER`, `REAL`, or `TEXT`) and an absent or NULL default. A column-local `CHECK` must accept NULL and must not depend on other columns or nondeterministic functions.
+- **Never compatible:** primary or unique keys, references, generated columns, non-nullable columns, and non-NULL defaults.
+- **Reader floor:** every agent publisher uses `agentReaderFloor(previous, targetVersion)`. `AGENT_STRICT_READER_FLOOR` (43) is the last strict agent step. `AGENT_SCHEMA_READER_FLOOR` (45) is the floor for fresh stores and upgrades from before schema 43. PostgreSQL steps keep the greater of the stored floor and the step's floor. Steps without `minReader` are strict. A lower floor must be safe for every reader at or above it, including after an interrupted boot.
+- **Tables checked exactly:** some shipped readers reject any extra column in an optional table, even a nullable one. That is why the GitHub publication columns needed [state schema 18](/reference/database-schemas/state-schema-history#state-schema-18). Check the shipped validator first.
+
+The `schema-reader-floor` CI check (`scripts/check-schema-reader-floor.mts`) uses the base branch's rules and opens temporary SQLite stores through the new code. It reports:
 
 - A per-agent catalog change the base classifier rejects, or any shared-state version bump.
-- A PostgreSQL step that raises the stored floor, or a raised declaration on an existing step.
-- An agent PostgreSQL step whose explicit `minReader` differs from `AGENT_STRICT_READER_FLOOR`.
-  Steps without `minReader` remain strict.
-- A change to either agent reader-floor constant, in either direction.
-- A new compatibility allowance for an existing table, column, or index.
-- An edit to a guarded classifier, publisher, or check file, except verified ordinary comments in the agent schema helper.
-- A fresh PostgreSQL agent floor (`agentEngineSchema.minReader`) other than the policy's.
-- Agent PostgreSQL step SQL that writes `openclaw_schema_meta` (where the PostgreSQL floor lives),
-  or a released step whose SQL changes.
-- A `getOpenClawAgentMigrationSchema` result that changes for a released version, or a current
-  version that differs from `openclaw-agent-schema.sql`.
-- An agent port descriptor that does not publish floors through `readAgentPortMinReader` and
-  `writeAgentSqliteMinReader` (`src/infra/database-engine/agent-port-floor.ts`).
+- A raised stored or declared PostgreSQL floor, an agent PostgreSQL step whose explicit `minReader` differs from `AGENT_STRICT_READER_FLOOR`, or a fresh PostgreSQL agent floor (`agentEngineSchema.minReader`) other than the policy's.
+- A change to either agent floor constant, or a new compatibility allowance for an existing table, column, or index.
+- An edit to a guarded classifier, publisher, or check file.
+- Agent PostgreSQL step SQL that writes `openclaw_schema_meta`, or a released step whose SQL changes.
+- A `getOpenClawAgentMigrationSchema` result that changes for a released version, or a current version that differs from `openclaw-agent-schema.sql`.
+- An agent port descriptor that does not publish floors through `readAgentPortMinReader` and `writeAgentSqliteMinReader`.
 
-An additive agent bump edits only content-checked files: the SQL, the version constant, a step
-in `src/state/openclaw-agent-postgres-migrations.ts`, a SQLite step in
-`src/state/openclaw-agent-db-session-migrations.ts`, a new branch in
-`src/state/openclaw-agent-schema-history.ts` and the port descriptor's version pin. It passes
-when those checks and the simulation pass.
+An additive agent bump edits the SQL, the version constant, a step in `src/state/openclaw-agent-postgres-migrations.ts` and in `src/state/openclaw-agent-db-session-migrations.ts`, a branch in `src/state/openclaw-agent-schema-history.ts`, and the port descriptor's version pin. The check has no in-repo bypass; maintainers land an intended floor raise by hand.
 
-The check also opens temporary SQLite stores through head's real agent admission path.
-It covers fresh stores, the base version with and without a recorded floor, schema 42,
-schema 43 with floor 43, and head's predecessor with its own version as the floor. Released
-versions are seeded from the base migration-schema history.
-Each result must match the base constants' floor policy and pass the base classifier
-at its published floor. This catches floor changes that an adjacent-catalog comparison misses.
-The simulation uses no network or PostgreSQL server and reports its runtime.
+### Same-version additions
 
-The base allowlists decide compatibility because older readers run them.
-The compatibility and simulation checks still run when guarded files change.
-There is no in-repo bypass. Maintainers land an intended floor raise by hand.
+These objects were added without a version bump. Older same-version builds ignore them and can reopen the database, with the limits listed here. Back up before any downgrade.
 
-Catalog checks permit unknown tables and nullable columns while validating known
-objects. A column-local `CHECK` is additive only if it accepts both explicit NULL
-and the NULL value omitted by an older writer; non-nullable columns, non-NULL
-defaults, generated columns, keys and references remain non-additive. PostgreSQL
-newer-reader admission verifies the writer's unchanged whole-catalog seal and
-floor, without scratch DDL or resealing; an unsealed newer store is refused.
+| Storage                                                                                                                                             | Purpose                                                                   | Before or after a downgrade                                                                                                                                     |
+| --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspace_setup_state.bootstrap_deferred`                                                                                                          | Keeps Template bootstrap pending across restarts                          | Older builds do not resume this Template setup. PostgreSQL stores gain the column at schema 40; an earlier build needs its matching schema and anchor restored. |
+| `session_nodes.row_transcript_json`, `row_transcript_updated_at`                                                                                    | Session preview cache                                                     | None. Stale caches are rebuilt.                                                                                                                                 |
+| Agent deletion journal `phase`                                                                                                                      | Records `draining` or `retiring` so deletion can resume                   | Older builds may need an explicit cleanup retry.                                                                                                                |
+| `node_worker_launch_cleanup`, `node_worker_launch_process_scopes`                                                                                   | Proves that a node worker's processes ended                               | Drain active workers first. Untagged intermediate builds with unmarked anchors must drain on their own build. Rows are kept for 24 hours after the launch ends. |
+| `sandbox_persistent_execs`                                                                                                                          | Cleanup custody for persistent sandbox streams                            | See [sandbox streams](#sandbox-streams).                                                                                                                        |
+| `session_watch_cursors.watcher_store_path`, `subagent_runs.requester_store_path`, `controller_store_path`                                           | Notification ownership                                                    | See [subagent ownership](#subagent-ownership). `NULL` means unknown, so old records are not assigned to a current parent.                                       |
+| `cron_jobs.grant_definition_revision`, `grant_definition_generation`, `grant_definition_updated_at`; `operator_approval_standing_grant_generations` | Binds a standing grant to one version of its cron job                     | An older build cannot enforce the binding. After you upgrade again, jobs it edited and grants without a generation need approval again.                         |
+| `session_nodes.legacy_acp_migration_json`                                                                                                           | Provenance of imported ACP sessions                                       | Complete pending migrations first.                                                                                                                              |
+| `session_pending_inputs.consumed_event_id` (agent schema 19)                                                                                        | Stops a consumed input from running again                                 | Upgrade beta stores with Doctor from 2026.8.2 or newer. Some intermediate schema-19 builds reject the column.                                                   |
+| `cron_run_trigger_state_retirements`; private `runningScheduleChangeId`                                                                             | Keeps trigger-state and schedule edits made during a run                  | Finish active runs and their reconciliation first. Older builds do not protect these edits.                                                                     |
+| `worker_environments.preparation_purpose`                                                                                                           | `reserve` or `build`; `NULL` reads as `reserve`                           | Stop pending builds first if they must complete.                                                                                                                |
+| Placement moves: `abandon_source`, `target_machine_class`, `target_os`                                                                              | Explicit move overrides; `NULL` means none                                | Older builds do not apply the operating-system override.                                                                                                        |
+| Conversation associations: `route_context_json`                                                                                                     | Saved route context                                                       | An older build's update discards the saved context.                                                                                                             |
+| `session_transcript_active_events.context_eligible`                                                                                                 | Whether an entry counts as model context                                  | After you upgrade again, rows written by the older build are reclassified. Reads can return a retryable unavailable result until then.                          |
+| `user_profiles.primary_github_account_id`                                                                                                           | Primary account of a multi-account profile                                | **Data loss:** older builds can discard secondary account links or split a linked person. Back up first, and relink affected profiles after upgrading.          |
+| `user_profiles.role`                                                                                                                                | Operator role                                                             | None.                                                                                                                                                           |
+| `web_push_subscriptions.device_id`, `user_profile_id`, `preferences_json`                                                                           | Push subscription ownership                                               | None. Existing subscriptions stay unbound and test-only until the browser reconnects.                                                                           |
+| `web_push_approval_deliveries`                                                                                                                      | Cleans up approval notifications                                          | None.                                                                                                                                                           |
+| `session_reactions`                                                                                                                                 | [Message reactions](/reference/database-schemas/layout#session-reactions) | Control UI reactions are unavailable until you upgrade again.                                                                                                   |
+| `session_goal_operations`                                                                                                                           | Kept for compatibility; no longer written                                 | The [Goal controls](/tools/goal#gateway-requests-and-retries) are unavailable.                                                                                  |
+| `cache_entries` scope `conversation-progress`                                                                                                       | Retained snapshots of the removed Tasks presenter                         | None. They are deleted with their delivery receipts.                                                                                                            |
 
-OpenClaw applies forward-only migrations to older supported stores. Gateway
-startup checks registered stores before serving. Explicit
-[`openclaw update`](/cli/update) target checks still compare writer versions;
-launcher rollback uses admission instead. Known releases without schema metadata
-retain their shipped schema-1 contract. The 2026.9.2 updater can defer publication;
-see [Schema bumps and older updaters](#schema-bumps-and-older-updaters).
+Some indexes were also added or replaced without a bump: session labels, ACP resume, task requesters, worker placements, unconfirmed sessions, `idx_delivery_queue_failed`, meeting captions, the Logbook pending batch index, and `idx_agent_trajectory_runtime_run`. `idx_memory_index_chunks_path` was removed. A writable open builds or repairs them once, which takes time and temporary disk in proportion to the table. Rows do not change. An older writable build can rebuild its own definition; strict read-only validation may reject a changed index until a writable open repairs it.
+
+Logbook's own database has advanced to schema 3. Its rollback requires the matching backup and build.
+
+#### Sandbox streams
+
+Persistent sandbox jobs use the `sandbox-stream` schedule kind. Older builds quarantine that kind instead of running its command on the Gateway.
+
+- Before downgrading, stop and settle these streams on the current build and keep a verified backup.
+- Unresolved cleanup blocks a replacement launch and never expires. Recovery needs the original Docker daemon.
+- After losing its controller, a workload may keep running until recovery.
+- Upgrading again does not restore quarantined jobs. Recreate or explicitly restore them.
+
+#### Subagent ownership
+
+New subagent runs record their owning agent as `childAgentId` in `subagent_runs.payload_json`. Records with an unknown owner stay unchanged and are not cleaned up. Records that lack the original session identity are legacy-unverified: delivery, resume, and Stop still work, but changes to the child session are suppressed.
+
+A matching version number does not make a same-database rollback safe. Before one:
+
+1. Drain queued launches, running and paused work, cancellations, requester wakes, delivery, cleanup, and parent completions. Never delete unresolved records to finish the drain.
+2. Take coordinated WAL-aware backups of shared and relevant agent databases.
+3. Test the exact older build against copies, including writable reopen, updates to existing rows, and upgrading again. Build `930bd387bbaa` is only a candidate for this test. Build `d64730851269` is excluded because it drops the owner.
+
+An unverified older build requires its matching pre-upgrade backup in a separate state directory.
 
 ### Local client credentials
 
-The client credential format is SQLite schema version 1 at
-`<resolved-client-root>/client/credentials.sqlite`, independent of the selected
-Gateway engine. It contains client identities, device and Gateway-scoped token
-caches, local native socket credentials, and a migration receipt. Native bootstrap
-never opens the selected Gateway database. Shared state schema 29 retires
-`device_identities`, `device_auth_tokens`, and `gateway_origin_device_tokens`,
-and removes socket material from `exec_approvals_config`. Approval policy remains
-shared; its meaning and execution authority are unchanged.
+`<resolved-client-root>/client/credentials.sqlite` (schema version 1) holds client identities, device and Gateway-scoped token caches, local native socket credentials, and a migration receipt. It is local on every Gateway engine. Shared state schema 29 removes `device_identities`, `device_auth_tokens`, and `gateway_origin_device_tokens`, and removes socket material from `exec_approvals_config`. Approval policy stays shared and unchanged.
 
-The cutover reads socket credentials from the canonical approval JSON, even when
-the legacy SQL path or token-presence projections are stale. It preserves the
-socket path, token, and approval policy; rollback restores the original row,
-including its projections. Invalid socket values in the canonical JSON still
-require repair before migration.
+**Upgrade.** Update the app, run `openclaw doctor --fix` from the matching new installation, then restart the app. Migration copies and verifies the exact key and token bytes, records `copied`, removes the shared records, then records `complete`. An interrupted migration resumes; clients refuse a pending or stale receipt. Do not lower schema markers or recreate the removed tables.
 
-The TypeScript owner and Swift adapter use exclusive SQLite custody in DELETE
-journal mode. A running macOS app owns the bounded operation route; other clients
-use its authenticated control socket first. The app closes the physical database
-between operations so existing maintenance custody can capture and restore it.
-A dispatched operation with a lost reply is never replayed offline. When no app
-received the request, clients acquire bounded exclusive custody and release it
-at completion, including when another CLI briefly owns the file. An app released
-before this route refuses it as an unknown operation before dispatch; clients
-treat that app as absent and use the same offline custody, so a newer CLI or
-Gateway still starts while an older app is running.
-iOS app and extension operations use the same Swift owner for a bounded
-operation and close before suspension. No owner selects an identity or token
-by comparing timestamps with another store. The existing maintenance lock blocks
-new native operations while capture, migration, or restore holds custody.
-The TypeScript adapter refuses existing macOS ACL entries instead of removing
-them. A directory with custom deny or mixed ACLs requires explicit permission
-repair before that adapter can use it.
+**Rollback.** Restoring the pre-upgrade shared database restores its credential tables, and the old version ignores the local store. Credentials issued since the upgrade are lost, and affected clients must pair again. The next upgrade rebuilds the local store from the shared records and needs Doctor before reuse.
 
-The TypeScript worker handles each offline operation in one request and closes
-the database before replying. It reuses schema and integrity admission facts for
-the same device, inode, birthtime, and `user_version`. Every open still validates
-private paths and modes, checks DELETE journal policy, and takes immediate
-transaction custody with exclusive locking. A single receipt-and-version query
-inside that transaction guards cross-process migration phases before row work;
-even reads retain this transaction so another process cannot migrate between
-the guard and the operation. Replacement or version changes require admission
-again, and lifecycle drainage discards the worker and its cached facts. Initial
-store creation commits separately so cancellation cannot leave an empty store.
+**Backups.** Update and Doctor recovery capture the local store exactly. Ordinary backup archives keep client identities and cached tokens but remove the local socket token, so initialize socket credentials again after restoring one.
 
-Update and Doctor recovery capture the local file exactly, including its
-absence, alongside the shared database. Ordinary backup archives preserve
-client identity and cached-token records, but remove the local socket token,
-matching shared approval backup sanitization. Restoring an ordinary archive
-therefore requires local socket credentials to be initialized again.
+| Symptom                                                                   | Action                                                                                                                                                                                    |
+| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `too many SQL variables` during migration                                 | Install a build with the fix and rerun `openclaw doctor --fix`. The shared credentials are still valid: do not delete them or pair clients again.                                         |
+| Invalid socket values in the approval JSON                                | Repair them before migration.                                                                                                                                                             |
+| macOS app blocked by state maintenance                                    | It retries every half second, up to 120 times, then offers **Retry** or **Quit**. Background, elevation host, and `--no-activate` launches print a notice and exit; reopen the app later. |
+| Directory with custom macOS deny or mixed ACLs                            | Repair the permissions yourself. OpenClaw refuses the directory instead of removing ACLs.                                                                                                 |
+| An older native app's version-zero file cannot become a PostgreSQL anchor | Start the Gateway once with SQLite, run `openclaw doctor --fix`, then run `openclaw database port` before selecting PostgreSQL. The source is unchanged.                                  |
+| A client-only native database in WAL mode is refused                      | Use the previous release's export or restore workflow.                                                                                                                                    |
 
-The preparatory release creates no credential store in production. A published
-SQLite updater therefore captures the shared database while it still contains
-the credential tables. If the cutover candidate fails, rollback restores those
-tables and the old version ignores the orphaned local credential store. Credentials
-issued between upgrade and rollback are lost; affected clients must pair again.
-The next cutover rebuilds an orphan from authoritative shared records. A complete
-receipt binds the source identity, generation, and content hash; its
-`destinationVersion` is the local schema version, **1**, independently of the
-shared cutover version. Reappearing shared credential tables make a previous
-canonical copy stale, even when their contents match an earlier capture. Migration
-never merges stale local credentials into restored shared state. Under updater
-or Doctor custody, migration captures the source, copies exact key and token
-bytes, verifies them, and records `copied`. Only then does it retire the shared
-records and publish `complete`. Interrupted work resumes through the same owner;
-normal clients refuse a pending or stale receipt. Shared records stay authoritative
-until this verified retirement finishes in that custody.
+Client-only native databases and legacy JSON identity files are read-only import sources; their bytes are never changed. A JSON import runs once, so rewriting or restoring the file cannot bring back a revoked token. Full or unknown native databases need Doctor.
 
 Credential copies use bounded insert batches within the same transaction, so
 large stores do not exceed SQLite's statement parameter limit. If an older
@@ -911,228 +872,57 @@ fenced because they update canonical JSON without maintaining the promoted colum
 Already-materialized values are trusted, so lazy fallback for unclassified rows
 cannot make a downgrade and re-upgrade safe.
 
+Releases that predate this store do not support PostgreSQL shared state. PostgreSQL installations must start with an updater that can capture and restore it.
+
 ### Schema bumps and older updaters
 
-OpenClaw 2026.9.2 introduced the update ledger but reopens it with old code after
-running the target's Doctor, including a final read after recording its terminal
-outcome. The shared state database runner lets this updater finish by applying
-migration content first and publishing the new schema version later. This rule
-applies to every writable open, including Doctor, the restarted Gateway, and
-other CLI processes.
+OpenClaw 2026.9.2 reads the update ledger with old code after the new Doctor has run. To let it finish, shared-state migration content is applied first and the new version number is published later.
 
-The runner records the applied content version in the existing
-`config_machine_state` key `state.schema.contentVersion`. While publication is
-deferred, new code uses that content version, and both `PRAGMA user_version` and
-`schema_meta.schema_version` retain the previous published version. Content and
-its marker commit together. Reopening skips migration steps already covered by
-the marker; it does not infer completion from table shape or repeat a
-completed rebuild. This requires no new table,
-configuration option, or environment override.
+- Until publication, the applied version is stored in the `config_machine_state` key `state.schema.contentVersion`. `PRAGMA user_version` and `schema_meta.schema_version` keep the previous version.
+- The Gateway and read-only commands work normally during this window. Migrations are not repeated, and another update can run.
+- Doctor reports `schema content applied; version publication deferred until update run <id> finishes`.
 
-Current content is ready for readers even while its version is unpublished.
-Read-only CLI operations and Gateway-routed mutations can run alongside the
-Gateway throughout this window. Independent SQLite writers require exclusive
-ownership while the Gateway is stopped; the older update driver retains the
-explicit handoff contract below. Publication alone does not trigger schema repair
-or require stopping the Gateway.
+The version is published once every update row started by the 2026.9.2 release line meets its condition:
 
-A subsequent update can run during this window. Its migration verification and
-rollback checks compare applied content versions from private database snapshots.
-Publishing already-applied content is not another migration; applying new content
-still blocks rollback even when the published number has not changed. Managed
-service stop, activation, and Doctor maintenance keep their normal ownership rules.
+- A finished row's `finished_at_ms` is at least five minutes old.
+- A running row's `updated_at_ms` is more than 30 minutes old.
 
-Publication waits until **every** update row whose `before.version` identifies
-the 2026.9.2 release line meets its applicable condition:
+Without such rows, publication is immediate. Restarting the Gateway does not change the wait. Downgrade protection is delayed by the same time, so the old version number is not permission to run older code against migrated tables. Do not lower either version marker or delete the content marker.
 
-- A terminal row's `finished_at_ms` is at least five minutes old.
-- A running row's `updated_at_ms` is more than 30 minutes old. The runner treats
-  that driver as abandoned for publication purposes; it does not rewrite the
-  run's outcome.
+**Agent databases are not deferred.** During a 2026.9.2 package update, Doctor first rehearses agent migrations on private copies. After the package is committed, it creates and verifies a recovery archive that covers every pending agent database, reports its path, then migrates. It does not restore that archive automatically after a later failure.
 
-A missing ledger or no affected rows permits immediate publication. Deadlines
-come from the rows' timestamps, never the observing process's start time. The
-new Gateway's ledger watcher schedules publication at the applicable deadline
-without jitter. Publication holds the Gateway lifecycle fence: the owning Gateway
-can publish, and a later writable open can publish when no Gateway owns the state
-directory. Other processes silently leave publication to that owner.
-Publication rereads the content marker and all affected rows inside one
-synchronous write transaction before advancing both published schema markers.
-A new or refreshed running row blocks publication again. Restarting the Gateway
-does not shorten or restart the grace period.
+Doctor refuses with `update-schema-bump-unfenced` when it cannot verify the update phase or owner, when backup coverage is missing, or when `config_machine_state` is absent. Live agent schemas stay unchanged. The refusal lists the database versions, the updater version, and the [manual update commands](/install/updating#updating-from-2026.9.2-across-a-schema-bump). Package rollback cannot reverse a migration that already happened; that needs the verified backup and a matching build.
 
-The five-minute grace accommodates 2026.9.2's trailing ledger reads; that release
-records no driver process identity that would prove those reads have finished.
-An old CLI blocked for more than five minutes after committing its terminal row,
-for example on a stalled stdout pipe, can still fail its final render after
-publication. By then the package swap, any requested service restart, and terminal ledger
-outcome are complete. Downgrade protection for the 2026.9.2 line is delayed by the
-same grace, or by the 30-minute abandoned-driver bound. The retained version is
-not permission to run older code against migrated feature tables. Do not
-manually lower either version marker or delete the content marker.
-
-Update-time Doctor checks shared and registered agent databases before other
-repairs. A state-only migration proceeds with deferred publication and reports
-`schema content applied; version publication deferred until update run <id> finishes`.
-Publication still observes the five-minute grace after that run finishes.
-Agent schema versions are not deferred or relabeled. For a supported 2026.9.2
-package update, the early Doctor runs schema repair on private database copies
-while the old driver can still roll back its package installation. It reports
-success only after the private Doctor and its children settle successfully;
-live agent databases remain unchanged. Known pending agent databases without a
-registered backup owner still refuse during this rollback window.
-
-After the shipped driver commits the package and enters its fresh post-core
-phase, the current updater delegates Doctor under its executor and maintenance
-ownership. Doctor creates and verifies a retained recovery archive covering every
-pending agent database before normal live migration. Coverage requires matching
-agent owners and physical file identities, including registered custom paths;
-opaque archived bytes are not a verified SQLite snapshot. Authority and live
-file identities are checked again after backup work and at the versioned schema
-write and commit boundaries. Doctor reports the retained
-archive path; it does not automatically restore that archive on a later failure.
-
-Doctor keeps the typed `update-schema-bump-unfenced` refusal when the phase or
-current owner cannot be verified, recoverable backup coverage is missing, or the
-required `config_machine_state` table is absent. Private rehearsal and backup
-failures leave live agent schemas unchanged. A failed content transaction rolls
-back. The refusal includes the affected database versions, driving updater
-version, and [manual update commands](/install/updating#updating-from-2026.9.2-across-a-schema-bump).
-Package rollback cannot reverse a migration that already happened; recovery
-after live migration requires the verified backup and a matching build.
-
-The driver check requires a valid semantic version and includes 2026.9.2
-rebuilds. Earlier updaters, including 2026.9.1, have no ledger and keep normal
-publication behavior. Builds from 2026.9.3 onward, including prereleases, use
-transactional updates that fence old-process ledger access and let candidate
-code finish after migration; they also keep normal publication behavior.
-Same-schema repairs and ordinary Doctor runs remain available.
+2026.9.1 and earlier, and 2026.9.3 and later including prereleases, publish normally.
 
 ### Profile-owned skill library
 
-[Personal and team skills](/tools/skills#personal-skills-on-a-shared-gateway) use four first-use tables in the shared state database without changing its schema version: `skill_library_entries`, `skill_library_revisions`, `skill_library_events`, and `skill_library_uploads`. Ordinary workspace skills and unused-library discovery do not create these tables. Ownership, sharing, the current revision pointer, portable file manifests, and publication events are stored SQLite data. Session selections remain in the existing per-agent session store; inherited cron selections remain in the existing private job record.
+[Personal and team skills](/tools/skills#personal-skills-on-a-shared-gateway) use four shared tables, created on first use: `skill_library_entries`, `skill_library_revisions`, `skill_library_events`, and `skill_library_uploads`. Skill bundles are files under `<state-dir>/skill-library/<skill-id>/revisions/<revision-hash>/`.
 
-Complete skill bundles are product artifacts under `<state-dir>/skill-library/<skill-id>/revisions/<revision-hash>/`. Publication writes and verifies an immutable bundle before committing its current pointer and event in one synchronous database transaction. Concurrent edits require the expected revision. A crash before that commit can leave an unreferenced complete bundle, but not a pointer to partially written content. Sharing and transfer change metadata without moving revision files.
+**Back up both the state databases and the skill-library directory.** Removing a skill excludes it from future selections, but existing sessions keep their selected revisions and published history is retained. Expired uploads are pruned when another upload begins.
 
-Removing a skill excludes it from future selections; existing sessions retain their selected revisions. Published history and complete orphan revisions are retained conservatively. Expired upload records are pruned when another upload begins; clearly abandoned staging directories are cleaned during later publication. Back up both the state databases and the skill-library directory, not just the current revision pointers.
-
-Older same-schema readers ignore the new tables but cannot provide managed-library selection or authoring. Keep the tables and bundle directory intact when changing builds; do not lower schema markers or delete revisions to disable the feature. The accepted storage and ownership decision is recorded in [the profile-owned skills design issue](https://github.com/openclaw/openclaw/issues/133602).
+Older builds on the same version ignore these tables but cannot select or edit library skills. Keep the tables and the directory when you change builds. Do not lower schema markers or delete revisions to disable the feature.
 
 ## Declared migration backup scopes
 
-Recent version migrations are separate from same-version repair. Agent schema
-25 and later advances leave unrelated additive indexes to the writable repair
-owner. Missing startup columns required by current session readers are still
-installed by subsequent admission before an upgraded store is exposed. Declared
-version phases leave those additive repairs outside their checkpoint. Declared
-shared-state advances likewise run only their pending version steps and install
-indexes for those tables. Unrelated same-version repairs run afterward. Older
-sources without a complete declaration retain the historical runner and full backup.
+**Back up before you start a newer Gateway.** Startup migrations usually save no copy. Exceptions: shared-state SQLite older than schema 29 gets a full backup, and the startup trial inside `openclaw update` copies stores whose reader floor rises.
 
-An agent version advance from the canonical media schema does not repeat media
-row or archive repair. The Doctor migration prelude also defers session-entry
-and transcript-directive repair for those targets until a same-version run.
-Explicit same-version Doctor repair records successful
-media-row and ACP replay accounting passes transactionally; later runs reuse
-those completion facts. Restoring missing ACP accounting columns forces their
-backfill again. Current writers maintain canonical values; unsupported direct
-SQL writes do not invalidate these historical repair markers. Planner maintenance
-uses bounded SQLite optimization, which analyzes only missing or stale statistics.
+`openclaw doctor --fix` takes a verified full-file backup by default. When every pending version declares the tables it changes, Doctor can write a smaller `<database>.pre-startup-migration-<id>.scoped.bak` with only those tables and version metadata. General Doctor backups and updater rollback always use full files.
 
-Startup migrations default to a verified full-file backup. A migration owner may
-register the tables it rewrites in `src/state/schema-migration-backup-tables.ts`,
-keyed by database kind and destination schema version. Every pending version must
-have a declaration; one missing declaration keeps the whole pending set on full
-backups. General Doctor and updater rollback still use full backups.
-The backup owner adds `schema_meta`, the SQLite user version, and, for shared
-state, `config_machine_state` for deferred schema publication.
-
-A declaration covers the complete migration entry point, including finalizers,
-index repairs, triggers, and SQLite metadata affected by dropping tables or
-indexes. Each declared migration must run on a representative fixture through
-`assertSqliteMigrationScopePreserved` from
-`src/state/sqlite-migration-scope.test-support.ts`. The helper compares the exact
-schema and a typed content hash of every undeclared table before and after the
-migration. Include populated optimizer statistics and relevant sibling tables;
-a helper-only test does not prove the owning migration's scope. Declare
-`sqlite_stat1` and `sqlite_stat4` together when rebuilding analyzed tables or
-indexes. No existing migration is implicitly declared by its read set.
-
-Agent schema 27 declares `context_engine_turn_outbox` and both planner-statistics
-tables. Doctor verifies source integrity before taking this checkpoint. If orphan
-history blocks admission, its recovery owner preserves the original before repair
-and checkpoint capture. Doctor then commits and validates the version phase before
-entering general maintenance; its recovery inventory is completed at that boundary.
-Startup columns, same-version index and memory repair, session normalization,
-transcript repairs, deletion recovery, and plugin hooks run afterward under their
-existing owners. Destructive recovery and retained-content rewrites preserve full
-originals only when actual repair work exists. Ordinary metadata repairs remain
-transactional. An eligible clean version bump therefore needs no full agent image.
-The version-phase fixture verifies that every undeclared table's schema and
-typed contents remain unchanged, including populated retained history.
-
-Shared-state schema 23 declares only `meeting_transcript_sessions`. Its version
-phase runs before agent maintenance leases can open or modify shared state. The
-scoped backup includes the two publication metadata tables, while unrelated
-repairs and planner statistics remain untouched. Restoration preserves live
-undeclared planner statistics with the archive’s byte-preserving row codec across
-its table rebuilds; explicitly declared
-statistics, such as agent schema 27's, are restored from the archive instead.
-
-For a fully declared migration, Doctor can write a sibling
-`<database>.pre-startup-migration-<id>.scoped.bak` containing the selected schema
-SQL, rows, and version metadata. Only this smaller archive gets the backup
-integrity scan; the migration's source integrity admission runs a whole-database
-quick check plus full checks of affected tables, or a whole-database full check
-when `--full-integrity-check` is selected. AUTOINCREMENT, virtual/shadow tables, unsupported SQLite runtimes,
-or sources outside the active state directory fall back to full backups.
-Fresh credential capture also uses Doctor's full image when a legacy
-`sqlite_stat4` table cannot be recreated by the current runtime. Candidate Doctor
-keeps that shared image during an update rehearsal, although it omits its other
-disposable backups there. The image must still contain the tables and rows being
-retired; a changed retry source preserves its original backup and reports a
-data-risk refusal instead of losing credentials.
-Historical migrations keep their full-file backup when no scoped backup is
-declared, while integrity admission uses the same quick-plus-affected-tables
-policy. Backup eligibility and integrity coverage are separate contracts.
-Legacy transformed recovery archives and automatic rollback images retain full
-integrity checks.
-The shared database accompanying agent
-migrations retains its full backup for registry and receipt recovery.
-
-Scoped archives are not complete databases and must never replace a source file.
-Stop the Gateway and other writers, retain the matching backup group, and use the
-candidate CLI to restore each scoped member before activating the older build:
+**A scoped archive is not a complete database. Never replace a source file with one.** Stop the Gateway and other writers, keep the matching backup group, and use the new CLI to restore each scoped member before activating the older build:
 
 ```bash
 openclaw database restore-migration-backup <backup.scoped.bak> <original.sqlite>
 ```
 
-The command requires offline ownership of the active state directory and the
-original database path. It restores only declared tables and version metadata in
-one transaction; an error rolls back the entire restore. Undeclared tables stay
-in place. This does not undo external effects or reconcile new writes made after
-the migration; retain a full backup for general disaster recovery.
+The command requires offline ownership of the active state directory and the original database path. It restores the declared tables and version metadata in one transaction; an error rolls back the whole restore. Other tables stay as they are. It does not undo external effects or writes made after the migration, so keep a full backup for disaster recovery.
 
-Package updater rollback continues to use full-file snapshots. Candidate Doctor
-recognizes the update-phase markers shipped drivers already set and keeps full
-startup backups in those phases. A scoped archive is never supplied to an older
-updater or to the generic session-file restore command. Both archive formats use
-the existing completion and later-successful-update cleanup rules.
+Before a migration, an explicit `openclaw doctor` run does a whole-database quick check plus full checks of affected tables. Update-time runs do targeted checks only. Pass `--full-integrity-check` for a full check of the whole database.
+
+Doctor falls back to a full backup for AUTOINCREMENT or virtual tables, unsupported SQLite runtimes, databases outside the active state directory, and credential captures it cannot recreate.
+
+Contributors declare scopes in `src/state/schema-migration-backup-tables.ts`, keyed by database kind and destination version. A declaration must cover the complete migration, including finalizers, index repairs, triggers, and SQLite metadata; declare `sqlite_stat1` and `sqlite_stat4` together when rebuilding analyzed tables or indexes. Test each migration on a representative fixture with `assertSqliteMigrationScopePreserved` from `src/state/sqlite-migration-scope.test-support.ts`.
 
 ## Durable session creation receipts
 
-Agent schema 40 adds `session_creation_operations` through the existing SQLite
-and PostgreSQL migration owners. The session row and its receipt commit in one
-transaction. Receipts contain a namespaced idempotency digest, request fingerprint,
-original session key, session ID and lifecycle revision, original role/scopes as
-restrictions, and expiry. Stored identity and scopes never authorize a replay;
-current requester and session owners do.
-
-Receipts survive reset and deletion for the existing five-minute creation retry
-retention. Later creation writes prune expired receipts. No request content or
-credentials are stored, and no existing session data is backfilled. The migration
-creates only an empty table and expiry index and updates schema metadata; its
-scoped backup covers schema metadata and the new table, not existing transcripts.
-State schema remains 39. Older binaries refuse agent40 stores; rollback requires
-the verified pre-upgrade backup and matching binary, never a lower version marker.
+Agent schema 40 adds `session_creation_operations`, so a retried session creation does not create a second session. Receipts last five minutes and survive reset and deletion. They store no request content or credentials, and a stored identity never authorizes a replay. Rollback requires the verified pre-upgrade backup and matching build.

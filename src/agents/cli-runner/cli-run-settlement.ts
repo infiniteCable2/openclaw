@@ -4,7 +4,11 @@ import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-ent
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveCompatibleCyberAccessProgram } from "../../shared/model-access-program.js";
-import { hasCompletionMessageSessionSpawn } from "../accepted-session-spawn.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import {
+  hasAcceptedSessionSpawn,
+  hasCompletionMessageSessionSpawn,
+} from "../accepted-session-spawn.js";
 import type { AgentRunTerminalReceipt } from "../agent-run-terminal-receipt.js";
 import {
   filterAgentRunTerminalPayloadsForPresentation,
@@ -22,6 +26,7 @@ import {
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import {
   hasCompletedSourceReplyDeliveryEvidence,
+  hasVisibleOutboundDeliveryEvidence,
   resolveExplicitFinalSourceReplyDeliveryEvidence,
 } from "../embedded-agent-runner/delivery-evidence.js";
 import { mergeAttemptToolMediaPayloads } from "../embedded-agent-runner/run/tool-media-payloads.js";
@@ -52,12 +57,10 @@ import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
 
-/** Formats the visible terminal reason for an interrupted turn that retained partial output. */
 export function formatCliTerminalInterruption(interruption: CliTerminalInterruption): string {
   return `CLI turn ${interruption.reason} after partial output`;
 }
 
-/** Marks the history reseed this native session received, so imports can strip it. */
 export function buildCliReseedReceipt(params: {
   runParams: RunCliAgentParams;
   output: Pick<CliOutput, "finalPromptText">;
@@ -84,7 +87,6 @@ export function buildCliReseedReceipt(params: {
   };
 }
 
-/** Native continuity for a returned session, keyed to this run's auth and prompt facts. */
 export function buildCliSessionBinding(
   context: PreparedCliRunContext,
   sessionId: string,
@@ -176,8 +178,6 @@ async function retireCliRunMcpRuntime(
   if (params.cleanupBundleMcpOnRunEnd !== true) {
     return;
   }
-  // Preparation can open native-policy transports before an execution context exists.
-  // The exact run session owns retirement even if its admission was revoked.
   const { retireSessionMcpRuntime } = await import("../agent-bundle-mcp-tools.js");
   await runCliCleanup(params, "cli-bundle-mcp-retire", async () => {
     await retireSessionMcpRuntime({
@@ -256,11 +256,8 @@ export async function settlePreparedCliRun(params: {
       diagnosticLifecycle?.setPhase("cleanup");
     }
   }
-  // Retiring a caller is not a provider failure and must not quarantine its credential.
   try {
     runParams.assertCurrent?.();
-    // Settle only after backend recovery is exhausted. Recording inside an
-    // attempt would quarantine a healthy profile for a recovered session fault.
     if (context.effectiveAuthProfileId && context.authProfileStore) {
       const profileId = context.effectiveAuthProfileId;
       const authProfileStore = context.authProfileStore;
@@ -340,6 +337,7 @@ export function buildBlockedCliRunResult(params: {
       finalAssistantVisibleText: message,
       finalAssistantRawText: message,
       livenessState: "blocked",
+      providerStarted: false,
       terminalReply: sanitizeAgentRunTerminalReply(message),
       error: {
         kind: "hook_block",
@@ -411,6 +409,7 @@ export function buildCliDeliveredFailure(params: {
       durationMs: Date.now() - context.started,
       systemPromptReport: context.systemPromptReport,
       terminalReply,
+      providerStarted: true,
       stopReason: "error",
       error: { kind: "incomplete_turn", message, fallbackSafe: false },
       ...buildCliExecutionMetadata(context, { result: "error", reason: message }),
@@ -451,7 +450,6 @@ export function buildCliRunResult(params: {
   usedHistoryPrompt: boolean;
   userTurnHandled: boolean;
   sessionBindingDisabled: boolean;
-  /** Turn facts settled before the result: context size and the transcript-priced cost. */
   preparedContextAgentMeta: Pick<EmbeddedAgentMeta, "contextTokens" | "costUsd" | "cliUsageWrite">;
 }): EmbeddedAgentRunResult {
   const {
@@ -488,13 +486,26 @@ export function buildCliRunResult(params: {
   const { sourceReplyMirror } = preparedReply;
   const text = preparedReply.text;
   const finalAssistantVisibleText = preparedReply.finalMessageText ?? text;
+  let textParts = preparedReply.textParts ?? [text];
+  if (
+    assistantTranscriptOwned &&
+    assistantTranscriptIdempotencyKey &&
+    effectiveCliSessionId &&
+    output.resumeCheckpointId &&
+    !output.terminalInterruption &&
+    !output.yielded &&
+    preparedReply.finalMessageText !== undefined &&
+    isInternalMessageChannel(runParams.messageChannel ?? runParams.messageProvider)
+  ) {
+    textParts = textParts.with(textParts.length - 1, preparedReply.finalMessageText);
+  }
   const payloads =
     sourceReplyMirror.payloads.length > 0
       ? sourceReplyMirror.payloads
       : shouldSuppressCliAutomaticFinal(output, runParams, sourceReplyMirror.delivered)
         ? undefined
         : text
-          ? (preparedReply.textParts ?? [text]).flatMap((partText, assistantMessageIndex) =>
+          ? textParts.flatMap((partText, assistantMessageIndex) =>
               !partText
                 ? []
                 : assistantTranscriptOwned || output.textParts
@@ -524,8 +535,6 @@ export function buildCliRunResult(params: {
   });
   const unflushed = !sessionBindingDisabled && effectiveCliSessionId && bindingFlushOk === false;
   const terminalInterruption = output.terminalInterruption;
-  // Cancellation preserves established continuity, but an unfinished replacement
-  // still needs cleanup even when managed sessions skip the transcript probe.
   const cliSessionBindingCleared =
     sessionBindingDisabled ||
     unflushed ||
@@ -550,6 +559,13 @@ export function buildCliRunResult(params: {
         ? (runParams.sessionId ?? "")
         : (effectiveCliSessionId ?? runParams.sessionId ?? "");
   const yielded = output.yielded === true;
+  const authoredSilenceRequiresResult =
+    !terminalInterruption &&
+    !yielded &&
+    preparedReply.terminalReply.disposition === "silent" &&
+    !hasAcceptedSessionSpawn(output.acceptedSessionSpawns) &&
+    !hasVisibleOutboundDeliveryEvidence(output) &&
+    resolveReplyCompletion(replyExpectation, "silent").outcome === "missing";
   const presentationHiddenRequiredReply =
     !terminalInterruption &&
     !yielded &&
@@ -558,7 +574,8 @@ export function buildCliRunResult(params: {
     (payloadsWithToolMedia?.length ?? 0) > 0 &&
     (payloadsForVisibleCompletion?.length ?? 0) === 0 &&
     resolveReplyCompletion(replyExpectation, "empty").outcome === "missing";
-  const stopReason = presentationHiddenRequiredReply
+  const requiredReplyIncomplete = presentationHiddenRequiredReply || authoredSilenceRequiresResult;
+  const stopReason = requiredReplyIncomplete
     ? "error"
     : (terminalInterruption?.reason ?? (yielded ? "end_turn" : "completed"));
   const resultPayloads = presentationHiddenRequiredReply
@@ -647,21 +664,19 @@ export function buildCliRunResult(params: {
     meta: {
       durationMs: Date.now() - context.started,
       ...(output.finalPromptText ? { finalPromptText: output.finalPromptText } : {}),
-      ...(!presentationHiddenRequiredReply && finalAssistantVisibleText
+      ...(!requiredReplyIncomplete && finalAssistantVisibleText
         ? { finalAssistantVisibleText }
         : {}),
       ...(rawText ? { finalAssistantRawText: rawText } : {}),
-      terminalReply: presentationHiddenRequiredReply
+      terminalReply: requiredReplyIncomplete
         ? { disposition: "empty" as const }
         : preparedReply.terminalReply,
       terminalReplyExpectation: replyExpectation,
-      // An empty final message is recorded as "" so capture never falls back to
-      // the cumulative raw text.
       ...(rawFinalText !== undefined && rawFinalText !== rawText
         ? { finalAssistantMessageRawText: rawFinalText }
         : {}),
       systemPromptReport: context.systemPromptReport,
-      ...(presentationHiddenRequiredReply
+      ...(requiredReplyIncomplete
         ? { stopReason }
         : terminalInterruption
           ? {
@@ -677,23 +692,21 @@ export function buildCliRunResult(params: {
             : {}),
       ...(output.yieldAcknowledgment ? { yieldAcknowledgment: output.yieldAcknowledgment } : {}),
       ...buildCliExecutionMetadata(context, {
-        result: presentationHiddenRequiredReply
-          ? "error"
-          : (terminalInterruption?.reason ?? "success"),
-        ...(presentationHiddenRequiredReply
+        result: requiredReplyIncomplete ? "error" : (terminalInterruption?.reason ?? "success"),
+        ...(requiredReplyIncomplete
           ? { reason: MISSING_REPLY_NOTICE_TEXT }
           : terminalInterruption
             ? { reason: formatCliTerminalInterruption(terminalInterruption) }
             : {}),
       }),
       completion: {
-        finishReason: presentationHiddenRequiredReply
+        finishReason: requiredReplyIncomplete
           ? "error"
           : (terminalInterruption?.reason ?? (yielded ? "end_turn" : "stop")),
         stopReason,
         refusal: false,
       },
-      ...(presentationHiddenRequiredReply
+      ...(requiredReplyIncomplete
         ? {
             error: {
               kind: "incomplete_turn" as const,
@@ -703,10 +716,9 @@ export function buildCliRunResult(params: {
           }
         : {}),
       ...(output.toolSummary ? { toolSummary: output.toolSummary } : {}),
+      providerStarted: true,
       agentMeta: {
         sessionId: agentSessionId,
-        // Sessions persist the selected model provider; the CLI backend id stays in
-        // the execution trace and keys native session bindings.
         provider: runParams.modelProvider ?? runParams.provider,
         model: context.modelId,
         ...(requestedAccessProgram !== undefined &&
@@ -750,5 +762,6 @@ export function buildCliRunResult(params: {
     ...(output.latestMcpConnectAction
       ? { latestMcpConnectAction: output.latestMcpConnectAction }
       : {}),
+    ...(output.successfulCronAdds ? { successfulCronAdds: output.successfulCronAdds } : {}),
   };
 }

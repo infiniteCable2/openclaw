@@ -7,7 +7,6 @@ import { SessionMutationAuthorizationChangedError } from "../session-mutation-au
 import { formatForLog } from "../ws-log.js";
 import { TalkRelayCapacityError } from "./relay-session-lifecycle.js";
 
-/** Client errors omit Talk issues; legacy relay errors always report unavailable. */
 export function talkRequestError(
   error: unknown,
   projection: "client" | "session" | "legacy-relay" = "client",
@@ -17,7 +16,6 @@ export function talkRequestError(
   if (classify && error instanceof SessionMutationAuthorizationChangedError) {
     return error.error;
   }
-  // A role refusal is final for this request; it is not a Talk outage.
   if (classify && error instanceof OperatorRefusalError) {
     return errorShape(ErrorCodes.FORBIDDEN, error.message);
   }

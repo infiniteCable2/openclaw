@@ -195,6 +195,10 @@ export const validatePluginsListParams = createProtocolValidator(
   S.PluginsListParamsSchema,
   Checks.isPluginsListParams,
 );
+export const validatePluginsRecipesParams = createProtocolValidator(
+  S.PluginsRecipesParamsSchema,
+  Checks.isPluginsRecipesParams,
+);
 export const validatePluginsInspectParams = createProtocolValidator(
   S.PluginsInspectParamsSchema,
   Checks.isPluginsInspectParams,

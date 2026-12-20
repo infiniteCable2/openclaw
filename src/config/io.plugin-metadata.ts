@@ -60,12 +60,9 @@ function mergeRegistries(registries: readonly PluginManifestRegistry[]): PluginM
     });
     return [];
   });
-  // Registry order carries origin precedence for channel schema ownership.
-  // Preserve first discovery order while deduplicating repeated workspace views.
   return { plugins, diagnostics };
 }
 
-/** Read complete installed ownership for maintenance, including older partial index caches. */
 export function discoverConfigWidePluginManifestRegistry(params: {
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -126,7 +123,6 @@ function resolveReusableGatewayPluginMetadataSnapshot(
     : undefined;
 }
 
-/** Prepare database facts asynchronously before the existing metadata derivation. */
 export async function resolveConfigWidePluginMetadataSnapshotAsync(
   params: ResolveConfigWidePluginMetadataParams,
 ): Promise<PluginMetadataSnapshot> {
@@ -142,7 +138,6 @@ export async function resolveConfigWidePluginMetadataSnapshotAsync(
   }
   const cache = getPluginCache();
   return withPluginCache(cache, async () => {
-    // Policy and inventory share one worker read before synchronous metadata derivation.
     const activateDiscovery =
       captured.installRecords === undefined
         ? await preparePluginMetadataMachineStateAsync({
@@ -151,7 +146,6 @@ export async function resolveConfigWidePluginMetadataSnapshotAsync(
           })
         : await prepareBundledDiscoveryMode(captured.env);
     activateDiscovery();
-    // Parsing, recovery, trust checks and persisted/derived selection retain one owner.
     return resolveConfigWidePluginMetadataSnapshot(captured);
   });
 }

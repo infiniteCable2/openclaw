@@ -178,15 +178,15 @@ export async function preparePairedConversationLoadOperator(params: {
         bootstrap.hello.auth?.deviceTokens?.find((entry) => entry.role === "operator")?.deviceToken,
         "native paired load operator token",
       );
-      const { profile } = await admin.call<UsersCreateResult>("users.create", {
+      const { profileId } = await admin.call<UsersCreateResult>("users.create", {
         displayName: "Load person",
       });
       await admin.call<UsersSetRoleResult>("users.setRole", {
-        profileId: profile.id,
+        profileId,
         role: "limited",
       });
       await admin.call<UsersLinkChannelIdentityResult>("users.linkChannelIdentity", {
-        profileId: profile.id,
+        profileId,
         identity: { channelId: "gateway", accountId: "paired-device", senderId: identity.deviceId },
       });
       return async (options: ConnectionOptions = {}) => {
@@ -202,7 +202,7 @@ export async function preparePairedConversationLoadOperator(params: {
         });
         try {
           const self = await connected.call<UsersSelfResult>("users.self", {});
-          if (self.profile.id !== profile.id || self.profile.role !== "limited") {
+          if (self.profile.id !== profileId || self.profile.role !== "limited") {
             throw new Error("Paired load person does not match its native link");
           }
           return { call: connected.call, close: connected.close };

@@ -12,24 +12,20 @@ The unified Talk session controller, its supported session combinations, and the
 ## Talk and realtime voice migration
 
 Realtime voice, telephony, meeting, and browser Talk code shares one Talk
-session controller exported by `openclaw/plugin-sdk/realtime-voice`. The
-controller owns the common Talk event envelope, active turn state, capture
-state, output-audio state, recent event history, and stale-turn rejection.
-Provider plugins own vendor-specific realtime sessions. Browser-meeting plugins
-use `openclaw/plugin-sdk/meeting-runtime` for session, browser, audio, node-host,
-agent-consult, and voice-call mechanics, then implement `MeetingPlatformAdapter`
-for URL rules, DOM scripts, manual-action mapping, captions, creation, and dial-in
-plans. Platform REST APIs, OAuth, artifacts, selectors, and wire names remain in
-the plugin. Browser permission plans receive the requested meeting URL so each
-platform can grant only its exact supported origins. Session runtimes must also
-normalize platform-specific live health after confirmed browser departure;
-historical transcript fields may remain, but caption and audio readiness must
-not stay active after leave.
+session controller exported by `openclaw/plugin-sdk/realtime-voice`. All
+bundled surfaces use it: browser relay, managed-room handoff, voice-call
+realtime, voice-call streaming STT, Google Meet realtime, and native
+push-to-talk. Gateway advertises one live Talk event channel in
+`hello-ok.features.events`: `talk.event`.
 
-All bundled surfaces run on the shared controller: browser relay,
-managed-room handoff, voice-call realtime, voice-call streaming STT, Google
-Meet realtime, and native push-to-talk. Gateway advertises one live Talk event
-channel in `hello-ok.features.events`: `talk.event`.
+| Owner                                 | Owns                                                                                                                                                                                  |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Core Talk controller                  | Event envelope, active turn state, capture state, output-audio state, recent event history, stale-turn rejection.                                                                     |
+| Provider plugins                      | Vendor-specific realtime session setup.                                                                                                                                               |
+| Browser-meeting plugins               | `MeetingPlatformAdapter`: URL rules, DOM scripts, manual-action mapping, captions, creation, and dial-in plans. Also platform REST APIs, OAuth, artifacts, selectors, and wire names. |
+| `openclaw/plugin-sdk/meeting-runtime` | Session, browser, audio, node-host, agent-consult, and voice-call mechanics for meeting plugins.                                                                                      |
+| Voice-call and Google Meet            | Telephony and meeting adapters.                                                                                                                                                       |
+| Browser and native apps               | Device capture and playback UX.                                                                                                                                                       |
 
 Live agent consults can forward the admitted ingress channel as `speechChannelId`.
 The shared run owner resolves the exact agent/channel/provider execution profile
@@ -118,11 +114,11 @@ boundaries. Output generation checks and cancellation discard prefetched audio,
 including audio whose source already reached EOF. Delivery receipts still mark
 the actual transport handoff, never precomputation.
 
-Legacy configs that place realtime selectors beside `talk.provider` /
-`talk.providers` should be repaired with `openclaw doctor --fix`; runtime Talk
-does not reinterpret speech/TTS provider config as realtime provider config.
+If your config places realtime selectors beside `talk.provider` or
+`talk.providers`, run `openclaw doctor --fix`. Runtime Talk does not read
+speech/TTS provider config as realtime provider config.
 
-The supported `talk.session.create` combinations are intentionally small:
+Supported `talk.session.create` combinations:
 
 | Mode            | Transport       | Brain           | Owner              | Notes                                                                                                              |
 | --------------- | --------------- | --------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------ |
@@ -132,8 +128,8 @@ The supported `talk.session.create` combinations are intentionally small:
 | `stt-tts`       | `managed-room`  | `agent-consult` | Native/client room | Push-to-talk and walkie-talkie style rooms where the client owns capture/playback and the Gateway owns turn state. |
 | `stt-tts`       | `managed-room`  | `direct-tools`  | Native/client room | Admin-only room mode for trusted first-party surfaces that execute Gateway tool actions directly.                  |
 
-Method map for readers migrating from the older `talk.realtime.*` /
-`talk.transcription.*` / `talk.handoff.*` families (all removed):
+Method map from the removed `talk.realtime.*`, `talk.transcription.*`, and
+`talk.handoff.*` families:
 
 | Old                              | New                                                  |
 | -------------------------------- | ---------------------------------------------------- |
@@ -150,7 +146,7 @@ Method map for readers migrating from the older `talk.realtime.*` /
 | `talk.handoff.create`            | `talk.session.create({ transport: "managed-room" })` |
 | `talk.handoff.revoke`            | `talk.session.close`                                 |
 
-The unified control vocabulary is also deliberately narrow:
+Unified control methods:
 
 | Method                          | Applies to                                                                       | Contract                                                                                                                                                                                                                  |
 | ------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -260,24 +256,14 @@ envelope, including output start/end and cancellation. An enqueued frame is not
 proof that the user heard it. Closing or losing the owning Gateway connection
 fences new work and joins accepted transcript writes and provider cleanup.
 
-Do not introduce provider or platform special cases in core to make this work.
-Core owns Talk session semantics. Provider plugins own vendor session setup.
-Voice-call and Google Meet own telephony/meeting adapters. Browser and native
-apps own device capture/playback UX.
-
 ## Await session-policy preparation
 
-Official realtime integrations should await
-`assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync` before fast-context
-lookup and again before returning its result. It uses the same target and
-requester model-lock policy as the synchronous helper, with worker-backed reads.
-Keep the call's live cancellation and ownership checks after each await.
+| API                                                                | Use                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync`       | Await before fast-context lookup and again before returning its result. Same target and requester model-lock policy as the synchronous helper. Keep the call's live cancellation and ownership checks after each await. |
+| `controlRealtimeVoiceAgentRun` with `getToolAuthorityOverlayAsync` | Caller-policy reads. The controller prepares the overlay again for each steering admission; do not capture one overlay for the whole call. A prepared overlay is not live authority.                                    |
+| `assertCurrent` on `controlRealtimeVoiceAgentRun`                  | Rechecks the speaker and call lifetime synchronously at the control effect, including cancellation.                                                                                                                     |
 
-`controlRealtimeVoiceAgentRun` accepts `getToolAuthorityOverlayAsync` for
-worker-backed caller-policy reads. The controller prepares it again for each
-steering admission; do not capture one overlay for the lifetime of a call. Supply
-`assertCurrent` to recheck the speaker and call lifetime synchronously at the
-control effect, including cancellation. A prepared overlay is not live authority.
-The existing synchronous lock helper, `getToolAuthorityOverlay` callback, and
-dependency adapters retain their contracts. Failed asynchronous reads never fall
-back to synchronous storage.
+The synchronous lock helper, `getToolAuthorityOverlay` callback, and dependency
+adapters keep their contracts. Failed async reads never fall back to synchronous
+storage.

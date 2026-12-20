@@ -17,7 +17,10 @@ import {
   withoutSqliteDatabaseWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
-import { readSessionTranscriptTerminalModel } from "../../sessions/transcript-terminal-model.js";
+import {
+  isSessionTranscriptModelArtifact,
+  readSessionTranscriptTerminalModelFromTail,
+} from "../../sessions/transcript-terminal-model.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
@@ -90,7 +93,6 @@ export {
   updateSqliteTranscriptEventJsonInTransaction,
 } from "./session-accessor.sqlite-transcript-rewrite.js";
 
-/** Returns the exact committed JSON, or false when an existing identity owns the event. */
 export function appendTranscriptEventInTransaction(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
@@ -123,8 +125,9 @@ export function appendTranscriptEventInTransaction(
         isRecord(persistedEvent) &&
         persistedEvent.type === "custom_message" &&
         Boolean(previewMessage);
+      const isArtifact = isSessionTranscriptModelArtifact(previewMessage);
       const previousDisplay =
-        isCompaction || isNotice
+        isCompaction || isNotice || isArtifact
           ? (cursor.rowTranscript ??
             readStoredSessionRowTranscriptProjection({
               json: window?.row_transcript_json,
@@ -135,19 +138,24 @@ export function appendTranscriptEventInTransaction(
           : undefined;
       let markerFacts:
         | Pick<SessionRowTranscriptProjection, "hasMessages" | "terminalModel">
-        | undefined = isNotice ? previousDisplay : undefined;
-      if (isNotice && !markerFacts && !cursor.initialized) {
-        // A standalone notice has no message facts of its own. Recover just the last
-        // saved message if the previous row isn't cached (new window or resident actor).
+        | undefined = isNotice
+        ? previousDisplay
+        : isArtifact && previousDisplay
+          ? { hasMessages: true, terminalModel: previousDisplay.terminalModel }
+          : undefined;
+      if ((isNotice || isArtifact) && !markerFacts && !cursor.initialized) {
         const prior = readCurrentProjectionSnapshot(database, scope, (projection) => {
           const tail = readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
-            maxMessages: 1,
+            maxMessages: 8,
             maxBytes: SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES,
             offset: 0,
           });
           return {
-            hasMessages: tail.totalMessages > 0,
-            terminalModel: readSessionTranscriptTerminalModel(tail.events[0]?.event),
+            hasMessages: isArtifact || tail.totalMessages > 0,
+            terminalModel: readSessionTranscriptTerminalModelFromTail(
+              tail.events,
+              tail.newestContiguousEventCount,
+            ),
           };
         });
         if (prior.kind === "value") {
@@ -159,8 +167,6 @@ export function appendTranscriptEventInTransaction(
       const windowExists = Boolean(
         cursor.initialized || actor?.window || window?.persisted_session_key,
       );
-      // The existing window can share the final watermark write. Rejected identities
-      // still need their recency-only write, without advancing the transcript fence.
       const deferWindowTouch =
         cursor.deferWrites || (options.touchMutation !== false && windowExists);
       const touchWindow = (shouldTouch: boolean) => {
@@ -169,7 +175,6 @@ export function appendTranscriptEventInTransaction(
         }
       };
       if (cursor.initialized) {
-        // The first attempt established this window and the batch cannot delete it.
         touchWindow(!deferWindowTouch);
       } else {
         ensureTranscriptSessionRoot(database, scope, createdAt, {
@@ -201,7 +206,6 @@ export function appendTranscriptEventInTransaction(
       if (windowExists) {
         cursor.windowUpdatedAt = createdAt;
       }
-      // Sequence admission also refuses cold archives, once for the entire batch.
       const seq = (cursor.nextSeq ??= readNextTranscriptSeq(database, scope.sessionId));
       const identity = readTranscriptEventIdentity(persistedEvent);
       const batch = cursor.batch;
@@ -234,7 +238,6 @@ export function appendTranscriptEventInTransaction(
       if (identity && idempotencyKeyOwner && options.idempotencyKeyMode !== "relocate-owner") {
         identity.messageIdempotencyKey = null;
       }
-      // Relocation must accept the event before clearing the previous identity's key.
       const insertWithIdentity =
         !batch &&
         identity &&
@@ -307,7 +310,6 @@ export function appendTranscriptEventInTransaction(
             options.touchMutation !== false &&
             options.persistActorMutation !== false
           ) {
-            // The actor supplies current projection facts until the same transaction flushes.
             flushProjectionWithMutation = cursor.appendToIndex.flush;
           } else {
             cursor.appendToIndex.flush();
@@ -343,8 +345,6 @@ export function appendTranscriptEventInTransaction(
           if (actor) {
             actor.transcript.identities = writableSessionActorMap(actor.transcript.identities);
           }
-          // Replayed copies take ownership so later retries resolve on the active branch.
-          // scan-assistant preserves a colliding user's ownership instead.
           if (idempotencyKeyOwner && options.idempotencyKeyMode === "relocate-owner") {
             const pending = batch?.identities.get(idempotencyKeyOwner.eventId);
             if (pending) {
@@ -402,7 +402,6 @@ export function appendTranscriptEventInTransaction(
       if (isCompaction && parseCompactionDetails(persistedEvent.details)?.qualityDegraded) {
         const entry = readSessionEntryRow(database, scope.sessionKey)?.entry;
         if (entry?.sessionId === scope.sessionId && !entry.compactionQualityDegraded) {
-          // A later successful summary cannot recover facts already lost from this history.
           windowUpdatedAt = writeSessionEntry(
             database,
             scope.sessionKey,
@@ -421,7 +420,6 @@ export function appendTranscriptEventInTransaction(
             priorAssistant,
             markerFacts,
           ) ??
-          // Forward compaction changes model context, not the visible message tail.
           (isCompaction && previousDisplay ? { ...previousDisplay, indexedSeq: seq } : undefined));
       if (windowExists || windowUpdatedAt !== createdAt) {
         cursor.windowUpdatedAt = windowUpdatedAt;
@@ -441,8 +439,6 @@ export function appendTranscriptEventInTransaction(
       } else if (projectionNeedsRebuild && !batch) {
         publishIndeterminateTranscriptAppend(database, scope.sessionKey);
       } else if (actor && !batch) {
-        // A turn suppresses the mutation touch because it advances its own watermark, but the
-        // projection still has to learn that this commit only appended to the searched rows.
         publishForwardTranscriptAppendFromActor(database, actor, scope.sessionId, scope.sessionKey);
       }
       scheduleTranscriptProjectionReconcile(
@@ -487,17 +483,13 @@ export function appendTranscriptEventsInTransaction(
         appended += 1;
       }
       batch.flushFullChunk();
-      // Streaming imports acknowledge only inserted rows in their byte-dedupe
-      // spool; ordinary array iterators ignore this feedback.
       next = iterator.next(inserted !== false);
     }
     completed = true;
   } catch (error) {
     try {
       iterator.return?.();
-    } catch {
-      // Preserve the append error if iterator cleanup also fails.
-    }
+    } catch {}
     throw error;
   } finally {
     batch.settle(completed, appended, projectionNeedsRebuild);
@@ -598,7 +590,6 @@ export function replaceSqliteTranscriptEventsInTransaction(
       if (rebuildSynchronously) {
         deleteSessionTranscriptIndexInTransaction(database.db, resolved.sessionId);
       } else {
-        // Preserve large old FTS rows; the dirty watermark hides them until worker reconciliation.
         markSessionTranscriptIndexDirtyInTransaction(database.db, resolved.sessionId);
       }
       let seq = 0;
@@ -607,7 +598,6 @@ export function replaceSqliteTranscriptEventsInTransaction(
       const seenMessageIdempotencyKeys = new Set<string>();
       const insertEvent = createTranscriptEventInserter(database.db, resolved.sessionId);
       const insertIdentity = createTranscriptIdentityInserter(database, resolved.sessionId, false);
-      // The reset/dirty transition above owns the initial projection state for this whole batch.
       const appendToIndex = createTranscriptIndexAppenderInTransaction(
         database.db,
         resolved.sessionId,

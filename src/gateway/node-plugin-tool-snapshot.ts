@@ -19,7 +19,6 @@ export type ConnectedNodePluginTool = {
   modelIdentifier?: string;
   matrixCarrier?: MatrixNodeCarrierBinding;
   descriptor: NodePluginToolDescriptor;
-  /** See NormalizedNodePluginTool.registered. */
   registered: boolean;
 };
 
@@ -118,11 +117,6 @@ function createRegisteredNodePluginToolDescriptorMap(
 
 type NormalizedNodePluginTool = {
   descriptor: NodePluginToolDescriptor;
-  /**
-   * True when a gateway-side plugin registration backs this descriptor.
-   * Unregistered descriptors are trusted for execution, but their
-   * node-supplied pluginId must not satisfy pluginId-based tool allowlists.
-   */
   registered: boolean;
 };
 
@@ -138,8 +132,6 @@ function normalizeNodePluginToolDescriptors(params: {
   }
   const allowedCommands = new Set(params.allowedCommands);
   const normalized: NormalizedNodePluginTool[] = [];
-  // Paired nodes are the trust boundary for descriptors. Operators can disable
-  // publication globally with gateway.nodes.pluginTools.enabled.
   for (const tool of params.tools ?? []) {
     const pluginId = normalizeOptionalString(tool.pluginId) ?? "";
     const name = normalizeOptionalString(tool.name) ?? "";
@@ -159,9 +151,6 @@ function normalizeNodePluginToolDescriptors(params: {
     ) {
       continue;
     }
-    // The reserved node-mcp id gets pluginId-allowlist trust downstream, so a
-    // descriptor claiming it must actually be the core node-hosted MCP shape;
-    // otherwise a node could ride a "node-mcp" allowlist with any command.
     if (
       pluginId === "node-mcp" &&
       (command !== NODE_MCP_TOOLS_CALL_COMMAND || !tool.mcp?.server || !tool.mcp?.tool)
@@ -169,7 +158,6 @@ function normalizeNodePluginToolDescriptors(params: {
       log.warn(`node ${params.nodeId} published non-MCP descriptor under reserved node-mcp id`);
       continue;
     }
-    // Built-in catalog ownership cannot be claimed by a node descriptor.
     if (pluginId === "core") {
       log.warn(`node ${params.nodeId} published descriptor under reserved core id`);
       continue;
@@ -285,7 +273,6 @@ export function getConnectedNodePluginToolsVersion(): number {
   return snapshotVersion;
 }
 
-/** Publish the session and the agent-facing catalog from the same normalized descriptors. */
 export function publishNodeSessionPluginTools(
   node: NodeSession,
   enabled: boolean | undefined,

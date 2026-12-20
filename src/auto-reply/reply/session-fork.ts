@@ -37,7 +37,6 @@ type ForkSessionFromParentParams = ParentForkDecisionParams & {
   targetSessionId?: string;
   forkFrom?: "last-completed";
 
-  /** Cross-agent forks land the child transcript in the target agent's store. */
   targetStorePath?: string;
 };
 
@@ -74,7 +73,6 @@ export async function resolveParentForkDecision(
 }
 
 function resolveParentForkParams(params: ForkSessionFromParentParams) {
-  // Keep direct callers fail-closed even if they skipped the normal decision step.
   assertModelSelectionUnlocked(params.parentEntry, MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
   return {
     agentId: params.agentId,

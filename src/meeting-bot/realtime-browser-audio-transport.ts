@@ -38,8 +38,6 @@ export async function createBrowserMeetingRealtimeAudioTransport(params: {
   let fatalHandler: (() => void) | undefined;
   let stopPromise: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // Pulls and cleanup outlive the request that joined the meeting; only "start" runs
-  // under the joining request's authority.
   const runInBackground = captureCurrentPluginBackgroundRunner();
   const callCapture = (action: MeetingBrowserAudioCaptureRequest["action"]) =>
     runMeetingBrowserAct({

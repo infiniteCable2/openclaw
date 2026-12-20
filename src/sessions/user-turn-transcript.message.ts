@@ -1,4 +1,3 @@
-// Canonical user input shape and runtime/display projections share the same media metadata.
 import path from "node:path";
 import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import {
@@ -22,10 +21,10 @@ import type {
   PersistedUserTurnMessage,
   UserTurnInput,
 } from "./user-turn-input.types.js";
+import { MEDIA_ONLY_USER_TEXT } from "./user-turn-media.js";
 import { buildPersistedUserTurnMetadata } from "./user-turn-transcript.metadata.js";
 import type { UserTurnMessagePersistenceParams } from "./user-turn-transcript.types.js";
 
-/** Approved text replacement invalidates annotations tied to the prior text. */
 export function applyUserTurnReplacementText(
   candidate: PersistedUserTurnMessage | undefined,
   replacementText: string | undefined,
@@ -69,8 +68,6 @@ export function projectRequesterOrigin<T extends PersistedUserTurnMessage | unde
 }
 
 function resolveTranscriptMediaPath(pathValue: string, workspaceDir: string | undefined): string {
-  // Relative staged media paths are anchored to the media workspace; absolute
-  // paths and URL-like refs are already stable transcript references.
   if (!workspaceDir || path.isAbsolute(pathValue) || URL_LIKE_MEDIA_PATH_PATTERN.test(pathValue)) {
     return pathValue;
   }
@@ -107,6 +104,8 @@ function normalizeStructuredMediaEntryForTranscript(
     ...(durationMs ? { durationMs } : {}),
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
+    ...(media.nativeAudio === true ? { nativeAudio: true } : {}),
+    ...(media.audioCaption ? { audioCaption: media.audioCaption } : {}),
     ...(media.transcribed === true ? { transcribed: true } : {}),
     ...(typeof media.voiceMessage === "boolean" ? { voiceMessage: media.voiceMessage } : {}),
     ...(typeof media.speechInput === "boolean" ? { speechInput: media.speechInput } : {}),
@@ -145,6 +144,8 @@ export function buildPersistedUserTurnMediaInputsFromFields(
     set("url", url);
     set("kind", fact.kind);
     set("fileName", fact.fileName);
+    set("nativeAudio", fact.nativeAudio);
+    set("audioCaption", fact.audioCaption);
     set("origin", fact.origin);
     set("sizeBytes", fact.sizeBytes);
     set("durationMs", fact.durationMs);
@@ -194,25 +195,19 @@ export function readModelPromptProjection(message: unknown): string | undefined 
   return projection.text;
 }
 
-/** For a reader that uses visible content, such as a side question. */
-export function omitRecordedModelPrompt<T extends Extract<AgentMessage, { role: "user" }>>(
-  message: T,
-): T {
-  const metadata = readOpenClawMessageMeta(message);
-  if (!metadata || !Object.hasOwn(metadata, "modelPromptProjection")) {
-    return message;
-  }
-  const { modelPromptProjection: _projection, ...retained } = metadata;
-  return { ...message, __openclaw: retained };
-}
-
 export function prepareModelPromptProjection(
   message: unknown,
-  text: string,
+  promptText: string,
 ): PersistedUserTurnMessage | undefined {
   if (!isUserMessage(message)) {
     throw new Error("Model prompt projection lost its canonical user turn");
   }
+  const text =
+    promptText === MEDIA_ONLY_USER_TEXT &&
+    message.content === "" &&
+    readPersistedMediaFacts(message)?.some((fact) => fact.nativeAudio)
+      ? ""
+      : promptText;
   const existing = readModelPromptProjection(message);
   if (existing !== undefined) {
     if (existing !== text) {
@@ -250,9 +245,7 @@ export function projectRecordedModelPrompt(
     if (text === undefined) {
       return message;
     }
-  } catch {
-    // An unreadable historical hint must not hide the original user input.
-  }
+  } catch {}
   let content = message.content;
   if (text !== undefined && Array.isArray(content)) {
     let replaced = false;
@@ -286,8 +279,6 @@ export function projectRecordedModelPrompt(
 export function buildPersistedUserTurnMessage(params: UserTurnInput): PersistedUserTurnMessage {
   const normalizedMedia = (params.media ?? []).map(normalizeStructuredMediaEntryForTranscript);
   const text = params.text ?? "";
-  // Keep stored content bare: normalizeMessagesForLlmBoundary stamps current and
-  // historical turns alike from their own timestamp.
   const openClawMeta = buildPersistedUserTurnMetadata(params, normalizedMedia);
   const message: PersistedUserTurnMessage = {
     role: "user",
@@ -346,7 +337,6 @@ export function buildLateResolvedMediaMessage(params: {
   };
   delete metadata.humanMentions;
   delete metadata.modelPromptProjection;
-  // Mark late-media scaffolding as wire-only so UIs never render it.
   return {
     ...params.resolvedMessage,
     content,
@@ -355,8 +345,6 @@ export function buildLateResolvedMediaMessage(params: {
   };
 }
 
-// Runtime messages may lack transcript metadata because channel adapters prepare
-// display text separately. Merge only safe user messages, never block markers.
 export function mergePreparedUserTurnMessageForRuntime(params: {
   runtimeMessage: AgentMessage;
   preparedMessage?: PersistedUserTurnMessage;

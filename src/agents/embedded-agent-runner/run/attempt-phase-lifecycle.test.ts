@@ -126,7 +126,6 @@ function prepared(
   return {
     bootstrap: { shouldRecordCompletedBootstrapTurn: record },
     bundleTools: { uncompactedEffectiveTools: tools },
-    // A prompt hook's toolsAllow narrows the bundle to the callable surface.
     promptToolPolicy: { current: { uncompactedEffectiveTools: callableTools } },
     toolBase: { nestedToolActivityState: createAttemptNestedToolActivityState() },
     sessionRuntime: {
@@ -315,8 +314,6 @@ describe("embedded attempt phase lifecycle state", () => {
             });
           const legacyReads: Read[] = [];
           const projectedReads: Read[] = [];
-          // Reconstruct main's spread at the real callee boundary. Explicit caller
-          // overrides retain their precedence; nested consumers see the same Proxy.
           const legacyOverrides = {
             abortSignal: params.abortSignal,
             contextEngine: params.contextEngine,
@@ -478,7 +475,6 @@ describe("embedded attempt phase lifecycle state", () => {
       await completeEmbeddedAttemptAfterTurn(
         {
           ...finalizationInput(
-            // A listed tool this turn refuses is not part of the surface the model could call.
             prepared(sessionManager, true, [{ name: "read" }, { name: "write" }], null, [
               { name: "read" },
               markAgentToolExecutionUnavailable({ name: "edit" }),
@@ -521,7 +517,6 @@ describe("embedded attempt phase lifecycle state", () => {
         prompt(),
       );
 
-      // Only foreground prompt projection still copies the full attempt.
       expect(enumerateAttempt).toHaveBeenCalledOnce();
       if (boundary === "complete") {
         expect(onContextEngineTurnCandidate).toHaveBeenCalledWith(
@@ -881,7 +876,6 @@ describe("embedded attempt phase lifecycle state", () => {
         completed = true;
       });
       const needsWrite = scenario === "eligible completion" || scenario === "abort while queued";
-      // Drain this event-loop turn while the real competing owner remains held.
       await setImmediate();
       expect(completed).toBe(!needsWrite);
       expect(hoisted.runAgentEndSideEffects).toHaveBeenCalledTimes(needsWrite ? 0 : 1);

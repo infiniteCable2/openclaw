@@ -57,6 +57,10 @@ import { captureSessionStoreReadCandidates } from "./session-store-target-invent
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import { settleReportOperation } from "./session-transcript-report-settlement.js";
+import {
+  withSessionHistoryWorkerDatabase,
+  type SessionHistoryWorkerDatabase,
+} from "./session-transcript-worker-runtime.js";
 import { parseTranscriptAppendRefusal } from "./session-transcript-writer-claim-error.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import {
@@ -67,6 +71,25 @@ import {
 
 export type IncognitoTranscriptReportBinding = SessionActorStorageBinding;
 
+type ReportWorkerOptions<T> =
+  | {
+      read: (
+        reader: SessionHistoryWorkerDatabase,
+        target: Pick<TranscriptReportWorkerTarget, "resolved" | "fence"> & {
+          env: NodeJS.ProcessEnv;
+        },
+      ) => Promise<Result<T, TranscriptAppendRefusal>>;
+      sessionEntryCurrent?: never;
+      incognito?: never;
+      sourceAssertion?: never;
+    }
+  | {
+      read?: never;
+      sessionEntryCurrent?: SessionEntryCurrentCheck;
+      incognito?: IncognitoTranscriptReportBinding;
+      sourceAssertion?: SessionSourceAssertion;
+    };
+
 export async function withReportWorker<T>(
   scope: SessionTranscriptWriteScope,
   run: (
@@ -75,31 +98,50 @@ export async function withReportWorker<T>(
     publish: (result: TranscriptReportCommit) => void,
     requireColdRestore: () => never,
   ) => Promise<Result<T, TranscriptAppendRefusal>>,
-  sessionEntryCurrent?: SessionEntryCurrentCheck,
-  incognito?: IncognitoTranscriptReportBinding,
-  sourceAssertion?: SessionSourceAssertion,
+  { read, sessionEntryCurrent, incognito, sourceAssertion }: ReportWorkerOptions<T> = {},
 ): Promise<Result<T, TranscriptAppendRefusal>> {
   let coldSelection: SessionTranscriptColdError | undefined;
+  const sessionId = scope.sessionId;
   const requireColdRestore = (): never => {
-    coldSelection = new SessionTranscriptColdError(scope.sessionId);
+    coldSelection = new SessionTranscriptColdError(sessionId);
     throw coldSelection;
   };
   const memoryScope = incognito ? { ...scope, sessionActor: incognito } : scope;
   const assertCaller = captureOwnedTranscriptWriteAssertion(memoryScope);
   const authority = { assertCurrent: assertCaller, authorize: assertCaller };
   const namespace = captureSessionActorStorageOwner(memoryScope, authority);
+  const inherited = withOwnedSessionTranscriptWriterFence(memoryScope);
+  if (
+    (scope.expectedOwner &&
+      (scope.expectedOwner.lifecycleRevision !== inherited.expectedOwner?.lifecycleRevision ||
+        scope.expectedOwner.activeWriterRunId !== inherited.expectedOwner?.activeWriterRunId)) ||
+    (scope.expectedWriterRunId !== undefined &&
+      scope.expectedWriterRunId !== inherited.expectedWriterRunId) ||
+    (scope.expectedLifecycleRevision !== undefined &&
+      inherited.expectedLifecycleRevision !== undefined &&
+      scope.expectedLifecycleRevision !== inherited.expectedLifecycleRevision)
+  ) {
+    throw new SessionTranscriptWriterClaimReboundError();
+  }
+  const fence = {
+    expectedWriterRunId: inherited.expectedWriterRunId,
+    expectedOwner: inherited.expectedOwner && { ...inherited.expectedOwner },
+    expectedLifecycleRevision:
+      scope.expectedLifecycleRevision ?? inherited.expectedLifecycleRevision,
+  };
   if (namespace) {
+    const target = { ...memoryScope, ...fence };
     if (sourceAssertion || sessionEntryCurrent) {
       throw new Error("A file session source cannot authorize a memory transcript report");
     }
     const result = await withSessionActorStorage(
-      memoryScope,
+      target,
       {
         authority,
         lifetime: { assertCurrent: assertCaller, assertReadable: assertCaller },
       },
       (memory) =>
-        withMemoryReportWorker(scope, memory, (...args) => run(...args, requireColdRestore)),
+        withMemoryReportWorker(target, memory, (...args) => run(...args, requireColdRestore)),
     );
     if (result) {
       return result;
@@ -112,27 +154,22 @@ export async function withReportWorker<T>(
         sessionKey: scope.sessionKey ?? "",
         sessionId: scope.sessionId ?? "",
       },
-      scope,
+      target,
     )!;
-    if (scope.expectedWriterRunId !== undefined) {
+    if (target.expectedWriterRunId !== undefined) {
       throw new SessionTranscriptWriterClaimReboundError(refusal);
     }
     return err(refusal);
   }
-  // Preserve the logical target for live authority and pin the physical owner before yielding.
-  const fenced = withOwnedSessionTranscriptWriterFence({
+  const fenced = {
     ...scope,
+    ...fence,
     ...(scope.storePath ? { storePath: path.resolve(scope.storePath) } : {}),
     env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
-  });
+  };
   const assertOwned = captureOwnedTranscriptWriteAssertion(fenced);
   assertSqliteTranscriptWriteIdentity(fenced);
   assertOwned();
-  const fence = {
-    expectedLifecycleRevision: fenced.expectedLifecycleRevision,
-    expectedWriterRunId: fenced.expectedWriterRunId,
-    expectedOwner: fenced.expectedOwner && { ...fenced.expectedOwner },
-  };
   const source = sessionEntryCurrent?.source;
   const storePath =
     fenced.storePath ??
@@ -152,7 +189,7 @@ export async function withReportWorker<T>(
   };
   assertSourceCurrent();
   const targetScope = { ...fenced, storePath };
-  const admission = resolveSqliteWriteAdmissionScope(targetScope);
+  const admission = read ? undefined : resolveSqliteWriteAdmissionScope(targetScope);
   let composedSource: PreparedSessionSourceAuthority | undefined;
   const prepare = async () => {
     const resolved = captureLifecycleDatabaseScope({
@@ -187,6 +224,27 @@ export async function withReportWorker<T>(
       (composedSource?.assertPreparedCurrent ?? composedSource?.assertCurrent)?.();
     };
     assertTargetCurrent();
+    // Reading a current report must not queue behind its own active writer.
+    const { env: _env, ...workerResolved } = resolved;
+    if (read) {
+      const result = await withSessionHistoryWorkerDatabase(
+        {
+          ...options,
+          readIdentity: identity,
+          readCustody: [{ sourcePath: options.path, candidates }],
+        },
+        async (reader) => {
+          const value = await read(reader, { env: fenced.env, resolved: workerResolved, fence });
+          reader.assertCurrent();
+          return value;
+        },
+      );
+      assertTargetCurrent();
+      if (!result.ok && fenced.expectedWriterRunId !== undefined) {
+        throw new SessionTranscriptWriterClaimReboundError(result.error);
+      }
+      return result;
+    }
     const operate = async () => {
       assertTargetCurrent();
       const execution = captureOpenClawAgentDatabaseExecution(
@@ -197,7 +255,6 @@ export async function withReportWorker<T>(
         execution.assertCurrent();
         assertTargetCurrent();
       };
-      const { env: _env, ...workerResolved } = resolved;
       const target: TranscriptReportWorkerTarget = {
         resolved: workerResolved,
         sessionEntryCurrentSource: sessionEntryCurrent?.source,

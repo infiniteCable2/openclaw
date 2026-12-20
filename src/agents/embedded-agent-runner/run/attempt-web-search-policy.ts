@@ -1,3 +1,8 @@
+import {
+  toolGrantNames,
+  readToolGrant,
+  createExactToolMatcher,
+} from "../../../shared/tool-grant.js";
 import type { SandboxContext } from "../../sandbox/types.js";
 import { isToolExecutionAllowed } from "../../tool-policy-shared.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -16,7 +21,10 @@ export function resolveAttemptNativeWebSearchPolicy(
       (!attempt.toolExecutionAllow ||
         attempt.sessionForkRequest !== undefined ||
         isToolExecutionAllowed(attempt.toolExecutionAllow, "web_search")),
-    runtimeToolAllowlist: attempt.toolsAllow,
+    runtimeToolAllowlist:
+      attempt.exactToolGrant && !createExactToolMatcher(attempt.exactToolGrant)("web_search")
+        ? []
+        : toolGrantNames(readToolGrant(attempt)),
     sessionKey,
     sandboxToolPolicy: sandbox?.tools,
     messageProvider: attempt.messageProvider ?? attempt.messageChannel,

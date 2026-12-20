@@ -85,7 +85,6 @@ export function sendNodeWebSocketEvent(
   invoke?: NodeInvokeDispatch,
   observeWrite?: GatewayFrameWriteObserver,
 ): boolean {
-  // ws.send() does not throw after entering CLOSING; it only accounts unsent bytes.
   if (socket.readyState !== WEBSOCKET_OPEN_READY_STATE) {
     return false;
   }

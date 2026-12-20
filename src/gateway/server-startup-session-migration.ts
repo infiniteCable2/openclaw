@@ -16,7 +16,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { getSqliteDatabaseAdmissionSourceForPath } from "../infra/sqlite-database-admission.js";
-import { assertExistingDatabaseIdentity, readDatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
+import {
+  assertExistingDatabaseIdentity,
+  readDatabasePathIdentity,
+} from "../infra/sqlite-worker-identity.js";
 import { getCommandLaneSnapshot } from "../process/command-queue.js";
 import { CommandLane } from "../process/lanes.js";
 import {
@@ -53,7 +56,6 @@ export type GatewaySessionFactsBackfillScheduler = (
   databases: readonly PreparedStartupSessionDatabase[],
 ) => void;
 
-/** Normal and deferred admission share one pass per physical database per Gateway. */
 export function createGatewaySessionFactsBackfillScheduler(params: {
   scheduler: GatewayScheduler;
   signal: AbortSignal;
@@ -66,7 +68,6 @@ export function createGatewaySessionFactsBackfillScheduler(params: {
       if (scheduled.has(database.path)) {
         continue;
       }
-      // Same-ID jobs replace queued ticks, but cannot replace an already running pass.
       scheduled.add(database.path);
       let complete = false;
       let delayMs = 250;
@@ -80,8 +81,6 @@ export function createGatewaySessionFactsBackfillScheduler(params: {
         retryDelayMs: 1_000,
         waitForReady: params.waitForReady,
         isClosing: () => complete || params.signal.aborted,
-        // Resumed turns stay active in this lane for hours; only recovery work still
-        // waiting for a slot defers the pass. Record a long wait instead of parking silently.
         isBusy: () => {
           const queued = getCommandLaneSnapshot(CommandLane.RestartRecovery).queuedCount;
           if (queued === 0) {
@@ -100,7 +99,6 @@ export function createGatewaySessionFactsBackfillScheduler(params: {
         run: async (signal) => {
           signal.throwIfAborted();
           params.signal.throwIfAborted();
-          backfillSource.assertCurrent();
           if (!backfill) {
             const { createSessionTranscriptFactsBackfill } =
               await import("../config/sessions/session-transcript-facts-backfill.js");
@@ -111,8 +109,6 @@ export function createGatewaySessionFactsBackfillScheduler(params: {
               log: params.log,
             });
           }
-          // Foreground arrivals can wait for the publication, including preparation/reply.
-          // An indivisible cold read can exceed the native budget; pacing limits average duty.
           ({ complete, delayMs } = await backfill.runBatch());
           if (complete) {
             backfill = undefined;
@@ -198,10 +194,7 @@ export async function prepareGatewayStartupSessions(params: {
 }): Promise<PreparedStartupSessionDatabase[]> {
   await assertConversationBranchStoresSupported(params);
   const databases: PreparedStartupSessionDatabase[] = [];
-  const retainDatabase = async (
-    database: OpenClawAgentDatabaseOptions,
-    newlyCreated = false,
-  ) => {
+  const retainDatabase = async (database: OpenClawAgentDatabaseOptions, newlyCreated = false) => {
     params.assertCurrent?.();
     const location = resolveOpenClawAgentSqlitePath(database);
     const source = getSqliteDatabaseAdmissionSourceForPath(location);
@@ -329,13 +322,15 @@ export async function prepareGatewayStartupSessions(params: {
     });
     assertCurrent();
     if (!admitted) {
-      await retainDatabase({ agentId: physical.agentId ?? agentId, env, path: physical.path }, true);
+      await retainDatabase(
+        { agentId: physical.agentId ?? agentId, env, path: physical.path },
+        true,
+      );
     }
   }
   return databases;
 }
 
-/** Repair admitted startup targets without rediscovering stores or repeating admission. */
 export async function runGatewaySessionStartupMaintenance(params: {
   databases: readonly PreparedStartupSessionDatabase[];
   assertCurrent?: () => void;
@@ -353,7 +348,6 @@ export async function runGatewaySessionStartupMaintenance(params: {
   reconcile = params.deps?.reconcileSessionTranscriptIndexes;
   let startPublication = params.deps?.startConversationKnowledgePublication;
   let reconciledSessions = 0;
-  // One worker-backed repair at a time leaves admission and foreground writers capacity.
   for (const { database, assertCurrent: assertDatabaseCurrent } of params.databases) {
     await nextTurn();
     const assertCurrent = () => {

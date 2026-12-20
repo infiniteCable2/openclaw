@@ -39,7 +39,6 @@ export function buildCommonCommandRunParams(
 ) {
   const expectation = resolveCommandReplyExpectation(params);
   const runtimePolicySessionKey = params.opts.runtimePolicySessionKey ?? params.sessionKey;
-  // Read session fields at invocation time, after admitted CLI binding recovery.
   return {
     preparedRunAdmission: params.preparedRunAdmission,
     sessionId: params.sessionId,
@@ -57,7 +56,6 @@ export function buildCommonCommandRunParams(
     cwd: params.cwd,
     config: params.cfg,
     toolOverrides: params.sessionEntry?.toolOverrides,
-    // Preserve the admitted session node/cwd binding for both command backends.
     execOverrides: resolveReplyExecOverrides({
       sessionEntry: params.sessionEntry,
       agentExecDefaults: resolveAgentConfig(params.cfg, params.sessionAgentId)?.tools?.exec,
@@ -65,6 +63,9 @@ export function buildCommonCommandRunParams(
     modelHasVision: params.modelHasVision,
     model: params.modelOverride,
     modelRoutingProvenance: params.modelRoutingProvenance,
+    ...(Object.hasOwn(params, "preparedModelProfile")
+      ? { preparedModelProfile: params.preparedModelProfile }
+      : {}),
     thinkLevel: params.resolvedThinkLevel,
     thinkingExplicit: params.thinkingExplicit,
     fastMode: params.fastMode,
@@ -74,7 +75,10 @@ export function buildCommonCommandRunParams(
     runTimeoutOverrideMs: params.runTimeoutOverrideMs,
     runId: params.runId,
     lifecycleGeneration: params.lifecycleGeneration,
-    onExecutionPhase: (info) => emitAgentAttemptRuntimeStart(info, params.onAgentEvent),
+    onExecutionPhase: (info) => {
+      params.observeMeteredPhase?.(info.phase);
+      emitAgentAttemptRuntimeStart(info, params.onAgentEvent);
+    },
     lane: params.opts.lane,
     swarmExecutionLane: params.opts.swarmExecutionLane,
     extraSystemPrompt: params.opts.extraSystemPrompt,
@@ -103,6 +107,7 @@ export function buildCommonCommandRunParams(
     oneShotCliRun: params.opts.oneShotCliRun,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
     prepareAssistantTranscriptMessage: params.opts.prepareAssistantTranscriptMessage,
+    modelWorkState: params.modelWorkState,
     contextEngineLogicalTurnLease: params.contextEngineLogicalTurnLease,
     onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
     suppressNextUserMessagePersistence: params.suppressPromptPersistenceOnRetry === true,
@@ -117,7 +122,6 @@ export function buildCommonCommandRunParams(
   } satisfies Partial<RunEmbeddedAgentInternalParams> & { runtimePolicySessionKey?: string };
 }
 
-/** As channel CLI turns do (agent-runner-cli-dispatch.ts): after admission, if still current. */
 export function publishCliStartOnExecution(params: AgentAttemptParams, assertCurrent: () => void) {
   return async () => {
     await params.opts.onExecutionStarted?.();

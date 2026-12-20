@@ -92,7 +92,7 @@ export async function runEmbeddedFallbackCandidate(
     provider: params.provider,
     runId: params.runId,
     promptCacheKey: turn.opts?.promptCacheKey,
-    allowTransientCooldownProbe: params.allowTransientCooldownProbe,
+    cooldownProbe: params,
     model: params.model,
     agentRuntime: params.plan.runtime,
   });
@@ -121,7 +121,6 @@ export async function runEmbeddedFallbackCandidate(
   });
   params.onLifecycleBackstop(lifecycleBackstop);
   try {
-    // Profiler milestone. Exposes pre-dispatch delay without normal-path logging.
     params.timing.logMilestoneIfSlow({
       runId: params.runId,
       sessionId: turn.followupRun.run.sessionId,
@@ -166,6 +165,7 @@ export async function runEmbeddedFallbackCandidate(
             storePath: turn.storePath,
             replyOperation: turn.replyOperation,
             abortSignal: params.runAbortSignal,
+            attemptSignal: recovery.signal,
             opts: { runId: params.runId },
           });
           return flushed.outcome;
@@ -181,6 +181,7 @@ export async function runEmbeddedFallbackCandidate(
           normalizeOptionalString(turn.sessionCtx.GroupSubject),
         groupSpace: normalizeOptionalString(turn.sessionCtx.GroupSpace),
         ...buildFallbackCandidateTurnParams(params),
+        ...turn.resumedCollector,
         contextWindow: turn.getActiveSessionEntry()?.contextWindow,
         sessionPromptDelivery: turn.getActiveSessionEntry()?.delivery,
         provider: params.provider,
@@ -220,7 +221,6 @@ export async function runEmbeddedFallbackCandidate(
           return !channel || isMarkdownCapableMessageChannel(channel) ? "markdown" : "plain";
         })(),
         toolProgressDetail: turn.toolProgressDetail,
-        // Marks reply-owned policy; final attempt preparation binds its concrete route.
         toolAuthorityFingerprint: turn.replyOperation?.toolAuthorityFingerprint,
         deferTerminalLifecycle: true,
         onAttemptStart: lifecycleBackstop.beginAttempt,
@@ -267,7 +267,6 @@ export async function runEmbeddedFallbackCandidate(
         // Subscriber callbacks are detached. Stage channel presentation before typing I/O.
         onPartialReply: async (payload) => {
           if (params.preserveProgressCallbackStartOrder && turn.pendingToolTasks.size > 0) {
-            // Earlier tool callbacks may still be waiting to enter the reply dispatcher.
             await racePromiseWithAbortSignal(toolResultChain, params.runAbortSignal);
           }
           return params.presentation.presentPartialReply(payload, "embedded");
@@ -277,7 +276,6 @@ export async function runEmbeddedFallbackCandidate(
             turn.opts?.onAssistantMessageStart?.(assistantMessageIndex),
           );
         },
-        // Block streaming already delivers this text as a durable block.
         onCommentaryText:
           turn.opts?.onItemEvent &&
           shouldBridgePreambleEvents(turn.opts) &&
@@ -336,7 +334,6 @@ export async function runEmbeddedFallbackCandidate(
           });
           return eventHandler(event);
         },
-        // Flush-before-tool requires a handler even when regular block streaming is off.
         onBlockReply: params.presentation.blockReplyHandler,
         resolveReplyDelivery: async (minimumAssistantMessageIndex) =>
           (await resolveReplyDeliveryFacts(minimumAssistantMessageIndex)).terminal,
@@ -355,7 +352,6 @@ export async function runEmbeddedFallbackCandidate(
         shouldEmitToolOutput: turn.shouldEmitToolOutput,
         onToolResult: turn.opts?.onToolResult
           ? (payload: ReplyPayload) => {
-              // Serialized delivery preserves tool result order across detached callbacks.
               const delivery = toolResultChain.then(async () => {
                 turn.replyOperation?.recordActivity();
                 const { text, skip } = params.presentation.normalizeStreamingText(payload);
@@ -367,7 +363,6 @@ export async function runEmbeddedFallbackCandidate(
                 }
                 await turn.opts?.onToolResult?.({ ...payload, text });
               });
-              // Keep later results best-effort while exposing this delivery to awaiting owners.
               toolResultChain = delivery.catch((err: unknown) => {
                 logVerbose(`tool result delivery failed: ${String(err)}`);
               });
@@ -398,7 +393,6 @@ export async function runEmbeddedFallbackCandidate(
       maintenanceAuthProfile,
     };
   } finally {
-    // Runtime event/result counts are observable, but cannot prove a durable write target.
     const accounting: CompactionAccountingFact | undefined =
       compactionAccounting ??
       (attemptCompactionCount > 0

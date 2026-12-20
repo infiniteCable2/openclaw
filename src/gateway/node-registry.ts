@@ -36,6 +36,7 @@ import {
   removeRemoteNodeSkills,
   replaceRemoteNodeSkills,
 } from "../skills/runtime/remote-skills.js";
+import { HostStatsHistory } from "./host-stats-history.js";
 import {
   resolveNodeCommandAllowlist,
   retainFulfilledNodeCapabilities,
@@ -127,7 +128,6 @@ type NodeSessionPolicy = {
 };
 const NODE_SESSION_POLICIES = new WeakMap<object, NodeSessionPolicy>();
 
-/** Reads commands withheld by current policy from the live session's declaration. */
 export function readNodeSessionWithheldCommands(node: object): readonly string[] {
   return NODE_SESSION_POLICIES.get(node)?.withheldCommands ?? [];
 }
@@ -162,6 +162,11 @@ export type NodeRegistryOptions = {
   persistHostStats?: PersistNodeHostStats;
 };
 
+export type CompletionPushConsent = {
+  readonly destinationHash: string;
+  version: number;
+};
+
 export class NodeRegistry {
   private wakeTargets = new Map<
     string,
@@ -190,21 +195,27 @@ export class NodeRegistry {
       hint.tools.length > 128 ||
       Buffer.byteLength(JSON.stringify(hint)) > 16384 ||
       !validateNodePluginToolsUpdateParams({ tools: hint.tools })
-    )
+    ) {
       return false;
+    }
     const restored = await prepare();
-    if (!restored || wakeRouteDigest(restored.route) !== hint.routeDigest) return false;
+    if (!restored || wakeRouteDigest(restored.route) !== hint.routeDigest) {
+      return false;
+    }
     const current = await getPairedDevice(nodeId);
     if (
       this.nodesById.has(nodeId) ||
       this.wakeTargets.size >= 256 ||
       resolveNodePairingGeneration(current)?.key !== generation.key ||
       JSON.stringify(current?.nodeSurface?.wakeHint) !== JSON.stringify(hint)
-    )
+    ) {
       return false;
+    }
     restored.route.assertCurrent();
     const existing = this.getWakeTarget(nodeId, generation.key);
-    if (existing) return existing.target.route.routeId === restored.route.routeId;
+    if (existing) {
+      return existing.target.route.routeId === restored.route.routeId;
+    }
     const target = new NodeWakeTarget(restored.route, generation.key);
     const policy = {
       nodeId,
@@ -214,7 +225,9 @@ export class NodeRegistry {
       commands: device.nodeSurface?.commands ?? [],
     };
     const cfg = this.committedConfig;
-    if (!cfg || cfg.gateway?.nodes?.pluginTools?.enabled === false) return false;
+    if (!cfg || cfg.gateway?.nodes?.pluginTools?.enabled === false) {
+      return false;
+    }
     const allowed = resolveNodeCommandAllowlist(cfg, {
       ...policy,
       approvedCommands: policy.commands,
@@ -236,7 +249,9 @@ export class NodeRegistry {
         registered,
       ),
     }));
-    if (!tools.length) return false;
+    if (!tools.length) {
+      return false;
+    }
     const entry = { target, tools, policy };
     this.wakeTargets.set(nodeId, entry);
     retainWakeableNodeTools(nodeId, () =>
@@ -249,14 +264,17 @@ export class NodeRegistry {
 
   getWakeTarget(nodeId: string, generation: string) {
     const entry = this.wakeTargets.get(nodeId);
-    if (!entry || entry.target.generation !== generation) return undefined;
+    if (!entry || entry.target.generation !== generation) {
+      return undefined;
+    }
     try {
       if (
         getPublishedPairedDeviceBinding(nodeId)?.generation !== generation ||
         (!this.nodesById.has(nodeId) &&
           !isPublishedNodeWakeHintCurrent(nodeId, generation, entry.target.routeDigest))
-      )
+      ) {
         return undefined;
+      }
       entry.target.route.assertCurrent();
       return entry;
     } catch {
@@ -283,7 +301,9 @@ export class NodeRegistry {
       this.wakeTargets.delete(id);
       forgetWakeableNodeTools(id);
     }
-    if (!node.wake || !node.pairingGeneration) return;
+    if (!node.wake || !node.pairingGeneration) {
+      return;
+    }
     if (!this.wakeTargets.has(id)) {
       if (this.wakeTargets.size >= 256) {
         const oldest = this.wakeTargets.keys().next().value;
@@ -313,15 +333,18 @@ export class NodeRegistry {
         caps: node.caps,
         commands: node.commands,
       };
-      entry.tools = readConnectedNodeTools(id).map(({ matrixCarrier: _carrier, ...tool }) => ({
-        ...tool,
-        matrixAccountId: _carrier?.accountId,
-        wakeTarget: entry.target,
-      }));
+      entry.tools = readConnectedNodeTools(id).map(({ matrixCarrier, ...tool }) =>
+        Object.assign(tool, {
+          matrixAccountId: matrixCarrier?.accountId,
+          wakeTarget: entry.target,
+        }),
+      );
     }
     forgetWakeableNodeTools(id);
   }
 
+  readonly agentFinishedPushVersions = new Map<string, CompletionPushConsent>();
+  readonly hostStatsHistory = new HostStatsHistory();
   private nodesById = new Map<string, PairingBoundNodeSession>();
   private nodesByConn = new Map<string, string>();
   private eventTransportsByConn = new Map<string, NodeEventTransport>();
@@ -330,8 +353,6 @@ export class NodeRegistry {
     pendingInvokes: this.pendingInvokes,
     sendCancel: (requestId, pending) => {
       const node = this.nodesById.get(pending.nodeId);
-      // Older nodes only negotiated streamed cancellation. The authenticated
-      // first-party host also aborts ordinary shell, MCP, and inference calls.
       if (
         !node ||
         node.connId !== pending.connId ||
@@ -435,7 +456,9 @@ export class NodeRegistry {
       rememberAuthorizedSystemRunEvent: (event) => this.systemRunEvents.remember(event),
       publishActiveNodeContext: () => this.publishActiveNodeContext(),
       closeHostStats: () => {
-        for (const id of this.wakeTargets.keys()) forgetWakeableNodeTools(id);
+        for (const id of this.wakeTargets.keys()) {
+          forgetWakeableNodeTools(id);
+        }
         this.wakeTargets.clear();
         return this.hostStatsCheckpoints.close();
       },
@@ -517,8 +540,6 @@ export class NodeRegistry {
     const policy = expectDefined(NODE_SESSION_POLICIES.get(node), "registered node policy missing");
     const cfg = this.committedConfig;
     const declaredCommands = node.sessionCommandsCeiling ?? node.declaredCommands;
-    // Withholding describes Gateway policy, not missing pairing approval.
-    // Actual admission below still intersects the independently approved surface.
     const allowlist = cfg
       ? resolveNodeCommandAllowlist(cfg, {
           ...node,
@@ -533,7 +554,6 @@ export class NodeRegistry {
     if (allowlist) {
       policy.withheldCommands = declaredCommands.filter((command) => !allowlist.has(command));
     }
-    // Capability visibility follows every admission gate, not policy diagnostics alone.
     node.caps = retainFulfilledNodeCapabilities({
       caps: policy.approvedCaps,
       admittedCommands: node.commands,
@@ -565,9 +585,6 @@ export class NodeRegistry {
   }
 
   private isCommandAllowed(nodeId: string, command: string, liveConfig?: OpenClawConfig): boolean {
-    // Pending work uses the committed surface; only new dispatches check liveConfig.
-    // A speculative candidate must not revoke an existing stream. Worker commands
-    // retain their private operational owner outside this public command surface.
     if (!this.committedConfig || isPrivateNodeInvokeCommand(command)) {
       return true;
     }
@@ -582,7 +599,9 @@ export class NodeRegistry {
     // Plugin attachment can overlap speculative config publication. Only the
     // committed reload owner supplies a new config; other refreshes reuse it.
     if (config !== this.committedConfig) {
-      for (const id of this.wakeTargets.keys()) forgetWakeableNodeTools(id);
+      for (const id of this.wakeTargets.keys()) {
+        forgetWakeableNodeTools(id);
+      }
       this.wakeTargets.clear();
     }
     this.committedConfig = config;
@@ -594,12 +613,10 @@ export class NodeRegistry {
     return nodes;
   }
 
-  /** Register a websocket client as the current connection for its node id. */
   register(client: GatewayWsClient, opts: NodeSessionRegistrationOptions) {
     return this.registerSession(client, opts);
   }
 
-  /** Register a node whose events are delivered by an HTTP polling transport. */
   registerTransport(
     client: GatewayWsClient,
     opts: NodeSessionRegistrationOptions,
@@ -633,8 +650,6 @@ export class NodeRegistry {
       declaredComputerUseValue === undefined
         ? computerUse
         : parseComputerUseCapabilityDescriptor(declaredComputerUseValue);
-    // Session ceilings preserve protocol compatibility across later pairing
-    // approvals while declared* retains the durable approval surface.
     const sessionCapsCeiling = connect.sessionCapsCeiling ?? declaredCaps;
     const sessionCommandsCeiling = connect.sessionCommandsCeiling ?? declaredCommands;
     const declaredPermissions = connect.declaredPermissions ?? connect.permissions;
@@ -678,8 +693,6 @@ export class NodeRegistry {
       pathEnv: connect.pathEnv,
       connectedAtMs: Date.now(),
     };
-    // Preserve the approved declaration independently of policy, so re-enabling
-    // a command cannot invent approval or require this connection to republish.
     NODE_SESSION_POLICIES.set(session, {
       approvedCaps: (opts.approvedSurface?.caps ?? caps).filter((cap) =>
         sessionCapsCeiling.includes(cap),
@@ -696,8 +709,6 @@ export class NodeRegistry {
     this.nodesById.set(nodeId, session);
     this.nodesByConn.set(client.connId, nodeId);
     if (previousSession && previousSession.connId !== client.connId) {
-      // Install the replacement first so retiring its old invokes cannot
-      // remove the new session or publish a false offline transition.
       this.unregister(previousSession.connId);
     }
     if (
@@ -729,7 +740,6 @@ export class NodeRegistry {
     return session;
   }
 
-  /** Unregister one connection and reject invokes tied to that connection. */
   unregister(connId: string): string | null {
     const nodeId = this.nodesByConn.get(connId);
     if (!nodeId) {
@@ -771,7 +781,6 @@ export class NodeRegistry {
     return this.listConnectedSessions();
   }
 
-  /** Filter connected sessions against an already-loaded pairing-state snapshot. */
   listConnectedForPairingStates(
     currentPairingStates: ReadonlyMap<string, PairedDeviceNodeBinding>,
   ): NodeSession[] {
@@ -781,7 +790,6 @@ export class NodeRegistry {
     });
   }
 
-  /** Reconcile connected sessions against the pairing owner's committed publication. */
   listCurrentConnectedSync(): NodeSession[] {
     const isPairingStateCurrent = this.options.isPairingStateCurrent;
     if (!isPairingStateCurrent) {
@@ -801,7 +809,6 @@ export class NodeRegistry {
     return this.projectNodePairingLeaseResolutions(resolved);
   }
 
-  /** Resolve persistent pairing state before projecting connected sessions. */
   async listCurrentConnected(): Promise<NodeSession[]> {
     return await this.resolveCurrentConnectedSessions(this.listConnectedSessions());
   }
@@ -864,7 +871,6 @@ export class NodeRegistry {
     return node.lastActiveAtMs !== undefined;
   }
 
-  /** Immediately retires one exact transport after its persisted pairing authority changes. */
   invalidateConnectionForPairingChange(connId: string, reason = "device-pairing-changed"): boolean {
     const nodeId = this.nodesByConn.get(connId);
     const node = nodeId ? this.nodesById.get(nodeId) : undefined;
@@ -887,7 +893,6 @@ export class NodeRegistry {
     return node?.client.invalidated === true ? undefined : node;
   }
 
-  /** Return only the session authenticated for the requested persistent pairing generation. */
   getForPairingGeneration(nodeId: string, pairingGeneration: string): NodeSession | undefined {
     return this.getRegisteredSessionForPairingGeneration(nodeId, pairingGeneration);
   }
@@ -897,12 +902,9 @@ export class NodeRegistry {
     pairingGeneration: string,
   ): PairingBoundNodeSession | undefined {
     const node = this.getRegisteredSession(nodeId);
-    // A mismatch alone does not reveal whether the session or the requesting
-    // operation is stale, so lookup must not revoke either generation.
     return node?.pairingGeneration === pairingGeneration ? node : undefined;
   }
 
-  /** Revalidates that one inbound node connection still owns its persisted pairing state. */
   async isConnectionCurrentPairingState(connId: string): Promise<boolean> {
     const nodeId = this.nodesByConn.get(connId);
     const initial = nodeId ? this.nodesById.get(nodeId) : undefined;
@@ -929,7 +931,6 @@ export class NodeRegistry {
     this.options.onDesktopAvailabilityChanged?.(node.nodeId);
   }
 
-  /** Records operational state without publishing activity or retaining it across connections. */
   updateDesktopAvailability(params: {
     nodeId: string;
     connId?: string;
@@ -951,7 +952,6 @@ export class NodeRegistry {
     return true;
   }
 
-  /** Stores the latest resource snapshot for the exact authenticated node connection. */
   updateHostStats(params: {
     nodeId: string;
     connId?: string;
@@ -962,14 +962,13 @@ export class NodeRegistry {
     if (!node || node.connId !== params.connId) {
       return null;
     }
-    // Resource snapshots are operator-facing; publishing active-node context would churn prompts.
     node.hostStats = { ...params.stats, updatedAtMs: params.observedAtMs ?? Date.now() };
+    this.hostStatsHistory.recordNode(node.nodeId, params.stats, node.hostStats.updatedAtMs);
     invalidateNodeCatalog(this);
     this.hostStatsCheckpoints.record(node);
     return node.hostStats;
   }
 
-  /** Updates recent input activity for the exact authenticated node connection. */
   updatePresenceActivity(params: NodePresenceActivityUpdate): NodeSession | null {
     const node = updateNodePresenceActivity(this.getRegisteredSession(params.nodeId), params);
     if (node) {
@@ -978,7 +977,6 @@ export class NodeRegistry {
     return node;
   }
 
-  /** Clears recent input activity for the exact authenticated node connection. */
   clearPresenceActivity(params: { nodeId: string; connId?: string }): boolean | null {
     const cleared = clearNodePresenceActivity(
       this.getRegisteredSession(params.nodeId),
@@ -990,7 +988,6 @@ export class NodeRegistry {
     return cleared;
   }
 
-  /** Returns the connected node with the freshest reported local input. */
   getActiveNode(
     connectedNodes: readonly NodeSession[] = this.listConnected(),
   ): NodeSession | undefined {
@@ -1025,7 +1022,6 @@ export class NodeRegistry {
     );
   }
 
-  /** Probe websocket liveness with ping/pong when the socket supports it. */
   async checkConnectivity(nodeId: string, timeoutMs = 2_000): Promise<NodeConnectivityResult> {
     const node = this.getRegisteredSession(nodeId);
     if (!node) {
@@ -1034,7 +1030,6 @@ export class NodeRegistry {
         error: { code: "NOT_CONNECTED", message: "node not connected" },
       };
     }
-    // A successful old transport must never certify a replacement node.
     const currentConnectionResult = (result: NodeConnectivityResult): NodeConnectivityResult =>
       this.nodesById.get(nodeId) === node && node.client.invalidated !== true
         ? result
@@ -1163,7 +1158,6 @@ export class NodeRegistry {
       return null;
     }
 
-    // Runtime approvals can only narrow capabilities/commands/permissions declared at connect.
     const policy = expectDefined(NODE_SESSION_POLICIES.get(node), "registered node policy missing");
     const sessionCommandsCeiling = new Set(node.sessionCommandsCeiling ?? node.declaredCommands);
     policy.approvedCommands = surface.commands.filter((command) =>
@@ -1195,7 +1189,6 @@ export class NodeRegistry {
 
     const previousPairingGeneration = node.pairingGeneration;
     if (generationTransition) {
-      // Policy refresh can synchronously notify readers of this committed surface.
       this.hostStatsCheckpoints.forget(node);
       node.hostStats = undefined;
       node.pairingGeneration = generationTransition.nextPairingGeneration;
@@ -1204,8 +1197,6 @@ export class NodeRegistry {
     this.refreshSessionPolicy(node);
 
     if (generationTransition) {
-      // Runner declarations are pairing-generation facts. Retire the old
-      // declaration so the live process must publish for its promoted generation.
       settleNodeRegistryPairingGenerationChange({
         registry: this,
         nodeId,
@@ -1221,8 +1212,6 @@ export class NodeRegistry {
           preserveSessionState: true,
         });
       }
-      // Active-node leases capture the pairing generation, so a promoted live
-      // session must republish its lease even when its presence is unchanged.
       this.publishActiveNodeContext();
     }
 
@@ -1233,19 +1222,16 @@ export class NodeRegistry {
     return await invokePublicNodeRegistry(this, params);
   }
 
-  /** Internal cleanup retains its owner through replies without admitting new root work. */
   invokeLifecycle(
     params: NodeInvokeParams & { isDispatchAuthorized: () => boolean },
   ): Promise<NodeInvokeResult> {
     return invokeLifecycleNodeRegistry(this, params);
   }
 
-  /** Send one ordered input frame to a pending streaming invoke. */
   sendInvokeInput(invokeId: string, payload: unknown): void {
     this.invokeStreams.sendInput(invokeId, payload);
   }
 
-  /** Synchronous effect fence for callbacks retained across awaited host work. */
   isInvokeCurrent(invokeId: string, nodeId: string, connId: string): boolean {
     return this.invokeStreams.isPending(invokeId, nodeId, connId);
   }
@@ -1254,7 +1240,6 @@ export class NodeRegistry {
     return this.invokeStreams.handleProgress(params);
   }
 
-  /** Continues only the exact live owner of a pending node invocation. */
   runPendingInvokeContinuation<T>(params: {
     invokeId: string;
     nodeId: string;
@@ -1264,7 +1249,6 @@ export class NodeRegistry {
     return this.invokeStreams.runPendingContinuation(params);
   }
 
-  /** Authorize an inbound system.run event against a recently issued node invoke. */
   authorizeSystemRunEvent(params: {
     nodeId: string;
     connId?: string;
@@ -1310,7 +1294,6 @@ export class NodeRegistry {
     return this.observeEventSend(node, event, this.sendEventRawInternal(node, event, payloadJSON));
   }
 
-  /** Sends command-free events only to the exact authenticated pairing connection. */
   async sendEventForPairingIdentity(params: {
     nodeId: string;
     connId: string;
@@ -1335,7 +1318,6 @@ export class NodeRegistry {
     return node ? this.sendEventToSession(node, params.event, params.payload) : false;
   }
 
-  /** Sends only to a session that still owns the requested persistent pairing generation. */
   async sendEventRawForPairingGeneration(
     nodeId: string,
     pairingGeneration: string,
@@ -1360,7 +1342,6 @@ export class NodeRegistry {
             return false;
           }
         }
-        // Select stream baselines after queued sends and pairing verification settle.
         const prepared = preparePayload?.(node.connId);
         if (preparePayload && !prepared) {
           return false;

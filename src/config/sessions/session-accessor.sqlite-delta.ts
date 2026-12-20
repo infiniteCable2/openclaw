@@ -21,7 +21,6 @@ import { SessionTranscriptProjectionUnavailableError } from "./session-transcrip
 import { normalizeRawDeltaLimits } from "./session-transcript-raw-cursor.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 
-/** Read one generation-consistent raw transcript page without parsing excluded payload rows. */
 export function readTranscriptRawDelta(
   scope: SessionTranscriptReadScope,
   limits: SessionTranscriptRawDeltaLimits = {},

@@ -370,8 +370,6 @@ export async function resolveMatrixIngressContent(config: {
     cfg,
     surface: "matrix",
   });
-  // Keep mention stripping on the command-only path so history and agent
-  // prompt text continue to see the original Matrix message.
   const commandCheckText = stripMatrixMentionPrefix({
     text: mentionPrecheckText,
     userId: selfUserId,
@@ -416,8 +414,6 @@ export async function resolveMatrixIngressContent(config: {
   });
   const mentionDecision = resolveInboundMentionDecision({
     facts: {
-      // Matrix native mention metadata lets us reliably decide absence even
-      // when no custom mention regex is configured.
       canDetectMention: true,
       wasMentioned,
       hasAnyMention: hasExplicitMention,
@@ -455,7 +451,7 @@ export async function resolveMatrixIngressContent(config: {
         roomHistoryTracker.recordPending(roomId, pendingEntry, historyThreadId);
       }
     }
-    logger.info("skipping room message", { roomId, reason: "no-mention" });
+    logger.info("skipping room message", { roomId, eventId: messageId, reason: "no-mention" });
     return undefined;
   }
   if (preflightAudioTranscript) {
@@ -600,11 +596,11 @@ export async function resolveMatrixIngressContent(config: {
   }
   if (
     preflightMedia &&
+    !filename?.trim() &&
     bodyText &&
     bodyText !== preflightMedia.placeholder &&
     isLikelyBareFilename(bodyText)
   ) {
-    // Matrix voice clients commonly set body to the attachment filename.
     bodyText = preflightMedia.placeholder;
   }
   if (preflightAudioTranscript) {

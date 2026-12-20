@@ -105,7 +105,6 @@ export type SessionInvolvementMutation = {
     | {
         kind: "mention";
         source: NonNullable<SessionProfileInvolvement["lastMention"]>;
-        /** Only the committed human-input owner supplies a revalidated sharing grant. */
         invitation?: {
           addedBy: string;
           profileIds: readonly string[];
@@ -167,7 +166,6 @@ export type SessionSharingWorkerOperations = {
       expected?: Pick<SessionMember, "addedBy" | "addedAt">;
       expectedSessionId?: string;
       expectedEntry?: SessionSharingExpectedEntry;
-      /** Person losing access through this row; a merged-away row's grant ends their queued input. */
       revokedProfileId?: string;
     };
     output: { value: SessionMember | null } & MembershipPublication;
@@ -191,6 +189,5 @@ export type SessionSharingCommitReceipt = {
     "category.prepare"
   >]["output"];
   publication: SqliteCommitReceipt<readonly SessionCollaborationFact[]>;
-  /** Private producer postimages; never included in session row notifications. */
   entryMetadata?: readonly SessionEntryMetadataReceipt[];
 };

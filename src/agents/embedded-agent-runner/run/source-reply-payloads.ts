@@ -12,7 +12,6 @@ import type {
 } from "../../embedded-agent-messaging.types.js";
 import { resolveExplicitFinalSourceReplyDeliveryEvidence } from "../delivery-evidence.js";
 
-/** Builds transcript mirrors and completion evidence for message-tool source replies. */
 export function buildSourceReplyPayloadState(params: {
   payloads?: MessagingToolSourceReplyPayload[];
   sentTargets?: MessagingToolSend[];

@@ -15,7 +15,6 @@ export type AgentRunTerminalReceipt = {
   assistantTranscriptEntryId?: string;
   /** Deduplication key when the transcript writer used an explicitly keyed append. */
   assistantTranscriptIdempotencyKey?: string;
-  /** A final reply was delivered to the external source conversation. */
   sourceReplyDelivered?: true;
   rerouted: boolean;
   terminalDisposition: "visible" | "not-visible";
@@ -43,7 +42,6 @@ function formatAgentRunModelRef(value: AgentRunTerminalModelRef): string | undef
   return route ? truncateUtf16Safe(route, 128) : undefined;
 }
 
-/** Normalizes the producer-owned route fact before lifecycle or prompt use. */
 export function normalizeAgentRunRouteChange(value: unknown): string | undefined {
   const normalized =
     typeof value === "string"
@@ -52,7 +50,6 @@ export function normalizeAgentRunRouteChange(value: unknown): string | undefined
   return normalized ? truncateUtf16Safe(normalized, AGENT_RUN_ROUTE_CHANGE_MAX_CHARS) : undefined;
 }
 
-/** Formats the bounded, secret-free route fact owned by a terminal receipt. */
 export function formatAgentRunRouteChange(
   receipt: AgentRunTerminalReceipt | undefined,
   expectedRunId: string,

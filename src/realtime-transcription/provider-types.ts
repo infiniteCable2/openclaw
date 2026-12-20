@@ -19,7 +19,6 @@ export type RealtimeTranscriptionProviderPreparation = {
 
 /** Callback hooks emitted by realtime transcription sessions. */
 export type RealtimeTranscriptionSessionCallbacks = {
-  /** Synchronous live-authority check; failure requires aborting without finalization. */
   assertCurrent?: () => void;
   onPartial?: (partial: string) => void;
   onTranscript?: (transcript: string, context?: { utteranceId: string }) => void;
@@ -44,7 +43,6 @@ export type RealtimeTranscriptionSessionCallbacks = {
     state: "started" | "speech-confirmed" | "transcribed" | "empty" | "failed" | "cancelled";
   }) => void;
   onError?: (error: Error) => void;
-  /** Signals that a requested close finished draining and no more transcripts will arrive. */
   onClose?: () => void;
 };
 

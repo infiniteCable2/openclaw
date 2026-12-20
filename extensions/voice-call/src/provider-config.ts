@@ -18,6 +18,7 @@ export const TelnyxConfigSchema = z
     connectionId: z.string().min(1).optional(),
     /** Public key for webhook signature verification */
     publicKey: z.string().min(1).optional(),
+    noiseSuppression: z.boolean().optional(),
   })
   .strict();
 export type TelnyxConfig = z.infer<typeof TelnyxConfigSchema>;
