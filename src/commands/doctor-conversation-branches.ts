@@ -21,10 +21,15 @@ import { readExactSessionEntryRow } from "../config/sessions/session-accessor.sq
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import { readActiveTranscriptEntryAnchorInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-anchor.js";
 import { resolveSessionChannelParticipant } from "../config/sessions/session-channel-participant.js";
+import { createSessionColdPayloadReader } from "../config/sessions/session-cold-storage-payload-read.js";
+import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
 import { assertSessionConversationRootEntry } from "../config/sessions/session-conversation-admission.js";
 import { resolveAgentConversationRootSessionKey } from "../config/sessions/session-conversation-root-key.js";
 import { captureSessionConversationTopology } from "../config/sessions/session-conversation-topology.js";
-import { sessionTranscriptIndexNeedsReconcile } from "../config/sessions/session-transcript-index.js";
+import {
+  selectSessionTranscriptIndexStatus,
+  sessionTranscriptIndexNeedsReconcile,
+} from "../config/sessions/session-transcript-index.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import {
   transcriptEventJsonSql,
@@ -55,6 +60,7 @@ import { inspectConversationPublications } from "./doctor-conversation-publicati
 const CHECK_ID = "core/doctor/conversation-branches";
 
 const findingsByCode = {
+  "root-cold-archive": ["info", "The active conversation root was inspected from cold storage."],
   "root-missing": ["info", "The configured conversation root has not been found."],
   "root-invalid": ["warning", "The conversation root does not meet native admission rules."],
   "branch-root-binding": ["warning", "Live branch entries have invalid or stale root membership."],
@@ -192,6 +198,7 @@ function scanAgent(
   database: OpenClawAgentReadOnlyDatabase,
   agentId: string,
   rootKey: string,
+  storePath: string,
   signal?: AbortSignal,
 ): BranchScan {
   const scan: BranchScan = {
@@ -267,14 +274,13 @@ function scanAgent(
     return scan;
   }
   const { sessionId, lifecycleRevision } = validRoot;
-  const coldRoot = executeSqliteQueryTakeFirstSync(
+  // A legacy archive without retained navigation cannot prove that the root is empty.
+  const archive = readSessionColdTranscript(database.db, sessionId);
+  const index = executeSqliteQueryTakeFirstSync(
     database.db,
-    db
-      .selectFrom("session_transcript_cold_archives")
-      .select("session_id")
-      .where("session_id", "=", sessionId),
+    selectSessionTranscriptIndexStatus(database.db, sessionId),
   );
-  if (coldRoot || sessionTranscriptIndexNeedsReconcile(database.db, sessionId)) {
+  if (index?.needs_reconcile || (archive && index?.latestSeq !== archive.last_seq)) {
     count("inspection-unavailable");
     return scan;
   }
@@ -290,7 +296,9 @@ function scanAgent(
       message: "Preparation capacity could not be inspected.",
     });
   }
-  // Read only the current root's known reports. The native payload reader also decodes compressed rows.
+  // The read-only snapshot owns the index. Cold files still belong to the configured store.
+  const readCold =
+    archive && createSessionColdPayloadReader({ db: database.db, path: storePath }, sessionId);
   const reportRows = db
     .selectFrom("transcript_events as event")
     .innerJoin("session_transcript_active_events as active", (join) =>
@@ -298,7 +306,8 @@ function scanAgent(
         .onRef("event.session_id", "=", "active.session_id")
         .onRef("event.seq", "=", "active.event_seq"),
     )
-    .select(transcriptEventJsonSql(database.db, "event").as("event_json"))
+    .select("event.seq")
+    .$if(!readCold, (q) => q.select(transcriptEventJsonSql(database.db, "event").as("event_json")))
     .where("event.session_id", "=", sessionId)
     .where(
       jsonExtractText(
@@ -321,7 +330,11 @@ function scanAgent(
   const heads = new Map<string, ConversationKnowledgeCheckpoint>();
   for (const row of iterateSqliteQuerySync(database.db, reportRows)) {
     signal?.throwIfAborted();
-    const event = asOptionalRecord(JSON.parse(row.event_json));
+    const payload = readCold ? readCold(row.seq) : row.event_json;
+    if (!payload) {
+      throw new Error("Missing conversation root report");
+    }
+    const event = asOptionalRecord(JSON.parse(payload));
     if (event?.customType === CONVERSATION_KNOWLEDGE_CHECKPOINT) {
       const checkpoint = readConversationKnowledgeCheckpoint(event.details);
       if (!checkpoint || event.type !== "custom_message") {
@@ -348,6 +361,9 @@ function scanAgent(
       }
       events.push(event);
     }
+  }
+  if (readCold) {
+    count("root-cold-archive");
   }
   for (const checkpoint of heads.values()) {
     try {
@@ -486,7 +502,7 @@ export async function detectConversationBranchFindings(params: {
             env,
           });
           const read = withOpenClawAgentDatabaseReadOnly(
-            (database) => scanAgent(database, agentId, rootKey, signal),
+            (database) => scanAgent(database, agentId, rootKey, storePath, signal),
             resolveTargetSqliteOptions({ agentId, storePath }, env),
             { snapshot: true },
           );

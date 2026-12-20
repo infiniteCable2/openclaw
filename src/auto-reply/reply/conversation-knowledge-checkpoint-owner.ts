@@ -78,10 +78,58 @@ const owners = resolveGlobalSingleton(
 );
 const log = createSubsystemLogger("conversation-knowledge");
 
+// Persist the first frame immediately and the latest replacement at the end of
+// the write interval, even if a publication burst is followed by silence.
+function createPreparationWriter() {
+  let nextWrite = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pending: (() => Promise<void>) | undefined;
+  let writing: Promise<void> | undefined;
+
+  const cancel = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    pending = undefined;
+  };
+  const flush = () => {
+    const save = pending;
+    cancel();
+    if (save) {
+      nextWrite = performance.now() + 60_000;
+      writing = save().finally(() => {
+        writing = undefined;
+      });
+    }
+    return writing;
+  };
+  return {
+    cancel,
+    settle: () => writing?.catch(() => undefined),
+    async publish(changed: boolean, save: () => Promise<void>) {
+      if (!changed && !pending) {
+        return;
+      }
+      pending = save;
+      const delay = nextWrite - performance.now();
+      if (delay <= 0) {
+        await flush();
+      } else if (!timer) {
+        timer = setTimeout(() => {
+          void flush()?.catch(() => {
+            log.debug("Deferred conversation preparation save unavailable");
+          });
+        }, delay);
+        timer.unref();
+      }
+    },
+  };
+}
+
 function createRootOwner(initial: Registration, audienceKey: string, dispose: () => void) {
   const rootContinuation = new ConversationKnowledgeRootContinuation();
   const authorityLifetime = new AbortController();
   const frames = createConversationKnowledgeCheckpointFrameSlot();
+  const writer = createPreparationWriter();
   const sourceCache = createConversationKnowledgeSourceCache();
   const brokers = new Set<Registration>();
   let latest: PreparedConversationKnowledgeRootCheckpoint | undefined;
@@ -91,6 +139,7 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
   const settle = async () => {
     const failures: unknown[] = [];
     try {
+      await writer.settle();
       await frames.settle(authorityLifetime.signal.aborted);
     } catch (error) {
       failures.push(error);
@@ -178,7 +227,7 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
     throw new Error("Checkpoint root has no current private broker");
   };
   let restorePending = true;
-  let lastSavedAt = 0;
+
   let modelRetry: { broker: Registration; config: OpenClawConfig } | undefined;
   let currentBroker: Registration | undefined;
   // The caller installs its first proof before native scheduling begins.
@@ -192,6 +241,7 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
     watchesSource: (sessionKey) => sourceSessionKeys.has(sessionKey),
     clear: () => {
       inFlight?.abort();
+      writer.cancel();
       authorityLifetime.abort();
       frames.clear();
       brokers.clear();
@@ -373,6 +423,7 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
               }
             }
             if (repaired) {
+              writer.cancel();
               frames.clear();
               return true;
             }
@@ -451,6 +502,7 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
         sourceSessionKeys = new Set(remaining.map((reference) => reference.source.sessionKey));
         tail.reconcile(remaining, previousCoverage);
         if (!remaining.length) {
+          writer.cancel();
           // Frame preparation still owns source custody across its awaited reads.
           return await retainFrame(new Map());
         }
@@ -544,30 +596,45 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
         }
         const repair = await retainFrame(selectedContributions);
         materialization?.finish(retained ? selectedContributions.values() : undefined);
-        // Persist after publication. A missed suffix is hydrated normally at restart.
-        if (retained && sourceReads && (!lastSavedAt || Date.now() - lastSavedAt >= 60_000)) {
-          lastSavedAt = Date.now();
-          // Capture the same audience and source version as the published frame, never the text.
+        if (retained) {
           const version = preparedSources.frameRootVersion;
-          await saveRootPackets(
-            scope,
-            selectedContributions.values(),
-            version
-              ? {
-                  root: preparationRootDigest(broker.branch.agentId, broker.branch.root),
-                  version: preparationVersionDigest(version),
-                  activeReferences: remaining.length,
-                  preparedReferences: selectedContributions.size,
-                  projectedBytes: contributions.reduce(
-                    (sum, item) => sum + Buffer.byteLength(item.text),
-                    0,
-                  ),
-                  cachedReferences: tail.size,
-                  cachedBytes: tail.byteLength,
-                  limitBytes: maxTailBytes,
-                }
-              : undefined,
-          );
+          const activeReferences = remaining.length;
+          const preparedReferences = selectedContributions.size;
+          const cachedReferences = tail.size;
+          const cachedBytes = tail.byteLength;
+          await writer.publish(sourceReads > 0, async () => {
+            scopeSource();
+            if (frameTail !== selectedContributions || frameTail.size !== preparedReferences) {
+              return;
+            }
+            const lease = frames.acquire();
+            if (!lease) {
+              return;
+            }
+            try {
+              await saveRootPackets(
+                { ...scope, check: scopeSource, signal: authorityLifetime.signal },
+                selectedContributions.values(),
+                version
+                  ? {
+                      root: preparationRootDigest(broker.branch.agentId, broker.branch.root),
+                      version: preparationVersionDigest(version),
+                      activeReferences,
+                      preparedReferences,
+                      projectedBytes: contributions.reduce(
+                        (sum, item) => sum + Buffer.byteLength(item.text),
+                        0,
+                      ),
+                      cachedReferences,
+                      cachedBytes,
+                      limitBytes: maxTailBytes,
+                    }
+                  : undefined,
+              );
+            } finally {
+              await lease.release();
+            }
+          });
         }
         if (log.isEnabled("debug")) {
           log.debug("Related-history root preparation pass", {
@@ -633,6 +700,7 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
           tail.assertRange(current);
           if (!(await sources.validate(current.reference, current.packet))) {
             tail.evict(contribution.contributionId);
+            writer.cancel();
             frameTail.delete(contribution.contributionId);
             return false;
           }
@@ -685,6 +753,7 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
           signal,
         });
         check();
+        writer.cancel();
         publish({ checkpoint, coverage });
         for (const id of candidate.coveredContributionIds) {
           tail.evict(id);

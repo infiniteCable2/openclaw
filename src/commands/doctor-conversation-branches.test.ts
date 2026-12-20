@@ -11,6 +11,12 @@ import { recordSessionParticipant } from "../config/sessions/session-accessor.sq
 import { readActiveTranscriptEntryAnchorInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptContextVersionInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-state.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
+import { runSessionColdStorageMaintenance } from "../config/sessions/session-cold-storage.js";
+import {
+  maintenanceConfig,
+  setTranscriptActivity,
+} from "../config/sessions/session-cold-storage.test-support.js";
 import { resolveAgentConversationRootSessionKey } from "../config/sessions/session-conversation-root-key.js";
 import { createSessionTranscriptHeader } from "../config/sessions/transcript-header.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -381,6 +387,31 @@ it("reports branch integrity separately from exact channel profile links and lea
       }, options);
       expect(await samples()).toEqual([]);
       expect(worker["conversation.cache.read"]({ key: a }, context)).toBe("private-sample-payload");
+      const hot = await check();
+      setTranscriptActivity(options, root.sessionId);
+      await runSessionColdStorageMaintenance({ config: maintenanceConfig(database.path) });
+      const cold = readSessionColdTranscript(database.db, root.sessionId);
+      expect(cold).toBeTruthy();
+      const archived = await check();
+      expect(archived.map((item) => item.errorCode)).toContain("root-cold-archive");
+      expect(archived.map((item) => item.errorCode)).not.toContain("inspection-unavailable");
+      expect(archived.map((item) => item.errorCode)).toEqual(
+        expect.arrayContaining(["reference-invalid", "checkpoint-invalid"]),
+      );
+      expect(archived.find((item) => item.errorCode === "root-selection")?.details).toEqual(
+        hot.find((item) => item.errorCode === "root-selection")?.details,
+      );
+      expect(readSessionColdTranscript(database.db, root.sessionId)).toEqual(cold);
+      runOpenClawAgentWriteTransaction(({ db }) => {
+        executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely<DB>(db)
+            .updateTable("session_transcript_cold_archives")
+            .set({ archive_sha256: "0".repeat(64) })
+            .where("session_id", "=", root.sessionId),
+        );
+      }, options);
+      expect((await check()).map((item) => item.errorCode)).toContain("inspection-unavailable");
     },
   );
 }, 60_000);

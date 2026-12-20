@@ -346,6 +346,58 @@ describe("shared root projection preparation", () => {
     expect(boundary.request).toHaveBeenCalledTimes(2);
   });
 
+  it("persists the latest admitted burst without another preparation or source read", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "Date", "setTimeout", "clearTimeout"] });
+    const save = vi.spyOn(preparationCache, "saveRootPackets");
+    try {
+      register();
+      boundary.frame.mockImplementation(async () => nativeFrame());
+      await quantum();
+      for (let index = 2; index <= 30; index++) {
+        boundary.refs.push(reference(index));
+        await quantum();
+      }
+      await quantum();
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(save).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(save).toHaveBeenCalledTimes(2);
+      expect(save.mock.calls[1]?.[2]).toMatchObject({
+        activeReferences: 30,
+        preparedReferences: 30,
+      });
+      expect(boundary.read).toHaveBeenCalledTimes(30);
+      expect(boundary.sourcePreparation).toHaveBeenCalledTimes(31);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(save).toHaveBeenCalledTimes(2);
+    } finally {
+      save.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["close", "revocation"] as const)("drops a pending save on %s", async (reason) => {
+    vi.useFakeTimers({ toFake: ["performance", "Date", "setTimeout", "clearTimeout"] });
+    const save = vi.spyOn(preparationCache, "saveRootPackets");
+    try {
+      const f = register();
+      boundary.frame.mockImplementation(async () => nativeFrame());
+      await quantum();
+      boundary.refs.push(reference(2));
+      await quantum();
+      if (reason === "close") {
+        await f.registration.close();
+      } else {
+        f.expire();
+      }
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(save).toHaveBeenCalledOnce();
+    } finally {
+      save.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("measures only the admitted tail beyond the audience checkpoint on a cache write", async () => {
     boundary.latest = createConversationKnowledgeCheckpoint({
       branch,
