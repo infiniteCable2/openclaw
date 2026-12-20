@@ -20,6 +20,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { registerConversationKnowledgeCheckpointOwner } from "./conversation-knowledge-checkpoint-owner.js";
 import type { PreparedRootKnowledgeContribution } from "./conversation-knowledge-checkpoint-source.js";
 import { createConversationKnowledgeCheckpointTail } from "./conversation-knowledge-checkpoint-tail.js";
+import * as preparationCache from "./conversation-knowledge-preparation-cache.js";
 
 type FrameInput = {
   tail: readonly PreparedRootKnowledgeContribution[];
@@ -139,6 +140,7 @@ vi.mock("./conversation-knowledge-checkpoint-source.js", () => ({
     boundary.sourcePreparation(params);
     params.retainCleanup(boundary.sourceRelease);
     return {
+      frameRootVersion: { generation: "root-revision", rawSeq: 15, updatedAt: 123 },
       references: boundary.refs,
       read: boundary.read,
       validate: boundary.validate,
@@ -342,6 +344,37 @@ describe("shared root projection preparation", () => {
     boundary.currentPreparation.mockReturnValue(undefined);
     register();
     expect(boundary.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("measures only the admitted tail beyond the audience checkpoint on a cache write", async () => {
+    boundary.latest = createConversationKnowledgeCheckpoint({
+      branch,
+      audienceKey: conversationKnowledgeParticipantIdentity(person)!,
+      summary: "Earlier summary.",
+      covered: boundary.refs,
+    });
+    boundary.records = [boundary.latest];
+    boundary.refs = [reference(1), reference(2)];
+    const save = vi.spyOn(preparationCache, "saveRootPackets");
+    try {
+      register();
+      boundary.frame.mockResolvedValue(nativeFrame());
+      await quantum();
+      expect(save).toHaveBeenCalledOnce();
+      const sample = save.mock.calls[0]?.[2];
+      expect(sample).toMatchObject({
+        activeReferences: 1,
+        preparedReferences: 1,
+        cachedReferences: 1,
+        projectedBytes: Buffer.byteLength("A quoted synthetic observation."),
+      });
+      expect(sample!.cachedBytes).toBeGreaterThan(sample!.projectedBytes);
+      expect(JSON.stringify(sample)).not.toMatch(/quoted|synthetic|instance|earlier/i);
+      await quantum();
+      expect(save).toHaveBeenCalledOnce();
+    } finally {
+      save.mockRestore();
+    }
   });
 
   it("signals prepared text before pending frame verification and signals the completed frame", async () => {

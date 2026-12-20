@@ -8,6 +8,7 @@ import { createSessionWorkerExecutionSource } from "../../config/sessions/sessio
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import type { PreparationCapacity } from "../../state/conversation-preparation-capacity.js";
 import type { PreparedConversationKnowledgePacket } from "./conversation-knowledge-source-cache.types.js";
 
 type Packet = PreparedConversationKnowledgePacket;
@@ -97,7 +98,7 @@ export async function beginRootMaterialization(scope: Scope) {
   }
 }
 
-async function access(scope: Scope, body?: string) {
+async function access(scope: Scope, body?: string, capacity?: PreparationCapacity) {
   const { reader, signal, check } = scope;
   if (!reader.identity?.key.startsWith("file:")) {
     return;
@@ -132,7 +133,7 @@ async function access(scope: Scope, body?: string) {
             return worker.execute({ type: "conversation.cache.read", input: { key } }, { signal });
           }
           await worker.execute(
-            { type: "conversation.cache.replace", input: { key, body } },
+            { type: "conversation.cache.replace", input: { key, body, capacity } },
             { signal },
           );
           return undefined;
@@ -204,7 +205,11 @@ export async function restoreRootPackets(
   return packets;
 }
 
-export async function saveRootPackets(scope: Scope, values: Iterable<Candidate>) {
+export async function saveRootPackets(
+  scope: Scope,
+  values: Iterable<Candidate>,
+  capacity?: PreparationCapacity,
+) {
   if (!scope.reader.identity?.key.startsWith("file:")) {
     return;
   }
@@ -225,7 +230,7 @@ export async function saveRootPackets(scope: Scope, values: Iterable<Candidate>)
       }
       rows.push(row);
     }
-    await access(scope, rows.length ? "[" + rows.join(",") + "]" : "");
+    await access(scope, rows.length ? "[" + rows.join(",") + "]" : "", capacity);
   } catch {
     scope.check();
     log.debug("Conversation preparation cache write unavailable");

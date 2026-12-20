@@ -49,6 +49,7 @@ import {
 } from "../state/openclaw-state-db-readonly.js";
 import { inspectUserChannelIdentityLinkInDatabase } from "../state/user-channel-identities.js";
 import type { UserChannelIdentity } from "../state/user-profiles.types.js";
+import { inspectConversationCapacity } from "./doctor-conversation-capacity.js";
 import { inspectConversationPublications } from "./doctor-conversation-publications.js";
 
 const CHECK_ID = "core/doctor/conversation-branches";
@@ -100,6 +101,7 @@ type FindingCode = keyof typeof findingsByCode;
 type SubjectGroup = { identity: UserChannelIdentity; references: number; sessions: Set<string> };
 type BranchScan = {
   publications: HealthFinding[];
+  capacity: HealthFinding[];
   counts: Map<FindingCode, number>;
   affectedSessions: Map<FindingCode, Set<string>>;
   inventory?: {
@@ -193,6 +195,7 @@ function scanAgent(
   signal?: AbortSignal,
 ): BranchScan {
   const scan: BranchScan = {
+    capacity: [],
     publications: inspectConversationPublications(database, agentId, CHECK_ID, signal),
     counts: new Map(),
     affectedSessions: new Map(),
@@ -274,6 +277,18 @@ function scanAgent(
   if (coldRoot || sessionTranscriptIndexNeedsReconcile(database.db, sessionId)) {
     count("inspection-unavailable");
     return scan;
+  }
+  try {
+    scan.capacity = inspectConversationCapacity(database, agentId, validRoot, CHECK_ID, signal);
+  } catch {
+    signal?.throwIfAborted();
+    scan.capacity.push({
+      checkId: CHECK_ID,
+      target: agentId,
+      severity: "info",
+      errorCode: "root-capacity-unavailable",
+      message: "Preparation capacity could not be inspected.",
+    });
   }
   // Read only the current root's known reports. The native payload reader also decodes compressed rows.
   const reportRows = db
@@ -477,7 +492,7 @@ export async function detectConversationBranchFindings(params: {
           );
           if (read.found) {
             scans.set(agentId, read.value);
-            findings.push(...read.value.publications);
+            findings.push(...read.value.publications, ...read.value.capacity);
             const inventory = read.value.inventory;
             if (
               inventory &&
@@ -490,7 +505,7 @@ export async function detectConversationBranchFindings(params: {
                 severity: "info",
                 target: agentId,
                 errorCode: "root-selection",
-                message: `Root candidates before audience and checkpoint filtering: ${inventory.selectedReferences}. Valid retirement reports: ${inventory.retirementReports}. Intact audience checkpoint chains: ${inventory.validCheckpointHeads}.`,
+                message: `Root candidates before audience and checkpoint filtering: ${inventory.selectedReferences}. Valid retirement reports: ${inventory.retirementReports}. Intact audience checkpoint chains: ${inventory.validCheckpointHeads}.${read.value.capacity.length ? "" : " No unexpired preparation sample for this root."}`,
                 details: inventory,
               });
             }

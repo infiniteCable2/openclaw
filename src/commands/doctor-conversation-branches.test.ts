@@ -9,16 +9,24 @@ import {
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
 import { recordSessionParticipant } from "../config/sessions/session-accessor.sqlite-participants.native.js";
 import { readActiveTranscriptEntryAnchorInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-anchor.js";
+import { readTranscriptContextVersionInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-state.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { resolveAgentConversationRootSessionKey } from "../config/sessions/session-conversation-root-key.js";
 import { createSessionTranscriptHeader } from "../config/sessions/transcript-header.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import {
+  preparationRootDigest,
+  preparationVersionDigest,
+  CONVERSATION_CAPACITY_SCOPE,
+} from "../state/conversation-preparation-capacity.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { loadConversationCacheOperations } from "../state/openclaw-agent-execution-conversation-cache.worker.js";
+import type { AgentWorkerOperationContext } from "../state/openclaw-agent-operation-context.js";
 import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -292,6 +300,87 @@ it("reports branch integrity separately from exact channel profile links and lea
         "source-identity-unconfirmed",
       );
       expect(database.db.isOpen).toBe(true);
+      const samples = async () =>
+        (await check()).filter((item) => item.errorCode === "root-preparation-capacity");
+      expect(await samples()).toEqual([]);
+      const worker = await loadConversationCacheOperations();
+      const context: AgentWorkerOperationContext = {
+        open: () => database,
+        options: { ...options, path: database.path },
+        admit() {},
+        writeTransaction: (_label, _owner, write) =>
+          runOpenClawAgentWriteTransaction(write, options),
+      };
+      const measure = (key: string, projectedBytes: number, cachedBytes: number) => {
+        const version = readTranscriptContextVersionInTransaction(database, root.sessionId);
+        return worker["conversation.cache.replace"](
+          {
+            key,
+            body: "private-sample-payload",
+            capacity: {
+              root: preparationRootDigest(agentId, root),
+              version: preparationVersionDigest(version),
+              activeReferences: 2,
+              preparedReferences: 1,
+              projectedBytes,
+              cachedReferences: 1,
+              cachedBytes,
+              limitBytes: 1000,
+            },
+          },
+          context,
+        );
+      };
+      const a = "private-audience-a";
+      expect(measure(a, 123, 700)).toBe(true);
+      const [firstSample] = await samples();
+      expect(firstSample?.details).toMatchObject({
+        sameVersion: true,
+        utilizationPercent: 70,
+        remainingBytes: 300,
+      });
+      expect(firstSample?.details).not.toHaveProperty("projectedBytesDelta");
+      expect(measure("private-audience-b", 200, 200)).toBe(true);
+      expect(measure(a, 153, 920)).toBe(true);
+      const report = await samples();
+      expect(report).toHaveLength(2);
+      const high = report.find((item) => item.severity === "warning");
+      expect(high?.details).toMatchObject({
+        sameVersion: true,
+        utilizationPercent: 92,
+        remainingBytes: 80,
+        projectedBytesDelta: 30,
+        activeReferencesDelta: 0,
+        activeReferences: 2,
+        preparedReferences: 1,
+      });
+      expect(JSON.stringify(report)).not.toMatch(/private-|root-instance|@sample/);
+      expect(worker["conversation.cache.read"]({ key: a }, context)).toBe("private-sample-payload");
+      replaceRoot(rootEvents);
+      expect((await samples()).map((item) => [item.details?.sameVersion, item.severity])).toEqual([
+        [false, "info"],
+        [false, "info"],
+      ]);
+      runOpenClawAgentWriteTransaction(({ db }) => {
+        const sql = getNodeSqliteKysely<Pick<DB, "cache_entries">>(db);
+        const update = () => sql.updateTable("cache_entries");
+        executeSqliteQuerySync(
+          db,
+          update()
+            .set({ expires_at: 0 })
+            .where("scope", "=", CONVERSATION_CAPACITY_SCOPE)
+            .where("key", "=", a),
+        );
+        executeSqliteQuerySync(
+          db,
+          update()
+            .set({ value_json: "not-json" })
+            .where("scope", "=", CONVERSATION_CAPACITY_SCOPE)
+            .where("key", "!=", a),
+        );
+      }, options);
+      expect(await samples()).toEqual([]);
+      expect(worker["conversation.cache.read"]({ key: a }, context)).toBe("private-sample-payload");
     },
   );
 }, 60_000);

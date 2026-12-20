@@ -11,6 +11,7 @@ import type {
   PreparedPersonalConversationContributionGroup,
   RetainedLegacyConversationSourceDenial,
 } from "../../gateway/session-transcript-personal-read.js";
+import { CONVERSATION_PREPARATION_BYTES } from "../../state/conversation-preparation-capacity.js";
 import type { PreparedRecipientConversationCheckpoint } from "./conversation-knowledge-checkpoint-recipient.js";
 import {
   admissionKey,
@@ -36,7 +37,7 @@ export type {
 export function createConversationKnowledgeSourceCache<
   Admission extends Pick<PreparedPersonalConversationAdmission, "byteLength" | "release"> =
     PreparedPersonalConversationAdmission,
->(maxBytes = 4 * 1024 * 1024) {
+>(maxBytes = CONVERSATION_PREPARATION_BYTES) {
   const entries = new Map<
     string,
     { value: SessionTranscriptModelContext; bytes: number; contributionId: string }

@@ -32,6 +32,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ConversationPrivateAudience } from "../../sessions/conversation-private-audience.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import {
+  CONVERSATION_PREPARATION_BYTES,
+  preparationRootDigest,
+  preparationVersionDigest,
+} from "../../state/conversation-preparation-capacity.js";
 import { createConversationKnowledgeCheckpointFrameSlot } from "./conversation-knowledge-checkpoint-frame.js";
 import type { ConversationKnowledgeCheckpointModel } from "./conversation-knowledge-checkpoint-model.js";
 import type {
@@ -450,7 +455,7 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
           return await retainFrame(new Map());
         }
         const maxTailBytes = Math.min(
-          4 * 1024 * 1024,
+          CONVERSATION_PREPARATION_BYTES,
           planning && configSnapshotsMatch(planning.config, config)
             ? planning.value.budget.contextTokenBudget * 32
             : Number.POSITIVE_INFINITY,
@@ -542,7 +547,27 @@ function createRootOwner(initial: Registration, audienceKey: string, dispose: ()
         // Persist after publication. A missed suffix is hydrated normally at restart.
         if (retained && sourceReads && (!lastSavedAt || Date.now() - lastSavedAt >= 60_000)) {
           lastSavedAt = Date.now();
-          await saveRootPackets(scope, selectedContributions.values());
+          // Capture the same audience and source version as the published frame, never the text.
+          const version = preparedSources.frameRootVersion;
+          await saveRootPackets(
+            scope,
+            selectedContributions.values(),
+            version
+              ? {
+                  root: preparationRootDigest(broker.branch.agentId, broker.branch.root),
+                  version: preparationVersionDigest(version),
+                  activeReferences: remaining.length,
+                  preparedReferences: selectedContributions.size,
+                  projectedBytes: contributions.reduce(
+                    (sum, item) => sum + Buffer.byteLength(item.text),
+                    0,
+                  ),
+                  cachedReferences: tail.size,
+                  cachedBytes: tail.byteLength,
+                  limitBytes: maxTailBytes,
+                }
+              : undefined,
+          );
         }
         if (log.isEnabled("debug")) {
           log.debug("Related-history root preparation pass", {

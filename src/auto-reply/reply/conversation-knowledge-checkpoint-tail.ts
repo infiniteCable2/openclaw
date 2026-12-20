@@ -52,6 +52,9 @@ export function createConversationKnowledgeCheckpointTail() {
     changed() {
       revision++;
     },
+    get byteLength() {
+      return bytes;
+    },
     get size() {
       return entries.size;
     },
