@@ -419,14 +419,17 @@ function scanAgent(
       }
       continue;
     }
-    if (
+    const needsProof =
       !reference.privateAudience &&
-      !reference.readRange &&
-      conversationKnowledgeLegacySourceNeedsPrivateProof(facts.current)
-    ) {
+      conversationKnowledgeLegacySourceNeedsPrivateProof(facts.current);
+    if (needsProof && !reference.readRange) {
       count("source-audience-unavailable", source.sessionId);
     }
-    const participant = reference.privateAudience?.participant;
+    const participant =
+      reference.privateAudience?.participant ??
+      (needsProof || facts.current.incognito
+        ? undefined
+        : facts.current.participants?.[0]?.identity);
     const identity = participant && resolveSessionChannelParticipant(facts.current, participant);
     if (identity) {
       const subject = JSON.stringify(identity);

@@ -108,10 +108,6 @@ it("reports branch integrity separately from exact channel profile links and lea
           },
         },
       );
-      recordSessionParticipant(
-        { ...source, env },
-        { identity: { type: "profile", id: GATEWAY_OWNER_PROFILE_ID }, promptedAt: 1 },
-      );
       const anchors = runOpenClawAgentWriteTransaction((owner) => {
         const timestamp = new Date(1).toISOString();
         replaceSqliteTranscriptEventsInTransaction(owner, source, [
@@ -226,6 +222,25 @@ it("reports branch integrity separately from exact channel profile links and lea
       );
       const profile = ensureProfileForEmail("sample@example.test", { env });
       linkUserChannelIdentity(profile.id, { ...identity, accountId: "other-account" }, { env });
+      const legacy = { ...receipt, privateAudience: undefined };
+      replaceRoot([rootEvents[0]!, custom("legacy", null, legacy)]);
+      recordSessionParticipant({ ...source, env }, { identity: participant, promptedAt: 1 });
+      const legacyFindings = await check();
+      expect(legacyFindings).toContainEqual(
+        expect.objectContaining({
+          errorCode: "channel-identity-unlinked",
+          details: { references: 1, sourceSessions: 1, identityGroups: 1, referencesPerGroup: [1] },
+        }),
+      );
+      expect(JSON.stringify(legacyFindings)).not.toMatch(/@sample|sample-account/);
+      replaceRoot(rootEvents);
+      expect(
+        (await check()).find((f) => f.errorCode === "channel-identity-unlinked")?.details,
+      ).toMatchObject({ references: 3, identityGroups: 1, referencesPerGroup: [3] });
+      recordSessionParticipant(
+        { ...source, env },
+        { identity: { type: "profile", id: GATEWAY_OWNER_PROFILE_ID }, promptedAt: 2 },
+      );
       const before = await check();
       expect(before).toEqual(
         expect.arrayContaining([
