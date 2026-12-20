@@ -18,6 +18,72 @@ describe("MatrixRTC leave completion ownership", () => {
     vi.useRealTimers();
   });
 
+  it("leaves on caller departure and admits a redial in the same SDK session after media stops", async () => {
+    const h = createHarness("matrix_2_0");
+    const drain = Promise.withResolvers<void>();
+    try {
+      h.setRoomKnown(true);
+      h.session.memberships = [h.remoteMembership];
+      h.managerEmitter.emit("session_started", roomId, h.session);
+      await flushPromises();
+      const engine = await mocks.startMeetingAgentRealtimeEngine.mock.results[0]!.value;
+      engine.stop.mockImplementationOnce(() => drain.promise);
+      h.session.memberships = [];
+      h.emitter.emit(MatrixRTCSessionEvent.MembershipsChanged);
+      await flushPromises();
+      expect(h.session.leave).toHaveBeenCalledOnce();
+      expect(engine.stop).toHaveBeenCalledOnce();
+      h.remoteMembership.memberId = "new-member";
+      h.session.memberships = [h.remoteMembership];
+      h.emitter.emit(MatrixRTCSessionEvent.MembershipsChanged);
+      h.managerEmitter.emit("session_started", roomId, h.session);
+      await flushPromises();
+      expect(h.session.join).toHaveBeenCalledOnce();
+      drain.resolve();
+      await flushPromises();
+      expect(h.session.join).toHaveBeenCalledTimes(2);
+      expect(mocks.startMeetingAgentRealtimeEngine).toHaveBeenCalledTimes(2);
+      expect(h.session.leave).toHaveBeenCalledOnce();
+    } finally {
+      drain.resolve();
+      await h.controller.stop({ waitForCleanup: true });
+    }
+  });
+
+  it("leaves a regular call only on the matching speech session close", async () => {
+    const h = createHarness("compatibility");
+    try {
+      h.setRoomKnown(true);
+      h.session.memberships = [h.remoteMembership];
+      h.managerEmitter.emit("session_started", roomId, h.session);
+      await flushPromises();
+      const engine = mocks.startMeetingAgentRealtimeEngine.mock.calls[0]![0];
+      const close = (sessionId: string) =>
+        engine.onTalkEvent?.({
+          type: "session.closed",
+          sessionId,
+          id: "event",
+          seq: 1,
+          timestamp: "2026-01-01T00:00:00Z",
+          mode: "stt-tts",
+          transport: "gateway-relay",
+          brain: "agent-consult",
+          payload: { sessionId },
+        });
+      close("previous");
+      await flushPromises();
+      expect(h.session.leave).not.toHaveBeenCalled();
+      close(engine.meetingSessionId);
+      await flushPromises();
+      expect(h.session.leave).toHaveBeenCalledOnce();
+      h.emitter.emit(MatrixRTCSessionEvent.MembershipsChanged);
+      await flushPromises();
+      expect(h.session.join).toHaveBeenCalledOnce();
+    } finally {
+      await h.controller.stop();
+    }
+  });
+
   it("bounds stop callers while retaining one leave and the full lifecycle drain", async () => {
     const harness = createHarness("matrix_2_0");
     harness.setRoomKnown(true);

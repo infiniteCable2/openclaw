@@ -108,6 +108,7 @@ export function registerMatrixRtcController(params: {
 }) {
   const calls = new Map<string, ActiveCall>();
   const failedRemoteMemberships = new Map<string, string>();
+  const closedCallers = new WeakMap<MatrixRTCSession, string>();
   const incomingKeys = new Map<string, MatrixRtcIncomingMediaKey[]>();
   const incomingKeyConsumers = new Map<string, (key: MatrixRtcIncomingMediaKey) => void>();
   const observedSessions = new Map<string, { session: MatrixRTCSession; dispose: () => void }>();
@@ -161,6 +162,9 @@ export function registerMatrixRtcController(params: {
         // A later end/stop request retries only the still-held cleanup resources.
         if (released && calls.get(roomId) === call) {
           calls.delete(roomId);
+          if (call.callerDeparted && call.session.memberships.length) {
+            beginCall(roomId, call.session);
+          }
         }
         return released;
       })
@@ -184,15 +188,15 @@ export function registerMatrixRtcController(params: {
     if (!admission) {
       return;
     }
-    const remoteIncarnations = session.memberships
-      .filter((membership) => membership.userId === admission.userId)
-      .map(membershipIncarnation);
-    if (remoteIncarnations.length !== 1) {
+    const [caller, extra] = session.memberships.filter(
+      (membership) => membership.userId === admission.userId,
+    );
+    if (!caller || extra || closedCallers.get(session) === matrixRtcMembershipIdentity(caller)) {
       return;
     }
     const failedRemoteMembership = failedRemoteMemberships.get(roomId);
     if (failedRemoteMembership) {
-      if (remoteIncarnations.includes(failedRemoteMembership)) {
+      if (membershipIncarnation(caller) === failedRemoteMembership) {
         return;
       }
       failedRemoteMemberships.delete(roomId);
@@ -620,6 +624,19 @@ export function registerMatrixRtcController(params: {
           connectionPresentation: bindings.connectionPresentation,
           connectionPreparation: bindings.connectionPreparation,
           ...assistantReadiness?.speechCallbacks,
+          onTalkEvent(event) {
+            if (
+              event.type === "session.closed" &&
+              event.sessionId === meetingSessionId &&
+              !call.stopping
+            ) {
+              closedCallers.set(session, remoteIdentity);
+              if (!assistantReadiness) {
+                void endCall(roomId, call);
+              }
+            }
+            assistantReadiness?.speechCallbacks.onTalkEvent(event);
+          },
           onSession: (engine) => {
             call.engine = engine;
             call.transport = undefined;
@@ -665,10 +682,16 @@ export function registerMatrixRtcController(params: {
       ) {
         return;
       }
-      if (session.memberships.length > 0) {
+      const admission = findMatrixRtcAdmission(params.config, roomId);
+      if (session.memberships.some((membership) => membership.userId === admission?.userId)) {
         params.logger.warn("matrix rtc: admitted room membership active");
         beginCall(roomId, session);
       } else {
+        closedCallers.delete(session);
+        const call = calls.get(roomId);
+        if (call?.session === session) {
+          call.callerDeparted = true;
+        }
         failedRemoteMemberships.delete(roomId);
         params.logger.warn("matrix rtc: admitted room membership empty");
         void endCall(roomId);

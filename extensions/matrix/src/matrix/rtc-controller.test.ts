@@ -177,7 +177,7 @@ describe("registerMatrixRtcController", () => {
         harness.managerEmitter.emit("session_started", roomId, replacement);
         await flushPromises();
         expect(engine.stop).toHaveBeenCalledOnce();
-        expect(leave).toHaveBeenCalledTimes(phase === "engine-stop" ? 0 : 1);
+        expect(leave).toHaveBeenCalledOnce();
         expect(preparation.release).not.toHaveBeenCalled();
         expect(mocks.prepareMeetingAgentRealtimeEngine).toHaveBeenCalledOnce();
         expect(mocks.startMeetingAgentRealtimeEngine).toHaveBeenCalledOnce();
@@ -405,6 +405,7 @@ describe("registerMatrixRtcController", () => {
     mocks.prepareMeetingAgentRealtimeEngine.mockResolvedValueOnce({ release });
     const transport = {
       sendKey: vi.fn(),
+      setAudioOutputAvailable: vi.fn(async (_available: boolean) => {}),
       stop: vi.fn(async () => undefined),
       dispose: vi.fn(async () => undefined),
     };
@@ -416,6 +417,7 @@ describe("registerMatrixRtcController", () => {
     expect(mocks.createMatrixRtcMediaTransport).toHaveBeenCalledOnce();
     harness.managerEmitter.emit("session_ended", roomId, harness.session);
     await flushPromises();
+    expect(harness.session.leave).toHaveBeenCalledOnce();
     expect(release).not.toHaveBeenCalled();
     pending.resolve(transport);
     await harness.controller.stop();
@@ -455,6 +457,7 @@ describe("registerMatrixRtcController", () => {
     mocks.createMatrixRtcMediaTransport.mockReturnValueOnce(pending.promise);
     const transport = {
       sendKey: vi.fn(),
+      setAudioOutputAvailable: vi.fn(async (_available: boolean) => {}),
       stop: vi.fn(async () => undefined),
       dispose: vi.fn(async () => undefined),
     };

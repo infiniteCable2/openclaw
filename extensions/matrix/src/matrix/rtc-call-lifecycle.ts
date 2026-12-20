@@ -27,6 +27,7 @@ export type ActiveCall = {
   session: MatrixRTCSession;
   joined: boolean;
   stopping: boolean;
+  callerDeparted?: boolean;
   startup?: Promise<void>;
   connectionPreparation?: { cancel(): void; close(): Promise<void> };
   stopPromise?: Promise<boolean>;
@@ -88,9 +89,26 @@ export async function waitForCallCleanup(
   }
 }
 
+async function leaveMembership(call: ActiveCall) {
+  if (!call.joined) {
+    return;
+  }
+  call.leavePromise ??= call.session.leave();
+  if (!(await call.leavePromise)) {
+    throw new Error("MatrixRTC membership leave was not confirmed");
+  }
+  call.joined = false;
+}
+
 export async function stopCall(call: ActiveCall): Promise<void> {
   call.abort.abort();
   call.connectionPreparation?.cancel();
+  const membership = Promise.resolve()
+    .then(() => leaveMembership(call))
+    .then(
+      () => [],
+      (error: unknown) => [error],
+    );
   // Startup owns every handle until it settles, even after cancellation. Only
   // then can cleanup dispose a late transport or the engine that adopted it.
   await call.startup;
@@ -122,20 +140,7 @@ export async function stopCall(call: ActiveCall): Promise<void> {
     errors.push(error);
   }
   await preparationClosed;
-  try {
-    if (call.joined) {
-      // SDK leave deactivates participation immediately. Its timeout resolves
-      // false permanently even while removal continues; retain the original
-      // operation and bound only callers waiting for controller cleanup.
-      call.leavePromise ??= call.session.leave();
-      if (!(await call.leavePromise)) {
-        throw new Error("MatrixRTC membership leave was not confirmed");
-      }
-      call.joined = false;
-    }
-  } catch (error) {
-    errors.push(error);
-  }
+  errors.push(...(await membership));
   // Readiness holds cannot unload a provider while accepted output is still
   // draining or its transport teardown remains unconfirmed.
   try {
