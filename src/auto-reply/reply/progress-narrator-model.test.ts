@@ -96,7 +96,10 @@ it("keeps a failed explicit Matrix utility request on its one approved provider 
       "example_owner",
     ),
   ).toBeUndefined();
-  expect(cfg.agents?.entries?.example_owner?.utilityModel).toEqual({ primary: pinned, fallbacks: [] });
+  expect(cfg.agents?.entries?.example_owner?.utilityModel).toEqual({
+    primary: pinned,
+    fallbacks: [],
+  });
   const selected = await prepareNarrationModel({ cfg, agentId: "example_owner", pinned });
   expect(selected).toMatchObject({ provider: "ollama-cloud", model: "gpt-oss:20b" });
   complete.mockRejectedValue(new FailoverError("Unavailable", { reason: "server_error" }));
@@ -111,7 +114,11 @@ it("keeps a failed explicit Matrix utility request on its one approved provider 
   expect(original).toEqual(before);
   expect(complete).toHaveBeenCalledOnce();
   expect(complete).toHaveBeenCalledWith(
-    expect.objectContaining({ agentId: "example_owner", provider: "ollama-cloud", model: "gpt-oss:20b" }),
+    expect.objectContaining({
+      agentId: "example_owner",
+      provider: "ollama-cloud",
+      model: "gpt-oss:20b",
+    }),
   );
 });
 
