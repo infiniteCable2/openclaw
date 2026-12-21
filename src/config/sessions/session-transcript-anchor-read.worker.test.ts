@@ -42,6 +42,7 @@ import {
 import { readSessionTranscriptHydrationRequest } from "./session-transcript-hydration-read.worker.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
 import { historyLane, sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { MAX_SESSION_ROW_FACTS_KEYS } from "./session-transcript-worker.types.js";
 import { withOwnedSessionTranscriptWrites } from "./transcript-write-context.js";
 
 const events = [
@@ -781,7 +782,11 @@ it("shares one native navigation read across cached prefixes without sharing the
     read([first, afterControl, { ...afterControl, generation: "wrong" }]).contextPrefixMatches,
   ).toEqual([false, true, false]);
   expect(statements.counts.navigation - before).toBe(1);
-  expect(() => read(Array.from({ length: 65 }, () => afterControl))).toThrow("at most 64 facts");
+  const boundary = Array.from({ length: MAX_SESSION_ROW_FACTS_KEYS }, () => version());
+  expect(read(boundary).contextPrefixMatches).toEqual(boundary.map(() => true));
+  expect(() => read([...boundary, afterControl])).toThrow(
+    `at most ${MAX_SESSION_ROW_FACTS_KEYS} facts`,
+  );
   await replaceTranscriptEvents(scope, events);
   expect(read(versions).contextPrefixMatches).toEqual([false, false]);
 });

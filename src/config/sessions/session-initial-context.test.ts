@@ -245,6 +245,39 @@ describe("native reply initial context", () => {
     },
   );
 
+  it.each([false, true])(
+    "revalidates every distinct donor prefix in the same transaction (stale: %s)",
+    async (stale) => {
+      await withProjectedContext(async ({ donor, target, context, commit }) => {
+        const claim = context.projection.claims[0]!;
+        const version = claim.version;
+        await appendTranscriptMessage(donor, {
+          message: { role: "user", content: "Later append" },
+        });
+        const extra = {
+          ...claim,
+          version: {
+            ...version,
+            updatedAt: (version.updatedAt ?? 0) + 1,
+            ...(stale ? { generation: "foreign" } : {}),
+          },
+        };
+        const pending = commit({
+          initialContext: {
+            ...context,
+            projection: { ...context.projection, claims: [claim, extra, claim] },
+          },
+        });
+        if (stale) {
+          await expect(pending).rejects.toThrow();
+          expect(loadSessionEntry(target)).toBeUndefined();
+        } else {
+          expect((await pending).ok).toBe(true);
+          expect(await loadTranscriptEvents(target)).toEqual(context.events);
+        }
+      });
+    },
+  );
   it("copies only the prepared root prefix while a later root append remains a delta", async () => {
     await withProjectedContext(async ({ source, target, context, commit }) => {
       expect(

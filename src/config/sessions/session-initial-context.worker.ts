@@ -20,6 +20,7 @@ import {
   MAX_COMMITTED_INITIAL_PROGRESS_BYTES,
   type CommittedConversationInitialProgress,
 } from "./conversation-knowledge-initial-progress.js";
+import { readSessionTranscriptPrefixMatchesInDatabase } from "./session-accessor.sqlite-context-validation.js";
 import { readExactSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import { validateSessionTranscriptContextInDatabase } from "./session-accessor.sqlite-model-context.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
@@ -32,6 +33,7 @@ import {
   type PreparedInitialSessionContext,
   type PreparedProjectedInitialSessionContext,
 } from "./session-initial-context.js";
+import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
@@ -88,7 +90,8 @@ function assertInitialRootProjection(
   ) {
     throw new Error("Initial root projection changed its canonical observation carriers.");
   }
-  const validatedPrefixes = new Set<string>();
+  type Version = (typeof projection.claims)[number]["version"];
+  const prefixes = new Map<string, Map<string, Version>>();
   const validatedDonors = new Set<string>();
   for (const claim of projection.claims) {
     assertCapturedSessionEntryReadSource(claim.predicate.source, database);
@@ -110,16 +113,13 @@ function assertInitialRootProjection(
     };
     // Range anchors and the captured prefix are independent: an unchanged old
     // anchor alone must not admit a source reset or navigation after preparation.
-    const prefix = JSON.stringify([scope.sessionKey, scope.sessionId, claim.version]);
-    if (!validatedPrefixes.has(prefix)) {
-      validateSessionTranscriptContextInDatabase(
-        database,
-        scope,
-        { version: claim.version },
-        "prefix",
-      );
-      validatedPrefixes.add(prefix);
+    let versions = prefixes.get(scope.sessionId);
+    if (!versions) {
+      versions = new Map();
+      prefixes.set(scope.sessionId, versions);
     }
+    const { generation, rawSeq, updatedAt } = claim.version;
+    versions.set(JSON.stringify([generation, rawSeq, updatedAt]), claim.version);
     if (claim.through && context.kind !== "prepared-root-projection") {
       validateSessionTranscriptContextInDatabase(database, scope, {
         through: claim.through,
@@ -127,6 +127,16 @@ function assertInitialRootProjection(
       });
     } else if (!claim.through && claim.from) {
       throw new Error("Initial root projection donor range has no completed endpoint.");
+    }
+  }
+  // Only navigation is shared, scoped to one physical transcript in this
+  // transaction. Every source, range and distinct prefix must still pass.
+  for (const [sessionId, versions] of prefixes) {
+    const matches = readSessionTranscriptPrefixMatchesInDatabase(database, sessionId, [
+      ...versions.values(),
+    ]);
+    if (matches.includes(false)) {
+      throw new SessionTranscriptReadFenceError("Session transcript changed during context read");
     }
   }
   const packetIds = new Set<string>();
