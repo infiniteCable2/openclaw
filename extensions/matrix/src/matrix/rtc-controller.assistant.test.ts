@@ -840,3 +840,107 @@ it.each(["call", "assistant-voice"] as const)(
     }
   },
 );
+
+it("sends negotiated cumulative previews and final fences only to the current device", async () => {
+  const h = assistantHarness("matrix_2_0", true, { verifyInitialRemoteKey: true });
+  h.remoteMembership.applicationData = {
+    [MATRIX_RTC_CONVERSATION_KEY]: {
+      ...request,
+      captions: true,
+      talk_events: true,
+      input_preview: true,
+    },
+  };
+  try {
+    h.start();
+    await flushPromises();
+    const e = mocks.startMeetingAgentRealtimeEngine.mock.calls[0]![0];
+    expect(e.wantsInputPreview?.()).toBe(false);
+    await h.ready();
+    expect(e.wantsInputPreview?.()).toBe(true);
+    expect(
+      h.session.updateApplicationData.mock.calls[0]?.[0][MATRIX_RTC_CONVERSATION_KEY],
+    ).toMatchObject({ input_preview: true, talk_session_id: e.meetingSessionId });
+    const u = { utteranceId: "u1" };
+    e.onInputPreview?.({ ...u, inputRev: 1, text: "fünf" });
+    e.onInputPreview?.({ ...u, inputRev: 2, text: "fünfzehn" });
+    e.onSpeechCaption?.({ ...u, inputRev: 3, text: "fünfzehn Grad", role: "user" });
+    e.onInputPreview?.({ utteranceId: "u2", inputRev: 4 });
+    await flushPromises();
+    const calls = h.sdkClient.encryptAndSendToDevice.mock.calls;
+    expect(calls.map(([type, , data]) => [type, data])).toMatchObject([
+      [
+        "io.openclaw.conversation.input_preview",
+        { session_id: e.meetingSessionId, state: "partial", rev: 1, text: "fünf" },
+      ],
+      ["io.openclaw.conversation.input_preview", { state: "partial", rev: 2, text: "fünfzehn" }],
+      [
+        "io.openclaw.conversation.caption",
+        {
+          session_id: e.meetingSessionId,
+          utterance_id: "u1",
+          seq: 1,
+          input_rev: 3,
+          text: "fünfzehn Grad",
+        },
+      ],
+      ["io.openclaw.conversation.input_preview", { state: "clear", rev: 4, utterance_id: "u2" }],
+    ]);
+    expect(calls[3]?.[2]).not.toHaveProperty("text");
+    h.remoteMembership.applicationData = {
+      [MATRIX_RTC_CONVERSATION_KEY]: { ...request, captions: true, talk_events: true },
+    };
+    e.onInputPreview?.({ ...u, inputRev: 5, text: "late" });
+    await flushPromises();
+    expect(calls).toHaveLength(4);
+  } finally {
+    await h.controller.stop();
+  }
+});
+
+it("retries a failed activity admission once without waiting for another transition", async () => {
+  const h = assistantHarness();
+  h.remoteMembership.applicationData = {
+    [MATRIX_RTC_CONVERSATION_KEY]: { ...request, captions: true, talk_events: true },
+  };
+  try {
+    h.start();
+    await flushPromises();
+    await h.ready();
+    vi.useFakeTimers();
+    h.sdkClient.encryptAndSendToDevice.mockRejectedValueOnce(new Error("busy"));
+    h.event("session.activity");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(h.sdkClient.encryptAndSendToDevice).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+    await h.controller.stop();
+  }
+});
+
+it("declines the preview offer for an unverified caller device", async () => {
+  const h = assistantHarness();
+  h.remoteMembership.applicationData = {
+    [MATRIX_RTC_CONVERSATION_KEY]: {
+      ...request,
+      captions: true,
+      talk_events: true,
+      input_preview: true,
+    },
+  };
+  try {
+    h.start();
+    await flushPromises();
+    await h.ready();
+    const e = mocks.startMeetingAgentRealtimeEngine.mock.calls[0]![0];
+    expect(e.wantsInputPreview?.()).toBe(false);
+    expect(
+      h.session.updateApplicationData.mock.calls[0]?.[0][MATRIX_RTC_CONVERSATION_KEY],
+    ).not.toHaveProperty("input_preview");
+    e.onInputPreview?.({ utteranceId: "u1", inputRev: 1, text: "blocked" });
+    await flushPromises();
+    expect(h.sdkClient.encryptAndSendToDevice).not.toHaveBeenCalled();
+  } finally {
+    await h.controller.stop();
+  }
+});

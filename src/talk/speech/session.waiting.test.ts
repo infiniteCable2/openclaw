@@ -18,6 +18,7 @@ vi.mock("./waiting-audio.js", async (importOriginal) => ({
 }));
 
 async function setup(options?: {
+  onInputPreview?: (event: { utteranceId: string; inputRev: number; text?: string }) => void;
   initialGreeting?: { text: string; audio: Buffer };
   remoteReady?: Promise<void>;
   fullDuplexEchoWindow?: boolean;
@@ -94,6 +95,8 @@ async function setup(options?: {
     providers: [provider],
     consultAgent,
     nativeInput: options?.nativeInput,
+    onInputPreview: options?.onInputPreview,
+    wantsInputPreview: () => true,
     onSpeechCaption,
   });
   const playback = vi.mocked(createSpeechWaitingAudioPlayback).mock.results.at(-1)!.value;
@@ -135,6 +138,43 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("speech-confirmed waiting audio", () => {
+  it("replaces partials without admitting turns and retires a rejected preview", async () => {
+    const preview = vi.fn();
+    const f = await setup({ onInputPreview: preview });
+    try {
+      const c = f.callbacks;
+      const u = { utteranceId: "u1" };
+      c.onSpeechActivity?.({ ...u, state: "candidate" });
+      c.onPartial?.("fünf", u);
+      c.onPartial?.("fünfzehn", u);
+      c.onPartial?.("fünfzehn", u);
+      expect(preview).toHaveBeenCalledTimes(2);
+      expect(f.consultAgent).not.toHaveBeenCalled();
+      expect(f.onSpeechCaption).not.toHaveBeenCalled();
+      f.process("u1", "started");
+      c.onTranscript?.("fünfzehn Grad", u);
+      f.process("u1", "transcribed");
+      c.onPartial?.("late", u);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.consultAgent).toHaveBeenCalledOnce();
+      expect(f.onSpeechCaption).toHaveBeenCalledExactlyOnceWith({
+        ...u,
+        role: "user",
+        text: "fünfzehn Grad",
+        inputRev: 3,
+      });
+      const next = { utteranceId: "u2" };
+      c.onSpeechActivity?.({ ...next, state: "candidate" });
+      c.onPartial?.("und", next);
+      c.onSpeechActivity?.({ ...next, state: "rejected" });
+      c.onPartial?.("old", next);
+      expect(preview).toHaveBeenCalledTimes(4);
+      expect(preview).toHaveBeenLastCalledWith({ ...next, inputRev: 5 });
+    } finally {
+      await f.close();
+    }
+  });
+
   it("keeps raw controls denied while native STT owns the existing synthesis queue", async () => {
     const admitted = createDeferred<SpeechNativeInputParams>();
     const completed = createDeferred<import("../conversation-reply.js").ConversationReplyResult>();

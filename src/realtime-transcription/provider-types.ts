@@ -20,7 +20,9 @@ export type RealtimeTranscriptionProviderPreparation = {
 /** Callback hooks emitted by realtime transcription sessions. */
 export type RealtimeTranscriptionSessionCallbacks = {
   assertCurrent?: () => void;
-  onPartial?: (partial: string) => void;
+  /** Opt-in for bounded, speculative local decoding. Ordinary partial delivery is unchanged. */
+  wantsInputPreview?: () => boolean;
+  onPartial?: (partial: string, context?: { utteranceId: string }) => void;
   onTranscript?: (transcript: string, context?: { utteranceId: string }) => void;
   onSpeechStart?: () => void;
   /**

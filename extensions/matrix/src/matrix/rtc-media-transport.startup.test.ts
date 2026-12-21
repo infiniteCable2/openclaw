@@ -48,7 +48,7 @@ describe("MatrixRTC media bridge startup", () => {
         command: path.join(tempDir, "bridge"),
         url: "wss://rtc.example.test",
         token: "test-token",
-        allowedRemoteIdentity: "caller",
+        allowedRemoteIdentities: ["caller"],
         initialKeys: [],
       }),
     ).rejects.toThrow(/aborted|failed to start/);

@@ -219,6 +219,7 @@ export const TalkSessionCreateParamsSchema = closedObject({
         Type.Literal("isolated-input"),
         Type.Literal("output-gate"),
         Type.Literal("activity-v1"),
+        Type.Literal("input-preview-v1"),
         Type.Literal("input-end"),
         Type.Literal("media-availability-v1"),
         Type.Literal("viewport-v1"),

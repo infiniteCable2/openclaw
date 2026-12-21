@@ -18,6 +18,59 @@ describe("registerMatrixRtcController", () => {
     vi.clearAllMocks();
   });
 
+  it.each(["compatibility", "matrix_2_0"] as const)(
+    "binds both backend aliases to the admitted %s member's encrypted key",
+    async (mode) => {
+      const h = createHarness(mode);
+      h.setRoomKnown(true);
+      Object.assign(h.remoteTransport, { url: h.remoteTransport.livekit_service_url });
+      const aliases = ["a".repeat(43), ownerId + ":OWNERDEVICE"];
+      h.remoteMembership.backendIdentities = aliases;
+      h.session.memberships = [h.remoteMembership];
+      h.managerEmitter.emit("session_started", roomId, h.session);
+      await flushPromises();
+      const transport = mocks.createMatrixRtcMediaTransport.mock.calls[0]![0];
+      expect(transport.allowedRemoteIdentities).toEqual(aliases);
+      const keys = aliases.map((id) =>
+        transport.initialKeys.find((k) => k.participantIdentity === id),
+      );
+      expect(keys[0]).toBeDefined();
+      expect(keys[1]?.key).toEqual(keys[0]?.key);
+      await h.controller.stop();
+    },
+  );
+
+  it("rejects a second authorization URL outside the pin", async () => {
+    const h = createHarness("compatibility");
+    h.setRoomKnown(true);
+    Object.assign(h.remoteTransport, { url: "https://other.invalid" });
+    h.session.memberships = [h.remoteMembership];
+    h.managerEmitter.emit("session_started", roomId, h.session);
+    await flushPromises();
+    expect(h.session.join).not.toHaveBeenCalled();
+    await h.controller.stop();
+  });
+
+  it("reconciles an immediate replacement in the same SDK session after leave", async () => {
+    const h = createHarness("matrix_2_0");
+    h.setRoomKnown(true);
+    h.session.memberships = [h.remoteMembership];
+    h.managerEmitter.emit("session_started", roomId, h.session);
+    await flushPromises();
+    const leaving = Promise.withResolvers<boolean>();
+    h.session.leave.mockImplementationOnce(() => leaving.promise);
+    h.remoteMembership.memberId = "next-member";
+    h.session.memberships = [h.remoteMembership];
+    h.emitter.emit(MatrixRTCSessionEvent.MembershipsChanged);
+    await flushPromises();
+    expect(h.session.leave).toHaveBeenCalledOnce();
+    expect(mocks.startMeetingAgentRealtimeEngine).toHaveBeenCalledOnce();
+    leaving.resolve(true);
+    await flushPromises();
+    expect(mocks.startMeetingAgentRealtimeEngine).toHaveBeenCalledTimes(2);
+    await h.controller.stop();
+  });
+
   it.each([undefined, false, true])(
     "uses only the admitted agent's central video opt-in (%s)",
     async (video) => {
@@ -153,7 +206,7 @@ describe("registerMatrixRtcController", () => {
         const remote = {
           ...harness.remoteMembership,
           memberId: "replacement-member",
-          rtcBackendIdentity: "replacement-remote-backend",
+          backendIdentities: ["replacement-remote-backend"],
         };
         const replacement = {
           ...harness.session,
@@ -212,7 +265,7 @@ describe("registerMatrixRtcController", () => {
     },
   );
 
-  it.each(["userId", "deviceId", "memberId", "rtcBackendIdentity"] as const)(
+  it.each(["userId", "deviceId", "memberId", "backendIdentities"] as const)(
     "ends the original call when the admitted membership changes %s",
     async (field) => {
       const harness = createHarness("matrix_2_0");
@@ -221,7 +274,12 @@ describe("registerMatrixRtcController", () => {
       harness.managerEmitter.emit("session_started", roomId, harness.session);
       await flushPromises();
       const engine = await mocks.startMeetingAgentRealtimeEngine.mock.results[0]!.value;
-      harness.session.memberships = [{ ...harness.remoteMembership, [field]: "changed-identity" }];
+      harness.session.memberships = [
+        {
+          ...harness.remoteMembership,
+          [field]: field === "backendIdentities" ? ["changed-identity"] : "changed-identity",
+        },
+      ];
       harness.emitter.emit(MatrixRTCSessionEvent.MembershipsChanged);
       await flushPromises();
       expect(engine.stop).toHaveBeenCalledOnce();

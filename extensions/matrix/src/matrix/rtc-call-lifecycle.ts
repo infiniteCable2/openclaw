@@ -26,8 +26,10 @@ export type ActiveCall = {
   transport?: MeetingRealtimeAudioTransport;
   session: MatrixRTCSession;
   joined: boolean;
+  localMember?: { userId: string; deviceId: string; memberId?: string; observed: boolean };
   stopping: boolean;
   callerDeparted?: boolean;
+  callerAttempt?: string;
   startup?: Promise<void>;
   connectionPreparation?: { cancel(): void; close(): Promise<void> };
   stopPromise?: Promise<boolean>;

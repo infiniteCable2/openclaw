@@ -47,7 +47,7 @@ type MatrixRtcInputSourceParams = {
   sourceSessionKey: string;
   /** Final native conversation target, selected before any original input is admitted. */
   dispatchSessionKey: string;
-  remoteMembership: Pick<CallMembership, "userId" | "deviceId" | "memberId" | "rtcBackendIdentity">;
+  remoteMembership: Pick<CallMembership, "userId" | "deviceId" | "memberId" | "backendIdentities">;
   /** The controller observed a media key authenticated to this exact caller device. */
   isCallerDeviceVerified?: () => boolean;
   /** Revalidate the original SDK session, membership, slot and controller call incarnation. */
@@ -85,7 +85,8 @@ export function createMatrixRtcConversationInputSource(
     !isMatrixQualifiedUserId(senderId) ||
     !membership.deviceId.trim() ||
     !membership.memberId.trim() ||
-    !membership.rtcBackendIdentity.trim() ||
+    !membership.backendIdentities.length ||
+    membership.backendIdentities.some((id) => !id.trim()) ||
     !accountId.trim() ||
     !roomId.trim() ||
     !agentId.trim() ||

@@ -526,7 +526,7 @@ export async function createMatrixRtcMediaTransport(params: {
   command: string;
   url: string;
   token: string;
-  allowedRemoteIdentity: string;
+  allowedRemoteIdentities: readonly string[];
   initialKeys: MatrixRtcMediaKey[];
   requireRemoteAudioReady?: boolean;
   videoOutput?: {
@@ -595,7 +595,7 @@ export async function createMatrixRtcMediaTransport(params: {
       url: params.url,
       token: params.token,
       encrypted: true,
-      allowed_remote_identities: [params.allowedRemoteIdentity],
+      allowed_remote_identities: params.allowedRemoteIdentities,
       ...(ready.video_output === true && params.videoOutput
         ? {
             video_output: {

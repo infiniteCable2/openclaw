@@ -94,8 +94,21 @@ export type SpeechSessionStartParams = {
   initialGreeting?: PreparedSpeechGreeting;
   /** Optional device presentation hint; never changes turn or media ownership. */
   onTalkEvent?: (event: TalkEvent) => void;
+  /** Ephemeral, cumulative input before a turn exists. Never an input authority. */
+  wantsInputPreview?: () => boolean;
+  onInputPreview?: (preview: {
+    captureId?: string;
+    utteranceId: string;
+    inputRev: number;
+    text?: string;
+  }) => void;
   /** Presentation only: final non-echo input or a speech segment starting its server audio handoff. */
-  onSpeechCaption?: (caption: { role: "user" | "assistant"; text: string }) => void;
+  onSpeechCaption?: (caption: {
+    role: "user" | "assistant";
+    text: string;
+    utteranceId?: string;
+    inputRev?: number;
+  }) => void;
   /** The first PCM write of the identified speech block completed while it was current. */
   onSpeechCaptionProgress?: (textBlockId: string) => void;
   onActivity?: (activity: "listening" | "sensing" | "hearing" | "processing" | "speaking") => void;

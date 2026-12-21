@@ -59,23 +59,32 @@ function mediaKeyId(key: MatrixRtcMediaKey): string {
   return `${key.participantIdentity}\0${key.index}`;
 }
 
-function membershipIncarnation(
-  membership: Pick<CallMembership, "userId" | "deviceId" | "memberId" | "createdTs">,
-): string {
-  // Failed-start deduplication may retry a new event; live identity below does not use its timestamp.
-  return `${membership.userId}\0${membership.deviceId}\0${membership.memberId}\0${membership.createdTs()}`;
+function callerAttempt(membership: CallMembership) {
+  const request = readMatrixRtcConversationRequest(membership.applicationData);
+  return JSON.stringify([
+    membership.userId,
+    membership.deviceId,
+    membership.memberId,
+    request?.purpose,
+    request?.requestId,
+  ]);
+}
+
+function membershipIncarnation(membership: CallMembership): string {
+  // A renewed timestamp permits retry after a failed start, never a second active call.
+  return JSON.stringify([callerAttempt(membership), membership.createdTs()]);
 }
 
 async function waitForInitialMediaKeys(params: {
   keys: Map<string, MatrixRtcMediaKey>;
-  remoteIdentity: string;
+  remoteIdentities: readonly string[];
   ownIdentities: Set<string>;
   signal: AbortSignal;
 }): Promise<MatrixRtcMediaKey[]> {
   const hasRequiredKeys = () => {
     const values = [...params.keys.values()];
     return (
-      values.some((key) => key.participantIdentity === params.remoteIdentity) &&
+      params.remoteIdentities.every((id) => values.some((key) => key.participantIdentity === id)) &&
       values.some((key) => params.ownIdentities.has(key.participantIdentity))
     );
   };
@@ -178,7 +187,6 @@ export function registerMatrixRtcController(params: {
   const beginCall = (roomId: string, session: MatrixRTCSession) => {
     if (
       stopped ||
-      calls.has(roomId) ||
       observedSessions.get(roomId)?.session !== session ||
       params.client.matrixRtc.getRoomSession(roomId) !== session
     ) {
@@ -191,7 +199,27 @@ export function registerMatrixRtcController(params: {
     const [caller, extra] = session.memberships.filter(
       (membership) => membership.userId === admission.userId,
     );
-    if (!caller || extra || closedCallers.get(session) === matrixRtcMembershipIdentity(caller)) {
+    if (!caller || extra) {
+      return;
+    }
+    let attempt: string;
+    try {
+      attempt = callerAttempt(caller);
+    } catch {
+      params.logger.warn("matrix rtc: invalid call marker");
+      return;
+    }
+    const previous = calls.get(roomId);
+    if (previous) {
+      // The SDK may replace a membership without an intervening empty event.
+      // Re-read the current membership only once the old owner has fully left.
+      if (previous.session === session && previous.callerAttempt !== attempt) {
+        previous.callerDeparted = true;
+        void endCall(roomId, previous);
+      }
+      return;
+    }
+    if (closedCallers.get(session) === attempt) {
       return;
     }
     const failedRemoteMembership = failedRemoteMemberships.get(roomId);
@@ -206,6 +234,7 @@ export function registerMatrixRtcController(params: {
     const call: ActiveCall = {
       abort,
       session,
+      callerAttempt: attempt,
       joined: false,
       stopping: false,
       disposeListeners: () => {
@@ -274,6 +303,16 @@ export function registerMatrixRtcController(params: {
         const remote = readCurrentRemote();
         remoteIncarnation = membershipIncarnation(remote);
         const remoteIdentity = matrixRtcMembershipIdentity(remote);
+        // The SDK derives these aliases from a single membership. An OpenID
+        // publisher can use either identity when the transport offers both.
+        const remoteIdentities = [...new Set(remote.backendIdentities)];
+        if (
+          !remoteIdentities.length ||
+          remoteIdentities.length > 2 ||
+          remoteIdentities.some((id) => !id.trim())
+        ) {
+          throw new Error("MatrixRTC invalid backend identities");
+        }
         const rtcMode = resolveMatrixRtcMode(remote);
         const conversationRequest = readMatrixRtcConversationRequest(remote.applicationData);
         const assertCurrentMembership = () => {
@@ -296,11 +335,20 @@ export function registerMatrixRtcController(params: {
         const preferredTransport = await params.client.matrixRtc.getPreferredLivekitTransport();
         const currentRemote = assertCurrentMembership();
         const remoteTransport = currentRemote.getTransport();
+        // backendIdentities combines all advertised transports. Never import
+        // an alias offered only by a different authorization service.
+        if (
+          remoteIdentities.length === 2 &&
+          !(remoteTransport && "url" in remoteTransport && typeof remoteTransport.url === "string")
+        ) {
+          throw new Error("MatrixRTC backend aliases require a single dual transport");
+        }
         assertMatrixRtcPinnedTransports({
           pinnedAuthServiceUrl: params.config.authServiceUrl,
           homeserverLivekitServiceUrl: preferredTransport.livekit_service_url,
           remoteTransportType: remoteTransport?.type,
           remoteLivekitServiceUrl: remoteTransport?.livekit_service_url,
+          remoteUrl: remoteTransport && "url" in remoteTransport ? remoteTransport.url : undefined,
         });
         if (
           rtcMode === "compatibility" &&
@@ -440,6 +488,7 @@ export function registerMatrixRtcController(params: {
           assertCurrent: assertCurrentMembership,
           getAudioTransport: () => mediaTransportRef.current,
           getOpeningInput: () => call.engine?.openingAudio,
+          isCallerDeviceVerified: () => callerDeviceVerified,
           onEnd: () => endCall(roomId, call),
           dispose: (close) => disposeCallbacks.push(close),
         });
@@ -511,13 +560,14 @@ export function registerMatrixRtcController(params: {
           ) {
             return;
           }
-          const mediaKey = {
-            participantIdentity: remote.rtcBackendIdentity,
-            index: incoming.index,
-            key: Uint8Array.from(incoming.key),
-          };
           callerDeviceVerified ||= incoming.verifiedDevice === true;
-          acceptMediaKey(mediaKey);
+          for (const participantIdentity of remoteIdentities) {
+            acceptMediaKey({
+              participantIdentity,
+              index: incoming.index,
+              key: Uint8Array.from(incoming.key),
+            });
+          }
           params.logger.info("matrix rtc: encrypted remote media key accepted");
         };
         incomingKeyConsumers.set(roomId, acceptIncomingKey);
@@ -554,12 +604,17 @@ export function registerMatrixRtcController(params: {
           unstableSendStickyEvents: rtcMode === "matrix_2_0",
           ...(assistantReadiness ? { applicationData: assistantReadiness.applicationData } : {}),
         });
+        call.localMember = {
+          ...self,
+          memberId: rtcMode === "matrix_2_0" ? ownMembership.memberId : undefined,
+          observed: false,
+        };
         call.joined = true;
         params.logger.info("matrix rtc: local membership joined");
         session.reemitEncryptionKeys();
         const initialKeys = await waitForInitialMediaKeys({
           keys,
-          remoteIdentity: remote.rtcBackendIdentity,
+          remoteIdentities,
           ownIdentities,
           signal: abort.signal,
         });
@@ -569,7 +624,7 @@ export function registerMatrixRtcController(params: {
           command: params.config.mediaBridgeCommand,
           url: credentials.url,
           token: credentials.token,
-          allowedRemoteIdentity: remote.rtcBackendIdentity,
+          allowedRemoteIdentities: remoteIdentities,
           initialKeys,
           requireRemoteAudioReady: initialGreeting !== undefined,
           videoOutput: speechProfile.videoOutput,
@@ -630,7 +685,7 @@ export function registerMatrixRtcController(params: {
               event.sessionId === meetingSessionId &&
               !call.stopping
             ) {
-              closedCallers.set(session, remoteIdentity);
+              closedCallers.set(session, attempt);
               if (!assistantReadiness) {
                 void endCall(roomId, call);
               }
@@ -648,7 +703,11 @@ export function registerMatrixRtcController(params: {
         assistantReadiness?.started();
         params.logger.info("matrix rtc: admitted encrypted direct audio call");
       } catch (error) {
-        if (remoteIncarnation && observedSessions.get(roomId)?.session === session) {
+        if (
+          !call.stopping &&
+          remoteIncarnation &&
+          observedSessions.get(roomId)?.session === session
+        ) {
           failedRemoteMemberships.set(roomId, remoteIncarnation);
         }
         params.logger.warn(`matrix rtc: call start failed: ${formatErrorMessage(error)}`);
@@ -674,6 +733,54 @@ export function registerMatrixRtcController(params: {
     }
     existing?.dispose();
 
+    // A second SDK leave() after deactivation is a no-op, not an acknowledgement.
+    // Accept only a synchronized present → absent transition for this exact
+    // device, after leave started and the SDK stopped claiming membership.
+    const observeLocalLeave = () => {
+      const call = calls.get(roomId);
+      const local = call?.localMember;
+      if (
+        !call?.joined ||
+        !local ||
+        call.session !== session ||
+        stopped ||
+        params.client.matrixRtc.getRoomSession(roomId) !== session
+      ) {
+        return;
+      }
+      const isLocal = (m: CallMembership) =>
+        m.userId === local.userId && m.deviceId === local.deviceId;
+      if (!call.stopping) {
+        local.observed ||= session.memberships.some(
+          (m) => isLocal(m) && (!local.memberId || m.memberId === local.memberId),
+        );
+        return;
+      }
+      if (
+        !call.leavePromise ||
+        !local.observed ||
+        session.isJoined() ||
+        session.memberships.some(isLocal)
+      ) {
+        return;
+      }
+      local.observed = false;
+      void Promise.resolve(call.stopPromise).then(() => {
+        if (
+          stopped ||
+          !call.joined ||
+          calls.get(roomId) !== call ||
+          params.client.matrixRtc.getRoomSession(roomId) !== session ||
+          session.isJoined() ||
+          session.memberships.some(isLocal)
+        ) {
+          return;
+        }
+        call.joined = false;
+        params.logger.info("matrix rtc: membership departure confirmed by sync");
+        void endCall(roomId, call);
+      });
+    };
     const reconcile = () => {
       if (
         stopped ||
@@ -697,8 +804,12 @@ export function registerMatrixRtcController(params: {
         void endCall(roomId);
       }
     };
+    session.on(MatrixRTCSessionEvent.MembershipsChanged, observeLocalLeave);
     session.on(MatrixRTCSessionEvent.MembershipsChanged, reconcile);
-    const dispose = () => session.off(MatrixRTCSessionEvent.MembershipsChanged, reconcile);
+    const dispose = () => {
+      session.off(MatrixRTCSessionEvent.MembershipsChanged, observeLocalLeave);
+      session.off(MatrixRTCSessionEvent.MembershipsChanged, reconcile);
+    };
     observedSessions.set(roomId, { session, dispose });
     const previousCall = calls.get(roomId);
     if (previousCall && previousCall.session !== session) {

@@ -1,4 +1,3 @@
-// Shared transport-neutral STT, native agent admission, and speech delivery owner.
 import { resolveAgentLanguage } from "../../agents/identity.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -12,6 +11,8 @@ import { createSpeechActivity } from "./activity.js";
 import { createSpeechCancellation } from "./cancellation.js";
 import { playSpeechGreeting } from "./greeting.js";
 import { createSpeechInputOnset } from "./input-onset.js";
+// Shared transport-neutral STT, native agent admission, and speech delivery owner.
+import { createSpeechInputPreview } from "./input-preview.js";
 import { admitLegacySpeechInput } from "./legacy-input.js";
 import { bindNativeSpeechControl } from "./native-control.js";
 import { createNativeSpeechInput } from "./native-input.js";
@@ -97,6 +98,7 @@ export async function startSpeechSession(
       );
     }
   };
+  let activeCaptureId: string | undefined;
   const transcriptionInput = createSpeechTranscriptionInput({
     inputEndMode: params.config.inputEndMode,
     inputAudioFormat: params.config.inputAudioFormat ?? params.config.audioFormat,
@@ -105,7 +107,10 @@ export async function startSpeechSession(
     isReady: () => realtimeReady,
     assertCurrent: assertStarting,
     acceptAudio: (audio) => harness.recordInputAudio(audio),
-    onCaptureStarted: activity.captureStarted,
+    onCaptureStarted(id) {
+      activeCaptureId = id;
+      activity.captureStarted(id);
+    },
     onAudio: activity.audio,
     onCaptureEnded: activity.captureEnded,
   });
@@ -528,7 +533,15 @@ export async function startSpeechSession(
     });
     // onFatal may synchronously replay a failure before provider construction.
     assertStarting();
+    const preview = createSpeechInputPreview(
+      params,
+      () => stopped,
+      (text) => harness.isLikelyAssistantEchoTranscript(text),
+    );
     sttSession = resolved.provider.createSession({
+      ...(params.onInputPreview
+        ? { wantsInputPreview: preview.enabled, onPartial: preview.partial }
+        : {}),
       cfg: params.fullConfig,
       providerConfig: resolved.providerConfig,
       inputAudioFormat: transcriptionInput.providerAudioFormat,
@@ -544,8 +557,20 @@ export async function startSpeechSession(
       ...createSpeechSessionInputObservers({
         isStopped: () => stopped,
         onActivity: params.onActivity,
-        observeActivity: activity.speechActivity,
-        observeProcessing: activity.processing,
+        observeActivity(event) {
+          if (event.state === "candidate") {
+            preview.begin(event.utteranceId, activeCaptureId);
+          } else if (event.state === "rejected") {
+            preview.clear(event.utteranceId);
+          }
+          activity.speechActivity(event);
+        },
+        observeProcessing(event) {
+          if (event.state !== "started" && event.state !== "speech-confirmed") {
+            preview.clear(event.utteranceId);
+          }
+          activity.processing(event);
+        },
         onFailure: () => stopAfterFailure("speech onset lifecycle"),
         video,
         inputOnset,
@@ -564,12 +589,17 @@ export async function startSpeechSession(
         const onset = reservation?.value;
         const trimmed = text.trim();
         if (!trimmed || stopped) {
+          preview.clear(context?.utteranceId);
           video.settle(context?.utteranceId);
           reservation?.release();
           return;
         }
         const assistantEcho = harness.isLikelyAssistantEchoTranscript(trimmed);
         waiting.onTranscript(context, assistantEcho);
+        if (assistantEcho) {
+          preview.clear(context?.utteranceId);
+        }
+        const presentation = preview.finish(context?.utteranceId);
         if (!assistantEcho) {
           // Before the first output byte, only an accepted final transcript can
           // discard prepared speech. Delayed assistant echoes are not caller turns.
@@ -598,7 +628,7 @@ export async function startSpeechSession(
           type: "transcript.done",
           turnId,
           final: true,
-          payload: { sessionId: params.sessionId, text: trimmed, role: "user" },
+          payload: { sessionId: params.sessionId, text: trimmed, role: "user", ...presentation },
         });
         const userEntry = harness.recordTranscript("user", trimmed);
         if (onset && !assistantEcho) {
@@ -624,7 +654,7 @@ export async function startSpeechSession(
           );
           return;
         }
-        speechCaptionObservers.onSpeechCaption({ role: "user", text: trimmed });
+        speechCaptionObservers.onSpeechCaption({ role: "user", text: trimmed, ...presentation });
         const metadata = inputs.capture(onset?.startedAtMs, context?.utteranceId);
         if (nativeInput) {
           nativeInput.enqueue({

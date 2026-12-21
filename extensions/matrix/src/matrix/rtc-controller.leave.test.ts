@@ -50,6 +50,54 @@ describe("MatrixRTC leave completion ownership", () => {
     }
   });
 
+  it.each(["false", "reject"] as const)(
+    "recovers a %s leave only after synchronized removal of the observed local member",
+    async (failure) => {
+      const h = createHarness("matrix_2_0");
+      try {
+        h.setRoomKnown(true);
+        h.session.memberships = [h.remoteMembership];
+        h.managerEmitter.emit("session_started", roomId, h.session);
+        await flushPromises();
+        const own = {
+          ...h.remoteMembership,
+          ...h.session.join.mock.calls[0]![0],
+          userId: h.sdkClient.getUserId(),
+          deviceId: h.sdkClient.getDeviceId(),
+          memberId: h.session.join.mock.calls[0]![0].memberId!,
+        };
+        h.session.memberships = [h.remoteMembership, own];
+        h.emitter.emit(MatrixRTCSessionEvent.MembershipsChanged);
+        h.session.leave.mockImplementationOnce(async () => {
+          if (failure === "reject") {
+            throw new Error("transport lost");
+          }
+          return false;
+        });
+        h.session.memberships = [own];
+        h.emitter.emit(MatrixRTCSessionEvent.MembershipsChanged);
+        await flushPromises();
+        h.remoteMembership.memberId = "redial";
+        h.session.memberships = [h.remoteMembership, own];
+        h.emitter.emit(MatrixRTCSessionEvent.MembershipsChanged);
+        await flushPromises();
+        expect(h.session.join).toHaveBeenCalledOnce();
+        h.session.isJoined.mockReturnValue(true);
+        h.session.memberships = [h.remoteMembership];
+        h.emitter.emit(MatrixRTCSessionEvent.MembershipsChanged);
+        await flushPromises();
+        expect(h.session.join).toHaveBeenCalledOnce();
+        h.session.isJoined.mockReturnValue(false);
+        h.emitter.emit(MatrixRTCSessionEvent.MembershipsChanged);
+        await flushPromises();
+        expect(h.session.leave).toHaveBeenCalledOnce();
+        expect(mocks.startMeetingAgentRealtimeEngine).toHaveBeenCalledTimes(2);
+      } finally {
+        await h.controller.stop({ waitForCleanup: true });
+      }
+    },
+  );
+
   it("leaves a regular call only on the matching speech session close", async () => {
     const h = createHarness("compatibility");
     try {
@@ -142,7 +190,7 @@ describe("MatrixRTC leave completion ownership", () => {
     const remote = {
       ...harness.remoteMembership,
       memberId: "replacement-member",
-      rtcBackendIdentity: "replacement-remote-backend",
+      backendIdentities: ["replacement-remote-backend"],
     };
     const replacement = {
       ...harness.session,

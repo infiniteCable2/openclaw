@@ -20,7 +20,7 @@ const remoteMembership = {
   userId: senderId,
   deviceId: "CALLDEVICE",
   memberId: "call-member",
-  rtcBackendIdentity: "call-backend",
+  backendIdentities: ["call-backend"],
 };
 const input = {
   agentId: "main",

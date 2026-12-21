@@ -79,6 +79,7 @@ export async function createTalkSpeechRelaySession(params: {
     | "isolated-input"
     | "output-gate"
     | "activity-v1"
+    | "input-preview-v1"
     | "input-end"
     | "media-availability-v1"
     | "viewport-v1"
@@ -132,6 +133,7 @@ export async function createTalkSpeechRelaySession(params: {
   } = {};
   let activeTurnId: string | undefined;
   let closeReason: "completed" | "error" = "completed";
+  const inputPreview = params.capabilities?.includes("input-preview-v1") === true;
   const activityEvents = params.capabilities?.includes("activity-v1") === true;
   const inputOutcomes: TalkEvent[] = [];
   let latestActivity: TalkEvent | undefined;
@@ -244,7 +246,22 @@ export async function createTalkSpeechRelaySession(params: {
       const role = talkEvent.type === "transcript.done" ? "user" : "assistant";
       // Native getReply is the one ordinary user/assistant transcript writer.
       // Harness captions are presentation, not proof of a committed user input.
-      broadcast({ type: "transcript", role, text: payload.text, final: true, talkEvent });
+      const presentation =
+        role === "user" && inputPreview && "utteranceId" in payload && "inputRev" in payload
+          ? {
+              utteranceId: payload.utteranceId,
+              inputRev: payload.inputRev,
+              ...("captureId" in payload ? { captureId: payload.captureId } : {}),
+            }
+          : {};
+      broadcast({
+        type: "transcript",
+        role,
+        text: payload.text,
+        final: true,
+        talkEvent,
+        ...presentation,
+      });
     } else {
       broadcast({ type: talkEvent.type === "session.ready" ? "ready" : "event", talkEvent });
     }
@@ -729,6 +746,29 @@ export async function createTalkSpeechRelaySession(params: {
       },
       connectionPresentation: bindings.connectionPresentation,
       connectionPreparation: bindings.connectionPreparation,
+      ...(inputPreview
+        ? {
+            wantsInputPreview: () =>
+              !lifetime.signal.aborted && media?.textOutputAvailable() !== false,
+            onInputPreview: ({
+              text,
+              ...identity
+            }: {
+              text?: string;
+              utteranceId: string;
+              inputRev: number;
+              captureId?: string;
+            }) => {
+              broadcast({
+                type: "transcript",
+                role: "user",
+                text: text ?? "",
+                final: false,
+                ...identity,
+              });
+            },
+          }
+        : {}),
       onTalkEvent: publishEvent,
     });
     assertActive();
@@ -753,6 +793,7 @@ export async function createTalkSpeechRelaySession(params: {
       inputSampleRateHz: 16000,
       supportsInputEnd: engine?.supportsInputEnd === true,
       inputEndMode: profile.inputEndMode,
+      ...(inputPreview ? { inputPreview: true } : {}),
       ...(activityEvents ? { activityEvents: true } : {}),
       outputEncoding: "pcm16",
       outputSampleRateHz: 24000,

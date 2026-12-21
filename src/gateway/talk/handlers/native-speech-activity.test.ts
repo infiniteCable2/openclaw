@@ -140,12 +140,7 @@ it.for(["exact-source", "other-source", "unbound-browser"] as const)(
       });
     }
     const hardware = installSyntheticSpeechHardware();
-    mocks.runEmbeddedAgent.mockImplementation(async (params) =>
-      publishNativeSpeechModelRun(params, async () => ({
-        payloads: [{ text: "Hello, synthetic caller." }],
-        meta: { durationMs: 0 },
-      })),
-    );
+    mocks.isolatedGreeting.mockResolvedValueOnce({ text: "Hello, synthetic caller." });
     const ended = createDeferredCore();
     void ended.promise.catch(() => {});
     vi.mocked(context.broadcastToConnIds).mockImplementation((_name, payload) => {
@@ -510,12 +505,7 @@ it("an admitted greeting remains preparing across readiness and an empty capture
     ...createSession(request),
     finishInput: () => ({ activity: "none" as const }),
   }));
-  mocks.runEmbeddedAgent.mockImplementation(async (params) =>
-    publishNativeSpeechModelRun(params, async () => ({
-      payloads: [{ text: "Hello, synthetic caller." }],
-      meta: { durationMs: 0 },
-    })),
-  );
+  mocks.isolatedGreeting.mockResolvedValueOnce({ text: "Hello, synthetic caller." });
   const ended = createDeferredCore();
   void ended.promise.catch(() => {});
   vi.mocked(context.broadcastToConnIds).mockImplementation((_name, payload) => {
@@ -565,7 +555,8 @@ it("an admitted greeting remains preparing across readiness and an empty capture
       expect.objectContaining({ type: "audio" }),
       expect.anything(),
     );
-    expect(mocks.runEmbeddedAgent).toHaveBeenCalledOnce();
+    expect(mocks.isolatedGreeting).toHaveBeenCalledOnce();
+    expect(mocks.runEmbeddedAgent).not.toHaveBeenCalled();
     expect(hardware.close).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(150);
     await withinTest(ended.promise, signal);
@@ -574,7 +565,8 @@ it("an admitted greeting remains preparing across readiness and an empty capture
       expect.objectContaining({ type: "audio", sessionId: call.sessionId }),
       expect.anything(),
     );
-    expect(mocks.runEmbeddedAgent).toHaveBeenCalledOnce();
+    expect(mocks.isolatedGreeting).toHaveBeenCalledOnce();
+    expect(mocks.runEmbeddedAgent).not.toHaveBeenCalled();
   } finally {
     await vi.advanceTimersByTimeAsync(150);
     vi.useRealTimers();

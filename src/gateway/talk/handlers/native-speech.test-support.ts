@@ -440,6 +440,12 @@ function installSyntheticSpeechHardware(
     streamStarted,
     connectStarted,
     closeStarted,
+    speechCallbacks: () => {
+      if (!request) {
+        throw new Error("Missing speech provider");
+      }
+      return request;
+    },
     emitTranscript: (text: string) => {
       if (!request) {
         throw new Error("Expected native speech provider session");

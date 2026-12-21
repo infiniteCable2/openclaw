@@ -28,6 +28,56 @@ import {
   publishNativeSpeechModelRun,
 } from "./native-speech.test-support.js";
 
+it.each([true, false])(
+  "isolates speculative text from the native input route (requested %s)",
+  async (requested) => {
+    const hardware = installSyntheticSpeechHardware();
+    const { sessionId, readyMark, audio } = await createSpeechRelayCall({
+      capabilities: requested ? ["input-preview-v1"] : [],
+    });
+    expect("inputPreview" in audio).toBe(requested);
+    await dispatch("talk.session.acknowledgeMark", { sessionId, markName: readyMark });
+    await dispatch("talk.session.appendAudio", {
+      sessionId,
+      audioBase64: Buffer.alloc(640, 3).toString("base64"),
+      captureId: "capture-01",
+    });
+    const stt = hardware.speechCallbacks();
+    const id = { utteranceId: "synthetic-utterance" };
+    stt.onSpeechActivity?.({ ...id, state: "candidate" });
+    stt.onPartial?.("fünf", id);
+    stt.onPartial?.("fünfzehn", id);
+    stt.onSpeechActivity?.({ ...id, state: "rejected" });
+    stt.onPartial?.("late", id);
+    const previews = vi
+      .mocked(context.broadcastToConnIds)
+      .mock.calls.filter(
+        ([name, payload]) =>
+          name === "talk.event" && (payload as { final?: boolean }).final === false,
+      )
+      .map(([, p]) => p);
+    const shared = {
+      ...id,
+      sessionId,
+      captureId: "capture-01",
+      type: "transcript",
+      role: "user",
+      final: false,
+    };
+    expect(previews).toMatchObject(
+      requested
+        ? [
+            { ...shared, inputRev: 1, text: "fünf" },
+            { ...shared, inputRev: 2, text: "fünfzehn" },
+            { ...shared, inputRev: 3, text: "" },
+          ]
+        : [],
+    );
+    expect(mocks.streamSpeech).not.toHaveBeenCalled();
+    await dispatch("talk.session.close", { sessionId });
+  },
+);
+
 it.for([false, true])(
   "negotiates independent avatar output only for the enabled profile (%s)",
   async (enabled) => {

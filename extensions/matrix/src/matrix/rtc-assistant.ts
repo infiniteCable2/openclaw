@@ -28,6 +28,7 @@ function presentationOffers(membership: Pick<CallMembership, "applicationData">)
   return {
     captions,
     talkEvents,
+    inputPreview: captions && talkEvents && marker?.input_preview === true,
     audioOutputControl: captions && talkEvents && marker?.audio_output_control === true,
     openingAudio:
       talkEvents && marker?.purpose === ASSISTANT_PURPOSE && marker?.opening_audio === true,
@@ -71,6 +72,7 @@ export function createMatrixRtcConversationPresentation(params: {
   onEnd(): unknown;
   dispose(close: () => void): void;
   roomId: string;
+  isCallerDeviceVerified: () => boolean;
   client: Pick<MatrixRtcClientFacade, "sendEncryptedToDevice" | "onConversationMedia">;
   logger: { warn(message: string): void };
 }) {
@@ -110,6 +112,8 @@ export function createMatrixRtcConversationPresentation(params: {
   let activeCaptionTurn: string | undefined;
   let latestActivity: TalkEvent | undefined;
   let deliveredActivitySequence = 0;
+  let retriedSequence: number | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let sendingTalk = false;
   let audioGeneration = 0;
   let audioAvailable = true;
@@ -148,9 +152,7 @@ export function createMatrixRtcConversationPresentation(params: {
         if (!event) {
           return;
         }
-        if (event === activity) {
-          deliveredActivitySequence = event.seq;
-        } else {
+        if (event !== activity) {
           outcomes.shift();
         }
         try {
@@ -163,7 +165,22 @@ export function createMatrixRtcConversationPresentation(params: {
         } catch {
           if (!closed) {
             params.logger.warn("matrix rtc: assistant talk event queue admission failed");
+            // Retry admission once. Newer observations always supersede this snapshot.
+            if (event === activity && latestActivity === event && retriedSequence !== event.seq) {
+              retriedSequence = event.seq;
+              clearTimeout(retryTimer);
+              retryTimer = setTimeout(() => void flushTalk(), 200);
+              retryTimer.unref?.();
+              return;
+            }
+            if (event === latestActivity) {
+              latestActivity = undefined;
+            }
           }
+          continue;
+        }
+        if (event === activity) {
+          deliveredActivitySequence = event.seq;
         }
       }
     } catch {
@@ -189,7 +206,8 @@ export function createMatrixRtcConversationPresentation(params: {
       const callerOffers = presentationOffers(currentCaller);
       const offers = {
         ...callerOffers,
-        openingAudio: !!params.getOpeningInput?.() && callerOffers.openingAudio,
+        inputPreview: callerOffers.inputPreview && params.isCallerDeviceVerified(),
+        openingAudio: Boolean(params.getOpeningInput?.()) && callerOffers.openingAudio,
       };
       // SDK updateApplicationData requires our own membership to have returned via sync.
       // The request also distinguishes previous legacy calls with the same user/device.
@@ -219,6 +237,7 @@ export function createMatrixRtcConversationPresentation(params: {
           observed.state !== "ready" ||
           observed.captions !== pendingOffers.captions ||
           (observed.talk_events === true) !== pendingOffers.talkEvents ||
+          (observed.input_preview === true) !== pendingOffers.inputPreview ||
           (observed.audio_output_control === true) !== pendingOffers.audioOutputControl ||
           (observed.opening_audio === true) !== pendingOffers.openingAudio ||
           observed.talk_session_id !== (pendingOffers.talkEvents ? params.sessionId : undefined)
@@ -230,6 +249,7 @@ export function createMatrixRtcConversationPresentation(params: {
       if (
         acknowledged?.captions === offers.captions &&
         acknowledged.talkEvents === offers.talkEvents &&
+        acknowledged.inputPreview === offers.inputPreview &&
         acknowledged.audioOutputControl === offers.audioOutputControl &&
         acknowledged.openingAudio === offers.openingAudio
       ) {
@@ -248,6 +268,7 @@ export function createMatrixRtcConversationPresentation(params: {
             state: "ready",
             captions: offers.captions,
             ...(offers.talkEvents ? { talk_events: true, talk_session_id: params.sessionId } : {}),
+            ...(offers.inputPreview ? { input_preview: true } : {}),
             ...(offers.audioOutputControl ? { audio_output_control: true } : {}),
             ...(offers.openingAudio ? { opening_audio: true } : {}),
           },
@@ -349,7 +370,7 @@ export function createMatrixRtcConversationPresentation(params: {
     ) {
       return;
     }
-    const acknowledge = async () => {
+    const acknowledgeAudio = async () => {
       const transport = params.getAudioTransport();
       if (!transport || !presentationOffers(params.assertCurrent()).audioOutputControl) {
         return;
@@ -379,7 +400,7 @@ export function createMatrixRtcConversationPresentation(params: {
         available,
       });
     };
-    void acknowledge().catch(() => {
+    void acknowledgeAudio().catch(() => {
       if (!closed) {
         params.logger.warn("matrix rtc: assistant audio output update failed");
       }
@@ -390,6 +411,7 @@ export function createMatrixRtcConversationPresentation(params: {
       return;
     }
     closed = true;
+    clearTimeout(retryTimer);
     clearOpeningTimer();
     openingInput?.close();
     stopMedia();
@@ -419,8 +441,29 @@ export function createMatrixRtcConversationPresentation(params: {
         }
       });
   };
+  const wantsInputPreview = () => {
+    if (
+      closed ||
+      pendingOffers ||
+      !acknowledged?.inputPreview ||
+      !params.isCallerDeviceVerified()
+    ) {
+      return false;
+    }
+    try {
+      return presentationOffers(params.assertCurrent()).inputPreview;
+    } catch {
+      return false;
+    }
+  };
+  type Caption = {
+    role: "user" | "assistant";
+    text: string;
+    utteranceId?: string;
+    inputRev?: number;
+  };
   const sendCaption = (
-    caption: { role: "user" | "assistant"; text: string },
+    caption: Caption,
     presentation?: { turnId: string; blockId?: string; commentary: boolean },
   ) => {
     queueCaption(async () => {
@@ -449,6 +492,16 @@ export function createMatrixRtcConversationPresentation(params: {
         request_id: requestId,
         seq,
         role: caption.role,
+        ...(caption.role === "user" &&
+        caption.utteranceId &&
+        caption.inputRev &&
+        wantsInputPreview()
+          ? {
+              session_id: params.sessionId,
+              utterance_id: caption.utteranceId,
+              input_rev: caption.inputRev,
+            }
+          : {}),
         text,
       });
       if (presentation?.blockId && sentences) {
@@ -489,7 +542,32 @@ export function createMatrixRtcConversationPresentation(params: {
     });
   };
   const speechCallbacks = {
-    onSpeechCaption(caption: { role: "user" | "assistant"; text: string }) {
+    wantsInputPreview,
+    onInputPreview(preview: { utteranceId: string; inputRev: number; text?: string }) {
+      if (!wantsInputPreview()) {
+        return;
+      }
+      const offer = acknowledged;
+      queueCaption(async () => {
+        if (offer !== acknowledged || !wantsInputPreview()) {
+          return;
+        }
+        await params.client.sendEncryptedToDevice(
+          target,
+          "io.openclaw.conversation.input_preview",
+          {
+            version: 1,
+            room_id: params.roomId,
+            request_id: requestId,
+            session_id: params.sessionId,
+            utterance_id: preview.utteranceId,
+            rev: preview.inputRev,
+            ...(preview.text ? { state: "partial", text: preview.text } : { state: "clear" }),
+          },
+        );
+      });
+    },
+    onSpeechCaption(caption: Caption) {
       if (caption.role === "user" || !acknowledged?.audioOutputControl) {
         sendCaption(caption);
       }
