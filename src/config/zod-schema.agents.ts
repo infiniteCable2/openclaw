@@ -55,26 +55,55 @@ const AgentEntryConfigSchema = z.preprocess(
 
 const protectionIds = z.array(z.string().trim().min(1).max(128)).min(1).max(128);
 
-export const InputProtectionSchema = z.strictObject({
-  model: DecisionModelSchema.refine((value) => value.length > 0),
-  allowRequestText: z.literal(true),
-  timeoutMs: z.number().int().min(100).max(10000).optional(),
-  bindings: z
-    .array(
-      z
-        .strictObject({
-          agentIds: z.array(AgentIdKeySchema).min(1).max(128).optional(),
-          profileIds: protectionIds.optional(),
-          policy: z.enum(["youth", "privacy"]),
-        })
-        .refine(
-          (entry) => Boolean(entry.agentIds || entry.profileIds),
-          "A protection binding needs a scope",
-        ),
-    )
-    .min(1)
-    .max(64),
-});
+export const InputProtectionSchema = z
+  .strictObject({
+    model: DecisionModelSchema.refine((value) => value.length > 0),
+    allowRequestText: z.boolean(),
+    timeoutMs: z.number().int().min(100).max(10000).optional(),
+    bindings: z
+      .array(
+        z.union([
+          z.strictObject({
+            policy: z.literal("codeword"),
+            agentIds: z.array(AgentIdKeySchema).min(1).max(128),
+            profileIds: protectionIds,
+            word: z
+              .string()
+              .trim()
+              .min(1)
+              .max(64)
+              .regex(/^[\p{L}][\p{L}\p{M}]*$/u),
+            examples: z
+              .array(
+                z
+                  .string()
+                  .trim()
+                  .min(1)
+                  .max(128)
+                  .regex(/^[\p{L}\p{M} ?!.,]+$/u),
+              )
+              .max(8)
+              .optional(),
+          }),
+          z
+            .strictObject({
+              agentIds: z.array(AgentIdKeySchema).min(1).max(128).optional(),
+              profileIds: protectionIds.optional(),
+              policy: z.enum(["youth", "privacy"]),
+            })
+            .refine(
+              (entry) => Boolean(entry.agentIds || entry.profileIds),
+              "A protection binding needs a scope",
+            ),
+        ]),
+      )
+      .min(1)
+      .max(64),
+  })
+  .refine(
+    (value) => value.allowRequestText || value.bindings.every((b) => b.policy === "codeword"),
+    "Classifying request text requires explicit consent",
+  );
 
 export const AgentsSchema = z
   .strictObject({

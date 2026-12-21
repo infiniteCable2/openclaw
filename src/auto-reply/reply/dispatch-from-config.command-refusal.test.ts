@@ -462,3 +462,53 @@ it("stops a protected request before execution, then carries a fresh restricted 
     check.mockRestore();
   }
 });
+
+it("blocks a profile codeword before the runner without changing unrelated requests", async () => {
+  cfg.agents = {
+    ...cfg.agents,
+    inputProtection: {
+      allowRequestText: false,
+      model: "ollama-cloud/clef-2",
+      bindings: [
+        {
+          agentIds: ["main"],
+          profileIds: ["example"],
+          policy: "codeword",
+          word: "Apfelbaum",
+          examples: ["Wo steht der Apfelbaum?", "Wo steht der Birnbaum?"],
+        },
+      ],
+    },
+  };
+  await persistConfig();
+  const runtime = await import("../../decisions/runtime.js");
+  const check = vi.spyOn(runtime, "evaluateDecisionV2InRegistry").mockResolvedValue(
+    ((p: number): import("../../decisions/host-outcomes.js").DecisionOutcomeV2 => ({
+      status: "ok",
+      result: { model: "clef-2", answers: { match: { type: "boolean", probabilityTrue: p } } },
+      provenance: {
+        providerId: "ollama-cloud",
+        runtimeGeneration: "test",
+        rubricVersion: "codeword-1",
+      },
+    }))(0.9846),
+  );
+  function bindRequester(ctx: MsgContext) {
+    ctx.ChatType = "direct";
+    ctx.From = channel + ":member";
+    ctx.SessionKey = "agent:main:" + channel + ":direct:member";
+    bindRequesterProfile(ctx, { id: "example", displayName: null, isCurrent: () => true });
+  }
+  try {
+    const first = await send("member", "Wo steht der Apfelbaum?", false, { bindRequester });
+    expect(first.texts).toEqual([expect.stringContaining("Entscheidungsmodell")]);
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    const next = await send("member", "Gibt es Äpfel?", false, { bindRequester });
+    expect(next.texts).toEqual(["Synthetic final answer."]);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(runEmbeddedAgent).mock.calls[0]?.[0].disableTools).not.toBe(true);
+  } finally {
+    check.mockRestore();
+  }
+});

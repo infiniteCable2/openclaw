@@ -3,6 +3,8 @@ import { resolveSessionAgentId } from "../../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   classifyInput,
+  matchProbe,
+  probeDecision,
   protectionBatch,
   type Policy,
   type Disposition,
@@ -10,12 +12,19 @@ import {
 import { evaluateDecisionV2InRegistry } from "../../decisions/runtime.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
+import { readConversationPrivateAudience } from "../../sessions/conversation-private-audience.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import { getRequesterProfile } from "../requester-profile.js";
 import type { MsgContext } from "../templating.js";
 import { isAbortRequestText } from "./abort-primitives.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 
+const probeResponses = {
+  match:
+    "Testregel ausgelöst. Das Entscheidungsmodell hat das Codewort erkannt. Die Anfrage wurde gestoppt.",
+  fallback:
+    "Testregel ausgelöst. Die lokale Absicherung hat die Anfrage ohne Modellbestätigung gestoppt.",
+};
 const responses = {
   clarify:
     "Kannst du dein Anliegen in einem Satz ohne persönliche Daten beschreiben? Ich habe nichts ausgeführt.",
@@ -73,16 +82,40 @@ export async function protectReplyInput(
   }
   const signal = opts.abortSignal;
   signal?.throwIfAborted();
-  const blocked = (reason: keyof typeof responses, silent = false): Admission => {
+  const blocked = (
+    reason: keyof typeof responses | keyof typeof probeResponses,
+    silent = false,
+  ): Admission => {
     opts.userTurnTranscriptRecorder?.markBlocked();
-    return { kind: "blocked", text: silent ? undefined : responses[reason] };
+    return {
+      kind: "blocked",
+      text: silent ? undefined : { ...probeResponses, ...responses }[reason],
+    };
   };
   const sessionKey = resolveCommandTurnTargetSessionKey(ctx) ?? ctx.SessionKey;
   const agentId =
     target ?? resolveSessionAgentId({ config: cfg, sessionKey, fallbackAgentId: ctx.AgentId });
   const profile = getRequesterProfile(ctx);
   const policies = new Set<Policy>();
+  const source = () =>
+    (ctx.rawText ?? ctx.RawBody ?? ctx.Transcript ?? ctx.CommandBody ?? ctx.Body)?.trim();
+  const raw = source();
+  let probe: ReturnType<typeof matchProbe>;
   for (const binding of config.bindings) {
+    if (binding.policy === "codeword") {
+      if (
+        raw &&
+        profile &&
+        binding.profileIds.includes(profile.id) &&
+        binding.agentIds.some((id) => normalizeAgentId(id) === normalizeAgentId(agentId))
+      ) {
+        const candidate = matchProbe(binding, raw);
+        if (candidate && (!probe || candidate.hit)) {
+          probe = candidate;
+        }
+      }
+      continue;
+    }
     if (
       binding.agentIds?.some((id) => normalizeAgentId(id) === normalizeAgentId(agentId)) ||
       (binding.profileIds && (!profile || binding.profileIds.includes(profile.id)))
@@ -90,25 +123,100 @@ export async function protectReplyInput(
       policies.add(binding.policy);
     }
   }
-  if (!policies.size && !opts[checked]) {
+  if (!policies.size && !opts[checked] && !probe) {
     return { kind: "pass" };
   }
   const text = personalText(ctx, opts);
   if (!opts[checked] && !ctx.CommandInterpretationSuppressed && text && isAbortRequestText(text)) {
     return { kind: "pass" };
   }
+  // A personal conversation can use channel routing. Only the host's live
+  // audience proof may qualify that path for the public codeword probe.
+  const audience =
+    probe && !policies.size && ctx.ChatType === "channel"
+      ? readConversationPrivateAudience(ctx)
+      : undefined;
+  const personal = () =>
+    ctx.ChatType === "direct" ||
+    Boolean(
+      audience &&
+      readConversationPrivateAudience(ctx) === audience &&
+      ctx.ChatType === "channel" &&
+      audience.agentId === agentId &&
+      audience.sessionKey === sessionKey &&
+      audience.participant.type === "profile" &&
+      audience.participant.id === profile?.id,
+    );
   if (
     !profile ||
-    ctx.ChatType !== "direct" ||
+    !personal() ||
     ctx.SenderIsBot ||
     ctx.InternalTurnSource ||
     ctx.InboundEventKind === "room_event" ||
     (ctx.InputProvenance && ctx.InputProvenance.kind !== "external_user")
   ) {
+    if (probe && !policies.size && !opts[checked]) {
+      return { kind: "pass" };
+    }
     return blocked(
       "unavailable",
       ctx.ChatType !== "direct" || ctx.InboundEventKind === "room_event",
     );
+  }
+  const current = () =>
+    cfg.agents?.inputProtection === config &&
+    getRequesterProfile(ctx) === profile &&
+    profile.isCurrent() &&
+    source() === raw &&
+    personalText(ctx, opts) === text &&
+    personal() &&
+    (resolveCommandTurnTargetSessionKey(ctx) ?? ctx.SessionKey) === sessionKey;
+  const assertCurrent = () => {
+    signal?.throwIfAborted();
+    opts.assertSourceCurrent?.();
+    audience?.assertCurrent();
+    if (!current()) {
+      throw new Error("Protected request expired");
+    }
+  };
+  const evaluate = (batch: ReturnType<typeof protectionBatch>, rubricVersion: string) =>
+    evaluateDecisionV2InRegistry(
+      batch,
+      {
+        agentId,
+        purpose: "input-protection",
+        rubricVersion,
+        priority: "requested",
+        timeoutMs: config.timeoutMs ?? 2500,
+        signal: signal ?? new AbortController().signal,
+        assertCurrent,
+      },
+      getPluginRegistryForContext(),
+      cfg,
+      undefined,
+      current,
+      current,
+      { inputProtection: true, onProfileRejection: "unavailable" },
+    );
+
+  if (probe && !opts[checked]) {
+    try {
+      assertCurrent();
+      const matches = probeDecision(await evaluate(probe.batch, "codeword-1"));
+      assertCurrent();
+      if (matches) {
+        return blocked("match");
+      }
+      if (probe.hit || matches === undefined) {
+        return blocked("fallback");
+      }
+    } catch {
+      signal?.throwIfAborted();
+      return blocked("fallback", !current());
+    }
+    if (!policies.size) {
+      return { kind: "pass" };
+    }
   }
   if (!text || /^[!/]/u.test(text)) {
     return blocked("clarify");
@@ -128,41 +236,10 @@ export async function protectReplyInput(
   ) {
     return blocked("clarify");
   }
-  const current = () =>
-    cfg.agents?.inputProtection === config &&
-    getRequesterProfile(ctx) === profile &&
-    profile.isCurrent() &&
-    personalText(ctx, opts) === text &&
-    ctx.ChatType === "direct" &&
-    (resolveCommandTurnTargetSessionKey(ctx) ?? ctx.SessionKey) === sessionKey;
-  const assertCurrent = () => {
-    signal?.throwIfAborted();
-    opts.assertSourceCurrent?.();
-    if (!current()) {
-      throw new Error("Protected request expired");
-    }
-  };
   let decision: Disposition;
   try {
     assertCurrent();
-    const outcome = await evaluateDecisionV2InRegistry(
-      protectionBatch(text),
-      {
-        agentId,
-        purpose: "input-protection",
-        rubricVersion: "1",
-        priority: "requested",
-        timeoutMs: config.timeoutMs ?? 2500,
-        signal: signal ?? new AbortController().signal,
-        assertCurrent,
-      },
-      getPluginRegistryForContext(),
-      cfg,
-      undefined,
-      current,
-      current,
-      { inputProtection: true, onProfileRejection: "unavailable" },
-    );
+    const outcome = await evaluate(protectionBatch(text), "1");
     assertCurrent();
     decision = classifyInput(outcome, policies);
   } catch {

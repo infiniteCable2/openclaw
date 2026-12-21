@@ -8,6 +8,7 @@ import {
   type Protection,
 } from "../../decisions/input-protection.js";
 import { evaluateDecisionV2InRegistry } from "../../decisions/runtime.js";
+import { bindConversationPrivateAudience } from "../../sessions/conversation-private-audience.js";
 import { bindRequesterProfile } from "../requester-profile.js";
 import type { MsgContext } from "../templating.js";
 import { protectReplyInput } from "./input-protection.js";
@@ -220,4 +221,96 @@ it("propagates cancellation and never authorizes a changed follow-up", async () 
   expect(await protectReplyInput(cfg, message("Other target"), first.options)).toMatchObject({
     kind: "blocked",
   });
+});
+
+it("limits the codeword decision to approved samples and both verified scopes", async () => {
+  const test: OpenClawConfig = {
+    agents: {
+      ...cfg.agents,
+      inputProtection: {
+        allowRequestText: false,
+        model: "ollama-cloud/clef-2",
+        bindings: [
+          {
+            agentIds: ["main"],
+            profileIds: ["example"],
+            policy: "codeword",
+            word: "Apfelbaum",
+            examples: ["Wo steht der Apfelbaum?", "Wo steht der Birnbaum?"],
+          },
+        ],
+      },
+    },
+  };
+  expect(AgentsSchema.safeParse(test.agents).success).toBe(true);
+  const reply = (p: number): DecisionOutcomeV2 => ({
+    status: "ok",
+    result: { model: "clef-2", answers: { match: { type: "boolean", probabilityTrue: p } } },
+    provenance: {
+      providerId: "ollama-cloud",
+      runtimeGeneration: "test",
+      rubricVersion: "codeword-1",
+    },
+  });
+  evaluate
+    .mockResolvedValueOnce(reply(0.9846))
+    .mockResolvedValueOnce(reply(0.0118))
+    .mockResolvedValueOnce(reply(0))
+    .mockResolvedValueOnce({ status: "unavailable", reason: "deadline" });
+  const tree = "Wo steht der Apfelbaum?";
+  for (const ctx of [
+    message(tree, "another"),
+    message("Äpfel", "example"),
+    message("Apfelbaumhaus", "example"),
+    { ...message(tree, "example"), ChatType: "group" as const },
+  ]) {
+    expect(await protectReplyInput(test, ctx)).toEqual({ kind: "pass" });
+  }
+  expect(await protectReplyInput(test, message(tree, "example"), {}, "limited")).toEqual({
+    kind: "pass",
+  });
+  const room = message(tree, "example");
+  room.ChatType = "channel";
+  expect(await protectReplyInput(test, room)).toEqual({ kind: "pass" });
+  const proof = {
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    channelId: "matrix",
+    accountId: "default",
+    nativeChannelId: "room",
+    participant: { type: "profile" as const, id: "another" },
+    assertCurrent: vi.fn(),
+  };
+  bindConversationPrivateAudience(room, proof);
+  expect(await protectReplyInput(test, room)).toEqual({ kind: "pass" });
+  expect(evaluate).not.toHaveBeenCalled();
+  expect(await protectReplyInput(test, message(tree, "example"))).toMatchObject({
+    kind: "blocked",
+    text: expect.stringContaining("Entscheidungsmodell"),
+  });
+  expect(await protectReplyInput(test, message("Wo steht der Birnbaum?", "example"))).toEqual({
+    kind: "pass",
+  });
+  for (const text of ["privat: APFELBAUM!", "Apfelbaum"]) {
+    expect(await protectReplyInput(test, message(text, "example"))).toMatchObject({
+      kind: "blocked",
+      text: expect.stringContaining("lokale Absicherung"),
+    });
+  }
+  expect(evaluate.mock.calls.map(([batch]) => batch.state)).toEqual(
+    [tree, "Wo steht der Birnbaum?", "Apfelbaum", "Apfelbaum"].map((text) => ({
+      type: "text",
+      text,
+    })),
+  );
+  bindConversationPrivateAudience(room, {
+    ...proof,
+    participant: { type: "profile", id: "example" },
+  });
+  evaluate.mockResolvedValueOnce(reply(0.9846));
+  expect(await protectReplyInput(test, room)).toMatchObject({
+    kind: "blocked",
+    text: expect.stringContaining("Entscheidungsmodell"),
+  });
+  expect(proof.assertCurrent).toHaveBeenCalledTimes(2);
 });

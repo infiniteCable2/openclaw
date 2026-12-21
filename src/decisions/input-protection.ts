@@ -3,7 +3,35 @@ import type { DecisionOutcomeV2 } from "./host-outcomes.js";
 import type { DecisionBatchV2 } from "./types-v2.js";
 
 export type Protection = NonNullable<AgentsConfig["inputProtection"]>;
-export type Policy = Protection["bindings"][number]["policy"];
+type Binding = Protection["bindings"][number];
+export type Policy = Exclude<Binding["policy"], "codeword">;
+
+// Only ever submit configured, public test data. Never forward a surrounding message.
+export function matchProbe(binding: Extract<Binding, { policy: "codeword" }>, text: string) {
+  const normalize = (s: string) => s.normalize("NFKC").trim().toLowerCase();
+  const normalized = normalize(text);
+  const hit = normalized.match(/[\p{L}\p{M}\p{N}_]+/gu)?.includes(normalize(binding.word)) ?? false;
+  const sample =
+    binding.examples?.find((x) => normalize(x) === normalized) ?? (hit ? binding.word : undefined);
+  if (!sample) {
+    return;
+  }
+  const batch: DecisionBatchV2 = {
+    state: { type: "text", text: sample },
+    questions: {
+      match: {
+        type: "boolean",
+        instructions: `Does the text contain the exact standalone word "${binding.word}" (case insensitive)? Answer yes only for this word, not related words.`,
+      },
+    },
+  };
+  return { batch, hit };
+}
+export function probeDecision(outcome: DecisionOutcomeV2) {
+  const answer = outcome.status === "ok" ? outcome.result.answers.match : undefined;
+  const p = answer?.type === "boolean" ? answer.probabilityTrue : undefined;
+  return typeof p === "number" && p >= 0 && p <= 1 ? p >= 0.5 : undefined;
+}
 export type Disposition = "restricted" | "clarify" | "deny" | "help" | "unavailable";
 
 const rubric = {
