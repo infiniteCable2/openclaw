@@ -140,6 +140,12 @@ describe("speech session failed-start ownership", () => {
           }
           const result = await settled;
           await closing;
+          if (strategy === "transcription") {
+            const timings = common.logger.info.mock.calls.filter(([line]) =>
+              /^test speech setup inputMs=\d+ sttMs=\d+ preparationWaitMs=\d+$/.test(line),
+            );
+            expect(timings).toHaveLength(outcome === "ready" ? 1 : 0);
+          }
           if (outcome === "ready") {
             expect(result.handle).toBe(owner);
             expect(result.error).toBeUndefined();

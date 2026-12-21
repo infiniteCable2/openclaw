@@ -2,10 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly.js";
 import { SessionMetadataUnavailableError } from "../../state/session-metadata-unavailable-error.js";
+import { createTranscriptPrefixMatcher } from "./session-accessor.sqlite-context-validation.js";
 import type { SessionTranscriptContextVersion } from "./session-accessor.sqlite-contract.js";
 import { selectConversationRowsFromDatabase } from "./session-accessor.sqlite-conversation-read.js";
 import { readExactSessionEntryRowValidated } from "./session-accessor.sqlite-entry-read.js";
-import { validateSessionTranscriptContextInDatabase } from "./session-accessor.sqlite-model-context.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { createSessionEntryReadScope } from "./session-entry-cohort.worker.js";
 import type { SessionEntryPatchCommit } from "./session-entry-patch.types.js";
@@ -18,7 +18,6 @@ import type {
   SessionSourcePredicate,
   SessionSourceValidation,
 } from "./session-source-authority.js";
-import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 type SourceDatabase = Parameters<typeof readExactSessionEntryRowValidated>[0];
@@ -113,6 +112,18 @@ function readSourceValidation(
   entries?: ReadonlyMap<string, SessionEntry | undefined>,
   proofs?: Map<string, PrefixProof>,
 ): SessionSourceValidation {
+  // Share navigation only within this read, never across transactions or authority checks.
+  const prefixes = new Map<string, ReturnType<typeof createTranscriptPrefixMatcher>>();
+  const matchesPrefix = (sessionId: string, version: SessionTranscriptContextVersion) => {
+    let matches = prefixes.get(sessionId);
+    if (!matches) {
+      matches = createTranscriptPrefixMatcher(database, sessionId);
+      if (database.db.isTransaction) {
+        prefixes.set(sessionId, matches);
+      }
+    }
+    return matches(version);
+  };
   const validation: SessionSourceValidation = { conversationMatches: [] };
   for (const [index, source] of (sources ?? []).entries()) {
     if (identity !== source.source.databaseIdentity) {
@@ -162,7 +173,7 @@ function readSourceValidation(
       source.fields.some((field) => !isDeepStrictEqual(entry?.[field], source.expected?.[field])) ||
       matching?.length === 0 ||
       (members !== undefined && !isDeepStrictEqual(members, source.members)) ||
-      !matchesTranscript(database, source, identity, proofs)
+      !matchesTranscript(database, source, identity, matchesPrefix, proofs)
     ) {
       return { ...validation, refusedSource: { index, facts: { entry, members } } };
     }
@@ -177,6 +188,7 @@ function matchesTranscript(
   database: Parameters<typeof readExactSessionEntryRowValidated>[0],
   source: SessionSourcePredicate,
   identity: SourceIdentity,
+  matchesPrefix: (sessionId: string, version: SessionTranscriptContextVersion) => boolean,
   proofs?: Map<string, PrefixProof>,
 ): boolean {
   if (!source.transcript) {
@@ -212,32 +224,17 @@ function matchesTranscript(
     return true;
   }
   proofs?.delete(proofKey);
-  try {
-    validateSessionTranscriptContextInDatabase(
-      { db: database.db, path: source.source.path },
-      {
-        agentId: database.agentId,
-        path: source.source.path,
-        sessionKey: source.sessionKey,
-        sessionId: source.transcript.sessionId,
-      },
-      { version: source.transcript.version },
-      "prefix",
-    );
-    if (proofs && current) {
-      proofs.set(proofKey, {
-        identity,
-        path: source.source.path,
-        sessionKey: source.sessionKey,
-        expected: source.transcript.version ? { ...source.transcript.version } : undefined,
-        current: { ...current },
-      });
-    }
-    return true;
-  } catch (error) {
-    if (!(error instanceof SessionTranscriptReadFenceError)) {
-      throw error;
-    }
+  if (!matchesPrefix(source.transcript.sessionId, source.transcript.version)) {
     return false;
   }
+  if (proofs && current) {
+    proofs.set(proofKey, {
+      identity,
+      path: source.source.path,
+      sessionKey: source.sessionKey,
+      expected: source.transcript.version ? { ...source.transcript.version } : undefined,
+      current: { ...current },
+    });
+  }
+  return true;
 }

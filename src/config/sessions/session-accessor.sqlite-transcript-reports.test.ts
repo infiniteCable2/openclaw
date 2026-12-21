@@ -14,6 +14,7 @@ import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-messa
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import * as admissionTurn from "../../infra/sqlite-database-admission-turn.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { withSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import { runWithSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
@@ -1088,9 +1089,23 @@ it.each([1, 2])(
           expect(prepare().ok).toBe(true);
           expect(append()).toMatchObject({ ok: true, value: { committed: true } });
           expect(counter.counts.prefix).toBe(sourceVersions - 1);
+          sourceAppend();
+          const snapshot = (checks: SessionSourcePredicate[]) =>
+            runSqliteReadSnapshotSync(database.db, () =>
+              readSessionSourceValidation(database, checks),
+            );
+          const prefix = predicate.transcript;
+          const beforeSnapshot = counter.counts.prefix;
+          expect(snapshot([...predicates, predicate]).refusedSource).toBeUndefined();
+          expect(counter.counts.prefix - beforeSnapshot).toBe(1);
+          // A shared scan must never replace a source's own validation.
+          const stale = {
+            ...predicate,
+            transcript: { ...prefix, version: { ...prefix.version, generation: "replaced" } },
+          };
+          expect(snapshot([predicate, stale, predicate]).refusedSource?.index).toBe(1);
           const initialProofs = counter.counts.prefix,
             initialRows = counter.rowCounts.prefix;
-          sourceAppend();
           // Red control: the native unscoped validator repeats the expensive proof each time.
           for (let index = 0; index < 3; index++) {
             expect(
@@ -1104,17 +1119,18 @@ it.each([1, 2])(
           admissions.length = 0;
           expect(prepare().ok).toBe(true);
           expect(append()).toMatchObject({ ok: true, value: { committed: true } });
-          expect(counter.counts.prefix - before).toBe(sourceVersions);
+          // All versions are checked against one navigation scan per snapshot.
+          expect(counter.counts.prefix - before).toBe(1);
           expect(admissions).toEqual(["transaction", "transaction", "commit"]);
-          expect(counter.rowCounts.prefix - initialRows).toBe((3 + sourceVersions) * rowsPerProof);
+          expect(counter.rowCounts.prefix - initialRows).toBe(4 * rowsPerProof);
 
           // Another packet must establish its own proof, even with the same source version.
           expect(prepare().ok).toBe(true);
-          expect(counter.counts.prefix).toBe(before + 2 * sourceVersions);
+          expect(counter.counts.prefix).toBe(before + 2);
           sourceAppend();
           const beforeChangedAppend = counter.counts.prefix;
           expect(append()).toMatchObject({ ok: true, value: { committed: true } });
-          expect(counter.counts.prefix - beforeChangedAppend).toBe(sourceVersions);
+          expect(counter.counts.prefix - beforeChangedAppend).toBe(1);
 
           // Host refusal rolls back the write and discards the operation's positive proof.
           expect(prepare().ok).toBe(true);
@@ -1123,7 +1139,7 @@ it.each([1, 2])(
           rejectCommit = false;
           const beforeRetry = counter.counts.prefix;
           expect(prepare().ok).toBe(true);
-          expect(counter.counts.prefix - beforeRetry).toBe(sourceVersions);
+          expect(counter.counts.prefix - beforeRetry).toBe(1);
           expect(append()).toMatchObject({ ok: true, value: { committed: true } });
 
           // A matching transcript proof never authorizes a changed source lifecycle.

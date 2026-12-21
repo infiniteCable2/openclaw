@@ -713,6 +713,7 @@ export async function startSpeechSession(
     activity.publish();
     // Drain capture while providers and native context prepare; drop pre-ready audio
     // instead of replaying a stale burst once the connection is ready.
+    const inputStart = performance.now();
     await input.start(
       (audio, metadata) => {
         if (stopped || !realtimeReady || audio.byteLength === 0) {
@@ -724,11 +725,18 @@ export async function startSpeechSession(
       () => video.start(params.transport, assertStarting),
     );
 
+    const sttStart = performance.now();
     await racePromiseWithAbortSignal(sttSession.connect.bind(sttSession), params.signal);
+    const preparationWaitStart = performance.now();
     if (params.connectionPreparation?.ready) {
       await racePromiseWithAbortSignal(params.connectionPreparation.ready(), params.signal);
     }
     assertStarting();
+    // Preparation runs in parallel. Measure only its remaining wait on the ready path.
+    const readyAt = performance.now();
+    params.logger.info(
+      `${params.surface.logScope} speech setup inputMs=${Math.round(sttStart - inputStart)} sttMs=${Math.round(preparationWaitStart - sttStart)} preparationWaitMs=${Math.round(readyAt - preparationWaitStart)}`,
+    );
     if (!openingAudio) {
       params.transport.drainInput?.();
     }

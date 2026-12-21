@@ -68,7 +68,11 @@ function asLivekitTransport(value: unknown): LivekitTransportConfig | null {
 export function createMatrixRtcClientFacade(client: MatrixJsClient): MatrixRtcClientFacade {
   return {
     sendEncryptedToDevice(target, eventType, content) {
-      return client.encryptAndSendToDevice(eventType, [target], content);
+      // The Olm WASM bridge converts undefined into explicit nulls. Use the same
+      // JSON field semantics as Matrix room events, including nested Talk events.
+      // oxlint-disable-next-line unicorn/prefer-structured-clone -- structuredClone preserves undefined fields.
+      const payload: Record<string, unknown> = JSON.parse(JSON.stringify(content));
+      return client.encryptAndSendToDevice(eventType, [target], payload);
     },
     onConversationMedia(listener) {
       const onMessage = ({ message, encryptionInfo }: ReceivedToDeviceMessage) => {

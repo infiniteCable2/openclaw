@@ -115,13 +115,21 @@ export function readSessionTranscriptPrefixMatchesInDatabase(
   sessionId: string,
   versions: readonly SessionTranscriptContextVersion[],
 ) {
+  return versions.map(createTranscriptPrefixMatcher(database, sessionId));
+}
+
+/** Keep the lazy navigation inside a single synchronous, immutable read snapshot. */
+export function createTranscriptPrefixMatcher(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+) {
   const current = readTranscriptContextVersionInTransaction(database, sessionId);
   let navigation: ReturnType<typeof readPrefixNavigation> | undefined;
   const prepared = {
     current,
     navigation: () => (navigation ??= readPrefixNavigation(database, sessionId)),
   };
-  return versions.map((version) => {
+  return (version: SessionTranscriptContextVersion) => {
     try {
       validateContextVersion(database, sessionId, version, "prefix", prepared);
       return true;
@@ -131,7 +139,7 @@ export function readSessionTranscriptPrefixMatchesInDatabase(
       }
       return false;
     }
-  });
+  };
 }
 
 /** Revalidate admission after an asynchronous read before accepting its detached result. */
