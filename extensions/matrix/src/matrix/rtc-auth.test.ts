@@ -32,6 +32,7 @@ describe("MatrixRTC authorization", () => {
     ).resolves.toEqual({ url: "wss://rtc.example.org/livekit/sfu", token: "jwt" });
 
     const [url, init] = fetchFn.mock.calls[0] as [URL, RequestInit];
+    expect(init.redirect).toBe("error");
     expect(url.toString()).toBe("https://rtc.example.org/livekit/jwt/get_token");
     if (typeof init.body !== "string") {
       throw new Error("Expected a JSON string request body");
@@ -82,9 +83,15 @@ describe("MatrixRTC authorization", () => {
     });
   });
 
-  it("rejects a LiveKit URL redirected to another host", async () => {
+  it.each([
+    "wss://attacker.example/sfu",
+    "wss://rtc.example.org/sfu?token=unexpected",
+    "wss://rtc.example.org/sfu#fragment",
+    "wss://user@rtc.example.org/sfu",
+    "ws://rtc.example.org/sfu",
+  ])("rejects an untrusted LiveKit URL in the response (%s)", async (url) => {
     const fetchFn = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ url: "wss://attacker.example/sfu", jwt: "jwt" }), {
+      new Response(JSON.stringify({ url, jwt: "jwt" }), {
         status: 200,
       }),
     );

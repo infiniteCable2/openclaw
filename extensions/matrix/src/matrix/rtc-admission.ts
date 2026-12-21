@@ -8,13 +8,21 @@ type MatrixRtcMembershipLike = {
 
 /** SDK renewal timestamps are not the identity of an admitted caller. */
 export function matrixRtcMembershipIdentity(
-  membership: Pick<CallMembership, "userId" | "deviceId" | "memberId" | "backendIdentities">,
+  membership: Pick<
+    CallMembership,
+    "userId" | "deviceId" | "memberId" | "backendIdentities" | "getTransport"
+  >,
 ): string {
+  const transport = membership.getTransport();
   return JSON.stringify([
     membership.userId,
     membership.deviceId,
     membership.memberId,
     membership.backendIdentities.toSorted(),
+    transport?.type,
+    transport?.livekit_service_url,
+    transport && "url" in transport ? transport.url : undefined,
+    transport && "livekit_alias" in transport ? transport.livekit_alias : undefined,
   ]);
 }
 
@@ -78,12 +86,28 @@ export function assertMatrixRtcEncryptionCompatibility(advertisedType: unknown):
   }
 }
 
+/** Both the offer and the authorization response must identify a secure media endpoint. */
+export function normalizeMatrixRtcMediaUrl(value: unknown, authServiceUrl: string): string {
+  const url = typeof value === "string" ? URL.parse(value) : null;
+  if (
+    !url ||
+    url.protocol !== "wss:" ||
+    url.hostname !== new URL(authServiceUrl).hostname ||
+    url.username ||
+    url.password ||
+    url.href.includes("?") ||
+    url.href.includes("#")
+  ) {
+    throw new Error("MatrixRTC received an untrusted LiveKit URL");
+  }
+  return url.href;
+}
+
 export function assertMatrixRtcPinnedTransports(params: {
   pinnedAuthServiceUrl: string;
   homeserverLivekitServiceUrl: string;
   remoteTransportType?: string;
   remoteLivekitServiceUrl?: unknown;
-  remoteUrl?: unknown;
 }): void {
   if (normalizeServiceUrl(params.homeserverLivekitServiceUrl) !== params.pinnedAuthServiceUrl) {
     throw new Error("MatrixRTC homeserver transport does not match the pinned authorization URL");
@@ -91,10 +115,7 @@ export function assertMatrixRtcPinnedTransports(params: {
   if (
     params.remoteTransportType !== "livekit" ||
     typeof params.remoteLivekitServiceUrl !== "string" ||
-    normalizeServiceUrl(params.remoteLivekitServiceUrl) !== params.pinnedAuthServiceUrl ||
-    (params.remoteUrl !== undefined &&
-      (typeof params.remoteUrl !== "string" ||
-        normalizeServiceUrl(params.remoteUrl) !== params.pinnedAuthServiceUrl))
+    normalizeServiceUrl(params.remoteLivekitServiceUrl) !== params.pinnedAuthServiceUrl
   ) {
     throw new Error("MatrixRTC remote membership uses an untrusted transport");
   }

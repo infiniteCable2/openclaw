@@ -23,13 +23,16 @@ describe("registerMatrixRtcController", () => {
     async (mode) => {
       const h = createHarness(mode);
       h.setRoomKnown(true);
-      Object.assign(h.remoteTransport, { url: h.remoteTransport.livekit_service_url });
+      const url = "wss://rtc.example.test:8444/livekit/sfu";
+      Object.assign(h.remoteTransport, { url });
+      mocks.requestMatrixRtcCredentials.mockResolvedValueOnce({ url, token: "test-token" });
       const aliases = ["a".repeat(43), ownerId + ":OWNERDEVICE"];
       h.remoteMembership.backendIdentities = aliases;
       h.session.memberships = [h.remoteMembership];
       h.managerEmitter.emit("session_started", roomId, h.session);
       await flushPromises();
       const transport = mocks.createMatrixRtcMediaTransport.mock.calls[0]![0];
+      expect(transport.url).toBe(url);
       expect(transport.allowedRemoteIdentities).toEqual(aliases);
       const keys = aliases.map((id) =>
         transport.initialKeys.find((k) => k.participantIdentity === id),
@@ -40,13 +43,54 @@ describe("registerMatrixRtcController", () => {
     },
   );
 
-  it("rejects a second authorization URL outside the pin", async () => {
+  it.each([
+    "https://rtc.example.test",
+    "ws://rtc.example.test",
+    "wss://other.invalid",
+    "wss://user@rtc.example.test",
+    "wss://rtc.example.test/?token=unexpected",
+    "wss://rtc.example.test/#fragment",
+    "invalid",
+  ])("rejects an invalid advertised media URL before authorization (%s)", async (url) => {
     const h = createHarness("compatibility");
     h.setRoomKnown(true);
-    Object.assign(h.remoteTransport, { url: "https://other.invalid" });
+    Object.assign(h.remoteTransport, { url });
     h.session.memberships = [h.remoteMembership];
     h.managerEmitter.emit("session_started", roomId, h.session);
     await flushPromises();
+    expect(mocks.requestMatrixRtcCredentials).not.toHaveBeenCalled();
+    expect(h.session.join).not.toHaveBeenCalled();
+    await h.controller.stop();
+  });
+
+  it.each(["wss://rtc.example.test:8444/", "wss://rtc.example.test/different"])(
+    "rejects a media endpoint not confirmed by the authorization service (%s)",
+    async (url) => {
+      const h = createHarness("compatibility");
+      h.setRoomKnown(true);
+      Object.assign(h.remoteTransport, { url });
+      h.session.memberships = [h.remoteMembership];
+      h.managerEmitter.emit("session_started", roomId, h.session);
+      await flushPromises();
+      expect(mocks.requestMatrixRtcCredentials).toHaveBeenCalledOnce();
+      expect(h.session.join).not.toHaveBeenCalled();
+      expect(mocks.createMatrixRtcMediaTransport).not.toHaveBeenCalled();
+      await h.controller.stop();
+    },
+  );
+
+  it("refuses a transport change while the membership is being authorized", async () => {
+    const h = createHarness("compatibility");
+    h.setRoomKnown(true);
+    Object.assign(h.remoteTransport, { url: "wss://rtc.example.test/" });
+    mocks.requestMatrixRtcCredentials.mockImplementationOnce(async () => {
+      Object.assign(h.remoteTransport, { url: "wss://rtc.example.test/other" });
+      return { url: "wss://rtc.example.test/", token: "test-token" };
+    });
+    h.session.memberships = [h.remoteMembership];
+    h.managerEmitter.emit("session_started", roomId, h.session);
+    await flushPromises();
+    expect(mocks.requestMatrixRtcCredentials).toHaveBeenCalledOnce();
     expect(h.session.join).not.toHaveBeenCalled();
     await h.controller.stop();
   });

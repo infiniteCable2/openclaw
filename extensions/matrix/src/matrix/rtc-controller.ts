@@ -23,6 +23,7 @@ import {
   assertMatrixRtcEncryptionCompatibility,
   assertMatrixRtcPinnedTransports,
   matrixRtcMembershipIdentity,
+  normalizeMatrixRtcMediaUrl,
 } from "./rtc-admission.js";
 import {
   createMatrixRtcConversationPresentation,
@@ -335,21 +336,20 @@ export function registerMatrixRtcController(params: {
         const preferredTransport = await params.client.matrixRtc.getPreferredLivekitTransport();
         const currentRemote = assertCurrentMembership();
         const remoteTransport = currentRemote.getTransport();
-        // backendIdentities combines all advertised transports. Never import
-        // an alias offered only by a different authorization service.
-        if (
-          remoteIdentities.length === 2 &&
-          !(remoteTransport && "url" in remoteTransport && typeof remoteTransport.url === "string")
-        ) {
-          throw new Error("MatrixRTC backend aliases require a single dual transport");
-        }
         assertMatrixRtcPinnedTransports({
           pinnedAuthServiceUrl: params.config.authServiceUrl,
           homeserverLivekitServiceUrl: preferredTransport.livekit_service_url,
           remoteTransportType: remoteTransport?.type,
           remoteLivekitServiceUrl: remoteTransport?.livekit_service_url,
-          remoteUrl: remoteTransport && "url" in remoteTransport ? remoteTransport.url : undefined,
         });
+        // The membership advertises a WSS media endpoint alongside its HTTPS authorization service.
+        const advertisedMediaUrl =
+          remoteTransport && "url" in remoteTransport
+            ? normalizeMatrixRtcMediaUrl(remoteTransport.url, params.config.authServiceUrl)
+            : undefined;
+        if (remoteIdentities.length === 2 && !advertisedMediaUrl) {
+          throw new Error("MatrixRTC backend aliases require a single dual transport");
+        }
         if (
           rtcMode === "compatibility" &&
           (!remoteTransport ||
@@ -359,7 +359,7 @@ export function registerMatrixRtcController(params: {
         ) {
           throw new Error("MatrixRTC compatibility transport is missing its LiveKit alias");
         }
-        params.logger.info("matrix rtc: transport verified");
+        params.logger.info("matrix rtc: authorization service verified");
 
         const meetingSessionId = randomUUID();
         let callerDeviceVerified = false;
@@ -504,6 +504,12 @@ export function registerMatrixRtcController(params: {
           signal: abort.signal,
         });
         assertCurrentMembership();
+        if (advertisedMediaUrl && advertisedMediaUrl !== credentials.url) {
+          throw new Error(
+            "MatrixRTC advertised media endpoint differs from the authorized LiveKit URL",
+          );
+        }
+        params.logger.info("matrix rtc: transport verified");
         params.logger.info("matrix rtc: credentials authorized");
 
         const keys = new Map<string, MatrixRtcMediaKey>();

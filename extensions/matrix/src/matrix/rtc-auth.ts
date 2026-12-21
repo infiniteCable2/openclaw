@@ -1,4 +1,5 @@
 import type { IOpenIDToken } from "matrix-js-sdk/lib/client.js";
+import { normalizeMatrixRtcMediaUrl } from "./rtc-admission.js";
 import type { MatrixRtcMode } from "./rtc-mode.js";
 
 const MAX_AUTH_RESPONSE_BYTES = 64 * 1024;
@@ -64,6 +65,7 @@ export async function requestMatrixRtcCredentials(params: {
         };
   const response = await (params.fetchFn ?? fetch)(endpoint, {
     method: "POST",
+    redirect: "error",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(requestBody),
     signal: params.signal,
@@ -83,19 +85,8 @@ export async function requestMatrixRtcCredentials(params: {
   if (!candidate.jwt || Buffer.byteLength(candidate.jwt, "utf8") > MAX_JWT_BYTES) {
     throw new Error("MatrixRTC authorization returned an invalid token");
   }
-  let livekitUrl: URL;
-  try {
-    livekitUrl = new URL(candidate.url);
-  } catch {
-    throw new Error("MatrixRTC authorization returned an invalid LiveKit URL");
-  }
-  if (
-    livekitUrl.protocol !== "wss:" ||
-    livekitUrl.username ||
-    livekitUrl.password ||
-    livekitUrl.hostname !== endpoint.hostname
-  ) {
-    throw new Error("MatrixRTC authorization returned an untrusted LiveKit URL");
-  }
-  return { url: livekitUrl.toString(), token: candidate.jwt };
+  return {
+    url: normalizeMatrixRtcMediaUrl(candidate.url, params.authServiceUrl),
+    token: candidate.jwt,
+  };
 }
