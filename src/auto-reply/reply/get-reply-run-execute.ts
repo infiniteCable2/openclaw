@@ -390,7 +390,7 @@ export async function executePreparedReplyRun(
         sessionEntry: preparedSessionState.sessionEntry,
         senderIsOwner: command.senderIsOwner,
         operatorAuthority: opts?.operatorAuthority,
-        disableTools: false,
+        disableTools: opts?.disableTools === true,
       }),
       sessionKey,
       operatorProfileId: opts?.operatorAuthority?.profileId,

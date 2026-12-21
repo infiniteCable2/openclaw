@@ -132,6 +132,16 @@ async function resolveReplyFromConfig(
       isFastTestEnv,
       configOverride,
     });
+  if (cfg.agents?.inputProtection) {
+    const guard = await import("./input-protection.js");
+    const admission = await guard.protectReplyInput(cfg, ctx, opts);
+    if (admission.kind === "blocked") {
+      return admission.text ? { text: admission.text, isError: true } : undefined;
+    }
+    if (admission.kind === "restricted") {
+      opts = admission.options;
+    }
+  }
   let source = await prepareReplySourceInput(ctx, cfg, opts);
   opts = source.options;
   try {

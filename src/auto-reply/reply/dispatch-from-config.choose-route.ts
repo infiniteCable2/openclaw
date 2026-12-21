@@ -542,6 +542,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
   };
 
   const restrictedRuntime =
+    state.protectedInput ||
     replyOptions?.operatorAuthority?.participationCeiling ||
     admittedSessionSettingsRestrictRuntime(replyOptions?.admittedSessionSettings);
   let takeover:

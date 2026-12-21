@@ -3,13 +3,14 @@ import { isDeepStrictEqual } from "node:util";
 import {
   getConfiguredDecisionProviderIds,
   resolveDecisionModelSetting,
+  resolveInputProtectionModel,
 } from "../agents/decision-model-setting.js";
 import {
   isRecordedModelFallbackStop,
   recordModelFallbackStop,
 } from "../agents/model-fallback-stop.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
+import { createRuntimeConfigReader, getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../config/types.plugins.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
@@ -371,11 +372,20 @@ export class DecisionProviderHost {
           admissionError = { error };
           throw error;
         }
-        const currentConfig = readConfig();
-        const selection = resolveDecisionModelSetting(currentConfig, options.agentId);
+        const currentConfig = preparation?.inputProtection
+          ? (getRuntimeConfigSnapshot() ?? readConfig())
+          : readConfig();
+        const selection = preparation?.inputProtection
+          ? resolveInputProtectionModel(currentConfig)
+          : resolveDecisionModelSetting(currentConfig, options.agentId);
         if (
           getActiveSecretsRuntimeSnapshotRevisionState() !== health.secretRevision ||
           this.health !== health ||
+          (preparation?.inputProtection &&
+            !isDeepStrictEqual(
+              currentConfig.agents?.inputProtection,
+              config.agents?.inputProtection,
+            )) ||
           currentConfig.plugins?.enabled === false ||
           !isDeepStrictEqual(currentConfig.plugins?.entries?.[this.record.id], health.config) ||
           selection?.provider !== this.provider.id ||

@@ -153,6 +153,7 @@ export async function gatherDispatchRequest(
     turnAdoption,
     messageAuditTerminal,
     allowInboundHandlers: !params.replyOptions?.internalEventExecution,
+    protectedInput: false,
     get inboundDedupeReplayUnsafe() {
       const admission = replyOperationRunState.admission;
       return (
@@ -212,7 +213,18 @@ export async function gatherDispatchRequest(
       ? initialSessionStoreEntry.entry?.sessionId
       : undefined;
   const operatorRefusal = readChannelOperatorRefusal(ctx);
-  if (operatorRefusal) {
+  const protection =
+    cfg.agents?.inputProtection && !operatorRefusal
+      ? await (
+          await import("./input-protection.js")
+        ).protectReplyInput(cfg, ctx, normalizedParams.replyOptions, targetAgentId)
+      : undefined;
+  if (protection?.kind === "restricted") {
+    normalizedParams.replyOptions = protection.options;
+    state.protectedInput = true;
+  }
+  const refusalReply = operatorRefusal ?? (protection?.kind === "blocked" ? protection : undefined);
+  if (refusalReply) {
     const entry = initialSessionStoreEntry.entry;
     const sendPolicy = resolveSendPolicy({
       cfg,
@@ -222,11 +234,13 @@ export async function gatherDispatchRequest(
       chatType: entry?.chatType,
     });
     const queuedFinal =
-      operatorRefusal.text !== undefined &&
+      refusalReply.text !== undefined &&
+      !params.replyOptions?.abortSignal?.aborted &&
       sendPolicy === "allow" &&
-      dispatcher.sendFinalReply({ text: operatorRefusal.text, isError: true });
-    noteDispatchProcessedOutcome({ outcome: "error", reason: "operator-refused" });
-    messageAuditTerminal?.note("error", { reason: "operator-refused" });
+      dispatcher.sendFinalReply({ text: refusalReply.text, isError: true });
+    const reason = operatorRefusal ? "operator-refused" : "input-protection";
+    noteDispatchProcessedOutcome({ outcome: "error", reason });
+    messageAuditTerminal?.note("error", { reason });
     return {
       status: "complete" as const,
       result: { queuedFinal, counts: dispatcher.getQueuedCounts() },

@@ -461,3 +461,47 @@ it("rejects overload and pre-aborted V2 bridge calls before real profile selecti
   }
   expect(host.registry.decisionProviders[0]!.host.inspect(config).activeRequests).toBe(0);
 });
+
+it("keeps the protection route separate from the regular model even with the same purpose", async () => {
+  const cfg: OpenClawConfig = {
+    agents: {
+      inputProtection: {
+        model: "fixture/fixture-v1",
+        allowRequestText: true,
+        bindings: [{ profileIds: ["example"], policy: "youth" }],
+      },
+    },
+  };
+  const evaluate = vi.fn<DecisionProviderV2["evaluate"]>(async () => answer);
+  const builder = createDecisionRegistry(cfg, {
+    id: "fixture",
+    contractVersion: 2,
+    provider: { label: "Fixture", auth: [] },
+    evaluate,
+  });
+  onTestFinished(async () => {
+    prepareDecisionProviderReload(builder.registry, new Set([builder.record.id]));
+    await getPluginInstance(builder.record)?.dispose();
+  });
+  setRuntimeConfigSnapshot(cfg);
+  const opts = { ...options(), purpose: "input-protection" };
+  const regular = await evaluateDecisionV2InRegistry(richer, opts, builder.registry, cfg);
+  expect(regular.status).toBe("unavailable");
+  expect(evaluate).not.toHaveBeenCalled();
+  const run = () =>
+    evaluateDecisionV2InRegistry(
+      richer,
+      opts,
+      builder.registry,
+      cfg,
+      undefined,
+      undefined,
+      undefined,
+      { inputProtection: true },
+    );
+  expect(await run()).toMatchObject({ status: "ok" });
+  expect(evaluate).toHaveBeenCalledTimes(1);
+  setRuntimeConfigSnapshot({ agents: { defaults: { decisionModel: "fixture/fixture-v1" } } });
+  expect(await run()).toMatchObject({ status: "unavailable" });
+  expect(evaluate).toHaveBeenCalledTimes(1);
+});

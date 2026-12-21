@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { z } from "zod";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { AgentDefaultsSchema } from "./zod-schema.agent-defaults.js";
+import { DecisionModelSchema } from "./zod-schema.agent-model.js";
 import { AgentEntrySchema } from "./zod-schema.agent-runtime.js";
 
 export { BroadcastSchema } from "./zod-schema.messages.js";
@@ -52,14 +53,48 @@ const AgentEntryConfigSchema = z.preprocess(
   AgentEntrySchema.omit({ id: true }).extend({ default: z.boolean().optional() }),
 );
 
+const protectionIds = z.array(z.string().trim().min(1).max(128)).min(1).max(128);
+
+export const InputProtectionSchema = z.strictObject({
+  model: DecisionModelSchema.refine((value) => value.length > 0),
+  allowRequestText: z.literal(true),
+  timeoutMs: z.number().int().min(100).max(10000).optional(),
+  bindings: z
+    .array(
+      z
+        .strictObject({
+          agentIds: z.array(AgentIdKeySchema).min(1).max(128).optional(),
+          profileIds: protectionIds.optional(),
+          policy: z.enum(["youth", "privacy"]),
+        })
+        .refine(
+          (entry) => Boolean(entry.agentIds || entry.profileIds),
+          "A protection binding needs a scope",
+        ),
+    )
+    .min(1)
+    .max(64),
+});
+
 export const AgentsSchema = z
   .strictObject({
     ownership: z.literal("explicit").optional(),
+    inputProtection: InputProtectionSchema.optional(),
     defaults: z.lazy(() => AgentDefaultsSchema).optional(),
     entries: z.record(AgentIdKeySchema, AgentEntryConfigSchema).optional(),
   })
   .superRefine((value, ctx) => {
     const entries = Object.entries(value.entries ?? {});
+    const knownAgents = new Set(entries.map(([id]) => normalizeAgentId(id)));
+    for (const [index, binding] of (value.inputProtection?.bindings ?? []).entries()) {
+      if (binding.agentIds?.some((id) => !knownAgents.has(normalizeAgentId(id)))) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["inputProtection", "bindings", index, "agentIds"],
+          message: "Unknown protected agent",
+        });
+      }
+    }
     if (entries.length === 0) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

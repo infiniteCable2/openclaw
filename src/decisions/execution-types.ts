@@ -7,6 +7,8 @@ export type PrepareDecisionState = (
 ) => Promise<DecisionEntry | undefined>;
 
 export type DecisionPreparation = {
+  /** Host-selected route. A caller-supplied purpose string cannot select this model. */
+  readonly inputProtection?: boolean;
   readonly prepareState?: PrepareDecisionState;
   readonly onProfileRejection?: "unavailable";
 };

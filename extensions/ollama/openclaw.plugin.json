@@ -294,6 +294,20 @@
               "supportsTools": true,
               "supportsUsageInStreaming": true
             }
+          },
+          {
+            "id": "clef-2",
+            "name": "Clef 2",
+            "inference": {
+              "chat": false,
+              "decision": {
+                "protocol": "typesafe-systemone",
+                "input": ["text"],
+                "questions": {"boolean": {"probabilities":"boolean","abstention":false}},
+                "reasoning": {"modes":["auto"]},
+                "limits": {"maxQuestions":64}
+              }
+            }
           }
         ]
       }
@@ -330,6 +344,7 @@
     ]
   },
   "contracts": {
+    "decisionProviders": ["ollama-cloud"],
     "embeddingProviders": ["ollama"],
     "tools": ["node_inference"],
     "usageProviders": ["ollama"],

@@ -1,5 +1,6 @@
 import { collectConfiguredModelRefValues } from "@openclaw/model-catalog-core/configured-model-refs";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { ModelInferenceCapabilitiesSchema } from "openclaw/plugin-sdk/decisions";
 import { createLazyRuntimeMethod, createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { MemoryEmbeddingProviderAdapter } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { splitTrailingAuthProfile } from "openclaw/plugin-sdk/model-ref-parse";
@@ -29,6 +30,7 @@ import { buildOpenAICompatibleReplayPolicy } from "openclaw/plugin-sdk/provider-
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
 import { coerceSecretRef } from "openclaw/plugin-sdk/secret-input";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { ollamaProviderDiscovery } from "./provider-discovery.js";
 import {
   normalizeResolvedModel,
@@ -472,6 +474,9 @@ async function augmentConfiguredOllamaCatalogModels(params: {
   modelIdCatalog?: ProviderAugmentModelCatalogContext["modelIdCatalog"];
   capContextTokens?: boolean;
 }): Promise<ProviderAugmentModelCatalogContext["entries"]> {
+  // A decision model has no /api/show chat metadata. Preserve its route even
+  // when runtime discovery replaces the bundled catalog with a bare row.
+  const decisionRows: ProviderAugmentModelCatalogContext["entries"][number][] = [];
   const providerPrefix = `${params.provider.toLowerCase()}/`;
   const configuredProvider = resolveConfiguredOllamaProviderConfig({
     config: params.config,
@@ -500,6 +505,22 @@ async function augmentConfiguredOllamaCatalogModels(params: {
       continue;
     }
     const id = entry.id.trim();
+    if (params.provider === OLLAMA_CLOUD_PROVIDER_ID && id === "clef-2") {
+      ids.delete(id);
+      if (
+        baseUrl === OLLAMA_CLOUD_BASE_URL &&
+        (!entry.baseUrl || entry.baseUrl === OLLAMA_CLOUD_BASE_URL)
+      ) {
+        const definition = manifest.modelCatalog.providers["ollama-cloud"].models.find(
+          (row) => row.id === id,
+        );
+        decisionRows.push({
+          ...entry,
+          inference: ModelInferenceCapabilitiesSchema.parse(definition?.inference),
+        });
+      }
+      continue;
+    }
     const previous = catalog.get(id);
     if (!matchesServer(entry.baseUrl)) {
       if (previous === undefined) {
@@ -531,7 +552,7 @@ async function augmentConfiguredOllamaCatalogModels(params: {
     ];
   });
   if (models.length === 0) {
-    return [];
+    return decisionRows;
   }
   const isLocalBaseUrl = isLocalOllamaBaseUrl(baseUrl);
   const env = params.env;
@@ -565,7 +586,7 @@ async function augmentConfiguredOllamaCatalogModels(params: {
     return allowAmbientEnvFallback ? readConcreteOllamaApiKey(env.OLLAMA_API_KEY) : undefined;
   })();
   if (!isLocalBaseUrl && !showApiKey) {
-    return [];
+    return decisionRows;
   }
   const providerConfig: ModelProviderConfig = {
     ...configuredProvider,
@@ -573,7 +594,7 @@ async function augmentConfiguredOllamaCatalogModels(params: {
     baseUrl,
     api: configuredProvider?.api ?? "ollama",
   };
-  const entries: ProviderAugmentModelCatalogContext["entries"] = [];
+  const entries: ProviderAugmentModelCatalogContext["entries"] = decisionRows;
   const listing = params.modelIdCatalog;
   // Discovery and configured probes can use different credentials even on
   // the same server. Only reuse exclusions for the same request scope.
@@ -815,6 +836,15 @@ export default definePluginEntry({
           ? undefined
           : "Ollama Cloud requires an API key. If needed, set OLLAMA_API_KEY (not ollama-local). " +
             "Check IDs: `openclaw models list --refresh --provider ollama-cloud`.",
+    });
+    api.registerDecisionProvider({
+      id: OLLAMA_CLOUD_PROVIDER_ID,
+      contractVersion: 2,
+      async evaluate(batch, context) {
+        context.signal.throwIfAborted();
+        const { evaluateCloudDecision } = await import("./src/decision.js");
+        return evaluateCloudDecision(batch, context);
+      },
     });
     api.registerProvider({
       id: OLLAMA_PROVIDER_ID,

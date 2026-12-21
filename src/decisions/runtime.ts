@@ -1,5 +1,8 @@
 import { bindOperatorModelExecution } from "../agents/admitted-run-context.js";
-import { resolveDecisionModelSetting } from "../agents/decision-model-setting.js";
+import {
+  resolveDecisionModelSetting,
+  resolveInputProtectionModel,
+} from "../agents/decision-model-setting.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { normalizeModelRef } from "../agents/model-selection-normalize.js";
 import { getRuntimeConfig } from "../config/config.js";
@@ -181,7 +184,10 @@ async function evaluateVersion(
     return skipped({ status: "unavailable", reason: "unsupported-input" });
   }
   const pluginPolicy = resolvePluginLlmPolicy(config, consumerId);
-  const selected = resolveDecisionModelSetting(config, options.agentId);
+  const selected =
+    preparation?.inputProtection === true
+      ? resolveInputProtectionModel(config)
+      : resolveDecisionModelSetting(config, options.agentId);
   if (!selected) {
     return skipped({ status: "unavailable", reason: "disabled" });
   }

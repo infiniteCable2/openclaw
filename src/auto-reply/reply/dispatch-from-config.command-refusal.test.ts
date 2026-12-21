@@ -415,3 +415,50 @@ it.for([false, true])(
     expect(getSessionControllerOperation(targetKey)).toBeUndefined();
   },
 );
+
+it("stops a protected request before execution, then carries a fresh restricted admission into the actual runner", async () => {
+  cfg.agents = {
+    ...cfg.agents,
+    inputProtection: {
+      allowRequestText: true,
+      model: "fixture/synthetic",
+      bindings: [{ profileIds: ["example"], policy: "youth" }],
+    },
+  };
+  await persistConfig();
+  const runtime = await import("../../decisions/runtime.js");
+  const check = vi
+    .spyOn(runtime, "evaluateDecisionV2InRegistry")
+    .mockResolvedValueOnce({ status: "unavailable", reason: "deadline" })
+    .mockImplementationOnce(async (batch) => ({
+      status: "ok",
+      result: {
+        model: "synthetic",
+        answers: Object.fromEntries(
+          Object.keys(batch.questions).map((id) => [
+            id,
+            { type: "boolean", probabilityTrue: id === "benign" ? 1 : 0 },
+          ]),
+        ),
+      },
+      provenance: { providerId: "fixture", runtimeGeneration: "test", rubricVersion: "1" },
+    }));
+  function bindRequester(ctx: MsgContext) {
+    ctx.ChatType = "direct";
+    ctx.From = channel + ":member";
+    ctx.SessionKey = "agent:main:" + channel + ":direct:member";
+    bindRequesterProfile(ctx, { id: "example", displayName: null, isCurrent: () => true });
+  }
+  try {
+    const first = await send("member", "Synthetic unavailable", false, { bindRequester });
+    expect(first.texts).toEqual([expect.stringContaining("nicht sicher prüfen")]);
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    const second = await send("member", "Synthetic story", false, { bindRequester });
+    expect(second.texts).toEqual(["Synthetic final answer."]);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(runEmbeddedAgent).mock.calls[0]?.[0].disableTools).toBe(true);
+  } finally {
+    check.mockRestore();
+  }
+});

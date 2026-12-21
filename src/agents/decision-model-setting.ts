@@ -9,8 +9,14 @@ export function resolveDecisionModelSetting(config: OpenClawConfig, agentId?: st
   return value ? (parseProviderModelRef(value) ?? undefined) : undefined;
 }
 
+export function resolveInputProtectionModel(config: OpenClawConfig) {
+  const ref = config.agents?.inputProtection?.model;
+  return ref ? (parseProviderModelRef(ref) ?? undefined) : undefined;
+}
+
 export function getConfiguredDecisionProviderIds(config: OpenClawConfig): string[] {
   const refs = [
+    config.agents?.inputProtection?.model,
     config.agents?.defaults?.decisionModel,
     ...listAgentEntries(config).map((entry) => entry.decisionModel),
   ];

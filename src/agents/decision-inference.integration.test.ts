@@ -23,6 +23,7 @@ import {
   createContext,
   createOperatorClient,
 } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import type { ProviderModelRouteCandidate } from "../plugin-sdk/provider-model-types.js";
 import {
   assertProviderAuthAuthority,
@@ -1402,3 +1403,110 @@ it("runs both SDK versions through the source TypeSafe plugin, prepared auth, an
     },
   );
 });
+
+it("prepares Ollama Cloud protection through its registered provider without enabling general decisions", async () => {
+  const provider = "ollama-cloud";
+  const model = "clef-2";
+  await harness.withDecisionServer(
+    () => ({
+      status: 200,
+      body: {
+        model,
+        answers: { q: { type: "noul", noul: 0.9 } },
+        usage: { input_tokens: 12, output_tokens: 1 },
+      },
+    }),
+    async ({ requests, mockFetch }) => {
+      const state = await createOpenClawTestState({ applyEnv: false });
+      const cfg = harness.decisionConfig(state.root, "", {
+        allow: ["ollama"],
+        entries: { ollama: { enabled: true } },
+      });
+      cfg.agents = {
+        ...cfg.agents,
+        inputProtection: {
+          allowRequestText: true,
+          model: provider + "/" + model,
+          bindings: [{ agentIds: ["main"], policy: "youth" }],
+        },
+      };
+      cfg.models = {
+        providers: {
+          [provider]: {
+            baseUrl: "https://ollama.com",
+            api: "ollama",
+            apiKey: "synthetic-ollama",
+            models: [],
+          },
+        },
+      };
+      const env = harness.decisionEnv(
+        state.root,
+        {
+          ...state.envVars,
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+          OLLAMA_API_KEY: undefined,
+          HTTPS_PROXY: undefined,
+          ALL_PROXY: undefined,
+          HTTP_PROXY: undefined,
+          https_proxy: undefined,
+          all_proxy: undefined,
+          http_proxy: undefined,
+        },
+        fileURLToPath(new URL("../../extensions", import.meta.url)),
+      );
+      mockFetch("https://ollama.com/v1/systemone");
+      try {
+        await withEnvAsync(env, async () => {
+          const registry = await harness.activateDecisionRegistry(cfg, {
+            env,
+            onlyPluginIds: ["ollama"],
+            preferBuiltPluginArtifacts: false,
+            pluginSdkResolution: "src",
+          });
+          await using prepared = await harness.prepareDecisionRuntime(cfg, provider, model);
+          expect(
+            prepared.snapshot.modelCatalog.entries.some(
+              (row) =>
+                row.id === model && row.provider === provider && row.inference?.chat === true,
+            ),
+          ).toBe(false);
+          const opts = harness.decisionOptions({
+            purpose: "input-protection",
+            agentId: "main",
+            timeoutMs: 10000,
+          });
+          expect(
+            (await evaluateDecisionV2InRegistry(textBatch(), opts, registry, cfg)).status,
+          ).toBe("unavailable");
+          const result = await withGuardedFetchRequestAuthority(undefined, () =>
+            evaluateDecisionV2InRegistry(
+              textBatch(),
+              opts,
+              registry,
+              cfg,
+              undefined,
+              undefined,
+              undefined,
+              { inputProtection: true, onProfileRejection: "unavailable" },
+            ),
+          );
+          expect(result).toMatchObject({
+            status: "ok",
+            result: { model, answers: { q: { type: "boolean", probabilityTrue: 0.9 } } },
+          });
+          expect(requests).toHaveLength(1);
+          expect(requests[0]?.headers.get("authorization")).toBe("Bearer synthetic-ollama");
+          expect(requests[0]?.body).toEqual({
+            model,
+            state: "synthetic evidence",
+            questions: { q: { type: "noul" } },
+          });
+        });
+      } finally {
+        await resetPreparedModelRuntimeSnapshotsForTest();
+        await state.cleanup();
+      }
+    },
+  );
+}, 60000);
