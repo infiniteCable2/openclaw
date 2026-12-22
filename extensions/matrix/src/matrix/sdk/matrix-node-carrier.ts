@@ -15,6 +15,7 @@ import {
 } from "../node-carrier-wire.js";
 import {
   type LiveProgress,
+  type WorkResult,
   type DetailsResult,
   readProgressRequest,
   PROGRESS_EVENT,
@@ -92,6 +93,7 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
       | MatrixNodeCarrierMessage
       | MatrixAssistantCapabilityResponse
       | LiveProgress
+      | WorkResult
       | DetailsResult
       | CancelResult,
     assertCurrent: () => void,
@@ -232,6 +234,9 @@ export function createMatrixNodeCarrierFacade(client: MatrixClient, owner: objec
       return send(PROGRESS_EVENT, peer, message, assertCurrent);
     },
     sendDetailsResult(peer: MatrixNodePeer, message: DetailsResult, assertCurrent: () => void) {
+      return send(PROGRESS_EVENT, peer, message, assertCurrent);
+    },
+    sendWorkResult(peer: MatrixNodePeer, message: WorkResult, assertCurrent: () => void) {
       return send(PROGRESS_EVENT, peer, message, assertCurrent);
     },
     sendProgress(peer: MatrixNodePeer, message: LiveProgress, assertCurrent: () => void) {

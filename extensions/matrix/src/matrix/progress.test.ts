@@ -2,6 +2,7 @@ import { afterEach, describe, it, expect, vi } from "vitest";
 import type { CoreConfig } from "../types.js";
 import {
   type ProgressRequest,
+  type WorkResult,
   type DetailsResult,
   type CancelResult,
   readProgressRequest,
@@ -68,6 +69,7 @@ function setup(pause?: Promise<void>, textOnly = false) {
   }
   let receive!: (peer: MatrixNodePeer, sub: ProgressRequest) => void;
   const sent: LiveProgress[] = [];
+  const work: WorkResult[] = [];
   const results: CancelResult[] = [];
   const pages: DetailsResult[] = [];
   const controller = new AbortController();
@@ -91,6 +93,10 @@ function setup(pause?: Promise<void>, textOnly = false) {
         receive = fn;
         return () => {};
       },
+      async sendWorkResult(_peer, message, check) {
+        check();
+        work.push(message);
+      },
       async sendDetailsResult(_peer, m, check) {
         check();
         pages.push(m);
@@ -108,6 +114,7 @@ function setup(pause?: Promise<void>, textOnly = false) {
   });
   return {
     receive,
+    work,
     results,
     pages,
     hub,
@@ -881,4 +888,115 @@ it("supports a personal encrypted text binding without RTC and rechecks authoriz
   await vi.advanceTimersByTimeAsync(260);
   expect(sent).toHaveLength(1);
   hub.dispose();
+});
+
+const query = { ...subscription, kind: "work_list" as const, query_id: "b".repeat(32) };
+it("accepts only a personal work opt-in for this device and subscription", async () => {
+  expect(readProgressRequest(query)).toEqual(query);
+  for (const bad of [
+    { ...query, query_id: "A".repeat(32) },
+    { ...query, agentId: "other" },
+    { ...query, query_id: undefined },
+  ]) {
+    expect(readProgressRequest(bad)).toBeUndefined();
+  }
+  const t = await subscribed();
+  t.receive({ ...peer, deviceKey: "other" }, query);
+  t.receive(peer, { ...query, subscription_id: "e".repeat(32) });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(t.work).toHaveLength(0);
+  t.receive(peer, query);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(t.work).toMatchObject([{ kind: "work_snapshot", rev: 1, items: [], complete: true }]);
+  t.policy.direct = false;
+  t.begin()?.callbacks.onAgentRunStart("hidden");
+  await vi.advanceTimersByTimeAsync(300);
+  expect(t.work).toHaveLength(1);
+  t.hub.dispose();
+});
+it("binds a consumed note to exactly the observed run, keeps followups and rejects another thread", async () => {
+  const t = await subscribed();
+  const first = t.begin()!;
+  first.callbacks.onAgentRunStart("runtime-private");
+  const second = t.hub.begin({ ...request, eventId: "$second" })!;
+  const ingress = second.bindIngress({ onAdopted: vi.fn(), onSettled: vi.fn() });
+  ingress.onDeferred?.();
+  await ingress.onAdopted();
+  await ingress.onSettled?.();
+  t.receive(peer, query);
+  await vi.advanceTimersByTimeAsync(2);
+  expect(t.work[0]?.items.map((item) => item.state)).toContain("waiting");
+  second.callbacks.onInputDisposition({ kind: "joined", targetRunId: "runtime-private" });
+  const other = t.hub.begin({ ...request, eventId: "$third", threadId: "$other" })!;
+  other.callbacks.onQueuedFollowupAdmitted();
+  other.callbacks.onInputDisposition({ kind: "joined", targetRunId: "runtime-private" });
+  const follow = t.hub.begin({ ...request, eventId: "$fourth" })!;
+  follow.callbacks.onQueuedFollowupAdmitted();
+  follow.callbacks.onInputDisposition({ kind: "followup" });
+  await vi.advanceTimersByTimeAsync(301);
+  const items = t.work.at(-1)!.items;
+  const parent = items.find((i) => i.request_event_id === request.eventId)!;
+  expect(parent.state).toBe("running");
+  expect(items.find((i) => i.request_event_id === "$second")).toMatchObject({
+    state: "joined",
+    parent_id: parent.id,
+  });
+  expect(items.find((i) => i.request_event_id === "$third")?.state).toBe("unknown");
+  expect(items.find((i) => i.request_event_id === "$fourth")?.state).toBe("waiting");
+  expect(JSON.stringify(t.work)).not.toContain("runtime-private");
+  first.finish("completed");
+  follow.callbacks.onAgentRunStart("next");
+  await vi.advanceTimersByTimeAsync(300);
+  const last = t.work.at(-1)!;
+  expect(last.kind).toBe("work_change");
+  expect(last.items.find((i) => i.request_event_id === "$fourth")?.state).toBe("running");
+  expect(t.work.map((m) => m.rev)).toEqual(t.work.map((_, i) => i + 1));
+  t.hub.dispose();
+});
+it("bounds work replies and rechecks the verified device on renewal", async () => {
+  const t = await subscribed();
+  for (let i = 0; i < 30; i++) {
+    t.hub
+      .begin({ ...request, eventId: "$" + i + "x".repeat(500) })!
+      .callbacks.onAgentRunStart("id-" + i);
+  }
+  t.receive(peer, query);
+  await vi.advanceTimersByTimeAsync(300);
+  const result = t.work.at(-1)!;
+  expect(result.complete).toBe(false);
+  expect(result.items).toHaveLength(24);
+  expect(result.items.every((item) => !item.request_event_id && !item.thread_id)).toBe(true);
+  expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(16384);
+  const count = t.work.length;
+  t.policy.key = "revoked";
+  t.receive(peer, { ...query, query_id: "9".repeat(32) });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(t.work).toHaveLength(count);
+  t.hub.dispose();
+});
+
+it("keeps Unicode byte bounds, unique identities and safe optional references", async () => {
+  const { fitWorkResult } = await import("./personal-work.js");
+  const items = Array.from({ length: 24 }, (_, n) => ({
+    id: n.toString(16).padStart(32, "0"),
+    state: "running" as const,
+    source: "matrix" as const,
+    title: "🍏".repeat(100),
+    request_event_id: "$" + "🧪".repeat(120),
+    updated_ms: 10,
+  }));
+  const result = fitWorkResult(
+    query,
+    "e".repeat(32),
+    1,
+    [{ ...items[0]!, title: "bad\ntext", thread_id: "$bad id", started_ms: 0 }, ...items],
+    true,
+  );
+  expect(result.items[0]?.request_event_id).toBeUndefined();
+  expect(result.items[0]?.title).toBeUndefined();
+  expect(result.items[0]?.started_ms).toBeUndefined();
+  expect(result.items[1]?.title).toBe(items[1]?.title);
+  expect(result.items[1]?.id).toBe(items[1]?.id);
+  expect(result.complete).toBe(false);
+  expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(16384);
 });

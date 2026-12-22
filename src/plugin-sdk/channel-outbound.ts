@@ -304,3 +304,10 @@ export {
   resolveTranscriptBackedChannelFinalText,
   selectLongerFinalText,
 } from "../channels/streaming-final-text.js";
+
+export async function readPersonalWork(
+  query: Parameters<typeof import("../auto-reply/personal-work.runtime.js").readPersonalWork>[0],
+) {
+  const runtime = await import("../auto-reply/personal-work.runtime.js");
+  return runtime.readPersonalWork(query);
+}

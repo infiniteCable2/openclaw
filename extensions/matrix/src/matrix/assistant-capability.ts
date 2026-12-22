@@ -85,7 +85,10 @@ export async function resolveMatrixAssistantCapabilityRoute(params: {
       groupPolicy: "disabled",
       allowFrom,
     });
-    return { discloseAgentId: result.ingress.admission === "dispatch" };
+    return {
+      discloseAgentId: result.ingress.admission === "dispatch",
+      sessionKey: route.route.sessionKey,
+    };
   } catch {
     return { discloseAgentId: false };
   }

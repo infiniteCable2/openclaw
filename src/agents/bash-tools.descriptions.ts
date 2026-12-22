@@ -3,11 +3,24 @@ import { EXEC_WAIT_RECIPE } from "./bash-tools.exec-output.js";
 export const EXEC_AUTO_REVIEW_GUIDANCE =
   "An automatic reviewer may deny a command and explain why; if denied, choose a materially safer alternative or ask the user, never work around the denial.";
 
+export const SSH_EXEC_GUIDANCE = "Run a foreground command on the configured SSH machine.";
+
 export function describeExecTool(params?: {
+  ssh?: boolean;
   hasCronTool?: boolean;
   hasProcessTool?: boolean;
   autoReview?: boolean;
 }): string {
+  if (params?.ssh) {
+    return [
+      SSH_EXEC_GUIDANCE,
+      "Use pwd to confirm the remote working directory. Use workdir for remote project paths. Gateway file tools use a separate workspace.",
+      "Use bounded commands and timeoutSeconds. No process handle, background execution, terminal or environment overrides are available here. Do not detach with nohup or setsid or wait in sleep loops. Check remote state before retrying an uncertain result.",
+      params.autoReview ? EXEC_AUTO_REVIEW_GUIDANCE : undefined,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
   const continuation =
     params?.hasProcessTool === false
       ? ["Run shell and wait for completion."]

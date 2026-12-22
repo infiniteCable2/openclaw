@@ -103,7 +103,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
     lifecycle: MatrixIngressDeliveryLifecycle,
   ) => {
     const activity: { turn?: MatrixProgressTurn } = {};
-    let completion: "completed" | "failed" | "cancelled" = "cancelled";
+    let completion: "completed" | "failed" | "cancelled" | "unknown" = "unknown";
     let draftControllerRef: Awaited<ReturnType<typeof createMatrixDraftController>> | undefined;
     try {
       const eventType = event.type;
@@ -588,7 +588,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         : !queuedFinal && replyDispatcher.nonFinalReplyDeliveryFailed()
           ? "non-final"
           : undefined;
-      completion = failedDeliveryKind ? "failed" : progress?.accepted() ? "completed" : "cancelled";
+      completion = failedDeliveryKind ? "failed" : progress?.accepted() ? "completed" : "unknown";
       if (failedDeliveryKind) {
         logVerboseMessage(
           `matrix: ${failedDeliveryKind} reply delivery failed room=${roomId} id=${messageId}; turn already adopted`,
@@ -621,7 +621,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       throw err;
     } finally {
       if (!activity.turn?.isQueued() || completion === "failed") {
-        activity.turn?.finish(completion);
+        activity.turn?.finish(lifecycle.abortSignal?.aborted ? "cancelled" : completion);
       }
       // Stop the draft stream timer so partial drafts don't leak if the
       // model run throws or times out mid-stream.

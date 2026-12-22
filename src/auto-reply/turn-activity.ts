@@ -492,9 +492,7 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
     }
     began = Date.now();
     rev = 0;
-    if (records.size) {
-      emit();
-    }
+    emit();
   }
   function defer() {
     if (ended || queued) {
@@ -513,20 +511,40 @@ export function createTurnActivity(publish: (snapshot: ActivitySnapshot) => void
         }
         return accepted;
       },
-      onSettled() {
+      ...(source.onDropped
+        ? {
+            onDropped(reason: Parameters<NonNullable<TurnAdoptionLifecycle["onDropped"]>>[0]) {
+              if (queued) {
+                finish("rejected");
+              }
+              return source.onDropped?.(reason);
+            },
+          }
+        : {}),
+      onAbandoned() {
         if (queued) {
-          finish("cancelled");
+          finish(source.abortSignal?.aborted ? "cancelled" : "unknown");
         }
-        return source.onSettled?.();
+        return source.onAbandoned?.();
       },
     };
   }
   const callbacks = {
     suppressDefaultToolProgressMessages: true,
+    onInputDisposition(result) {
+      if (result.kind === "followup" || result.kind === "owned") {
+        return;
+      }
+      if (result.kind === "unknown" && !queued) {
+        return;
+      }
+      queued = false;
+      finish(result.kind === "joined" ? "completed" : result.kind);
+    },
     onQueuedFollowupAdmitted: defer,
     onQueuedFollowupSettled(outcome) {
       queued = false;
-      finish(status(outcome) ?? "cancelled");
+      finish(status(outcome) ?? "unknown");
     },
     onAgentRunStart() {
       if (ended) {

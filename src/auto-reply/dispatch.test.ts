@@ -256,6 +256,39 @@ describe("withReplyDispatcher", () => {
     expect(channelObserver).toHaveBeenCalledWith(typingController);
   });
 
+  it.each([false, true])(
+    "reports the exact steering receipt after dispatch (aborted %s)",
+    async (aborted) => {
+      const { resolveReplyOperationRunState } =
+        await import("./reply/reply-operation-run-state.js");
+      const disposition = vi.fn();
+      hoisted.createReplyDispatcherWithTypingMock.mockReturnValueOnce({
+        dispatcher: createDispatcher([]),
+        replyOptions: {},
+        markDispatchIdle: vi.fn(),
+        markRunComplete: vi.fn(),
+      });
+      hoisted.dispatchReplyFromConfigMock.mockImplementationOnce(async ({ replyOptions }) => {
+        const state = resolveReplyOperationRunState(replyOptions)!;
+        state.admission = { status: "accepted", mode: "steer" };
+        state.steeredRunId = "exact";
+        if (aborted) {
+          state.messageInjectionAborted = true;
+        }
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      });
+      await dispatchInboundMessageWithBufferedDispatcher({
+        ctx: buildTestCtx(),
+        cfg: {},
+        dispatcherOptions: { deliver: async () => undefined },
+        replyOptions: { onInputDisposition: disposition },
+      });
+      expect(disposition).toHaveBeenCalledExactlyOnceWith(
+        aborted ? { kind: "cancelled" } : { kind: "joined", targetRunId: "exact" },
+      );
+    },
+  );
+
   it("passes runtime toolsAllow from buffered dispatch into reply resolution", async () => {
     hoisted.createReplyDispatcherWithTypingMock.mockReturnValueOnce({
       dispatcher: createDispatcher([]),

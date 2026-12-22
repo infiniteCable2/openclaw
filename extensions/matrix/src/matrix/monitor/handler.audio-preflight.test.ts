@@ -238,7 +238,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
   });
 
   it.each([true, false])(
-    "tracks verified voice ingress independently of previews (verified=%s)",
+    "reports unknown after successful transcription without delivery or cancellation (verified=%s)",
     async (verified) => {
       const { registerProgress } = await import("../progress.js");
       const roomId = "!room:example.org";
@@ -297,7 +297,7 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
           await vi.waitFor(() =>
             expect(sent.at(-1)).toMatchObject({
               request_event_id: "$audio1",
-              state: "cancelled",
+              state: "unknown",
               steps: [{ kind: "stt", state: "completed" }],
             }),
           );

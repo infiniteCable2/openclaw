@@ -29,7 +29,36 @@ export type DetailsResult = Omit<Details, "kind"> & {
 };
 export type CancelStatus = "requested" | "cancelled" | "finished" | "denied" | "unavailable";
 export type CancelResult = Omit<Cancel, "kind"> & { kind: "cancel_result"; status: CancelStatus };
-export type ProgressRequest = Subscription | Cancel | Details;
+export type WorkList = Base & { kind: "work_list"; query_id: string };
+export type WorkItem = {
+  id: string;
+  source: "matrix" | "session" | "media" | "subagent" | "cron" | "development" | "talk";
+  state:
+    | "joined"
+    | "running"
+    | "waiting"
+    | "needs_input"
+    | "scheduled"
+    | "completed"
+    | "failed"
+    | "unknown"
+    | "cancelled";
+  request_event_id?: string;
+  thread_id?: string;
+  parent_id?: string;
+  title?: string;
+  started_ms?: number;
+  updated_ms?: number;
+  next_ms?: number;
+};
+export type WorkResult = Omit<WorkList, "kind"> & {
+  kind: "work_snapshot" | "work_change";
+  generation: string;
+  rev: number;
+  complete: boolean;
+  items: WorkItem[];
+};
+export type ProgressRequest = Subscription | Cancel | Details | WorkList;
 export type Subscription = Base & {
   v: typeof PROGRESS_VERSION;
   kind: "subscribe" | "unsubscribe";
@@ -67,6 +96,9 @@ export function readProgressRequest(content: Record<string, unknown>): ProgressR
     return;
   }
   const count = Object.keys(content).length;
+  if (kind === "work_list" && count === 5 && isHex(content.query_id)) {
+    return { v, kind, room_id, subscription_id, query_id: content.query_id };
+  }
   if (kind === "subscribe" || kind === "unsubscribe") {
     if (count === 4) {
       return { v, kind, room_id, subscription_id };

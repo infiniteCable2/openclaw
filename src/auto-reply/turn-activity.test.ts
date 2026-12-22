@@ -393,7 +393,37 @@ it("respects refused deferral and closes unadopted work when the source settles"
   const accepted = turn.bindIngress({ onAdopted: vi.fn(), onSettled });
   accepted.onDeferred?.();
   expect(turn.isQueued()).toBe(true);
+  accepted.onAbandoned?.();
   accepted.onSettled?.();
   expect(turn.isEnded()).toBe(true);
   expect(onSettled).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])(
+  "does not mistake mailbox cleanup for cancellation (settle first %s)",
+  (early) => {
+    const states: string[] = [];
+    const turn = createTurnActivity((s) => states.push(s.state));
+    const hooks = turn.bindIngress({ onAdopted: vi.fn(), onSettled: vi.fn() });
+    hooks.onDeferred?.();
+    hooks.onAdopted();
+    if (early) {
+      hooks.onSettled?.();
+    }
+    turn.callbacks.onInputDisposition({ kind: "joined", targetRunId: "original" });
+    if (!early) {
+      hooks.onSettled?.();
+    }
+    expect(states).toEqual(["waiting", "completed"]);
+  },
+);
+it("keeps an empty live phase after a real comment", () => {
+  const send = vi.fn();
+  const turn = createTurnActivity(send);
+  turn.start("code")("completed");
+  turn.seal(() => {}, turn.snapshot("sealed", true));
+  expect(send).toHaveBeenLastCalledWith(
+    expect.objectContaining({ state: "running", phase: 2, steps: [] }),
+  );
+  expect(turn.isEnded()).toBe(false);
 });

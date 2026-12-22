@@ -62,6 +62,7 @@ import {
   resolveExecReviewerDefaults,
 } from "./bash-tools.exec-support.js";
 import {
+  usesSshExec,
   canInterruptExec,
   resolveExecElevatedMode,
   resolveExecHost,
@@ -166,6 +167,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     displaySummary: EXEC_TOOL_DISPLAY_SUMMARY,
     get description() {
       return describeExecTool({
+        ssh: usesSshExec(defaults),
         hasCronTool: defaults?.hasCronTool === true,
         autoReview: defaults?.mode === "auto",
       });

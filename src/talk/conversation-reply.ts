@@ -325,11 +325,12 @@ async function executeConversationReply(
     dispatchReturned = true;
     const admission = runState.admission;
     if (admission?.status === "accepted" && !(admission.mode === "followup" && nativeRunBound)) {
-      const committed = runState.messageInjectionAborted !== true;
+      const disposition = state.resolveInputDisposition(runState);
+      const committed = disposition.kind !== "cancelled";
       notifyDisposition(
         admission.mode,
         committed,
-        admission.mode === "steer" && committed ? runState.steeredRunId : undefined,
+        disposition.kind === "joined" ? disposition.targetRunId : undefined,
       );
     } else if (admission?.status === "owned" || (!deferred && !admission)) {
       notifyDisposition("owned", true);

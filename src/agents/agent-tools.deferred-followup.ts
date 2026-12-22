@@ -5,6 +5,7 @@ import {
   describeExecTool,
   describeProcessTool,
   EXEC_AUTO_REVIEW_GUIDANCE,
+  SSH_EXEC_GUIDANCE,
 } from "./bash-tools.descriptions.js";
 import { describeAgentsListTool, describeAgentsWaitTool } from "./tool-description-presets.js";
 import { isAutomationsToolName } from "./tools/automations-tool-name.js";
@@ -87,6 +88,7 @@ export function applyToolAvailabilityDescriptions(tools: AnyAgentTool[]): AnyAge
       return replaceDescription(
         tool,
         describeExecTool({
+          ssh: tool.description.startsWith(SSH_EXEC_GUIDANCE),
           hasCronTool,
           hasProcessTool,
           autoReview: tool.description.includes(EXEC_AUTO_REVIEW_GUIDANCE),

@@ -113,3 +113,36 @@ export function recordReplyPreRunRejection(
     state.preRunRejection ??= rejection;
   }
 }
+
+export function resolveInputDisposition(
+  state: ReplyOperationRunState,
+): import("../get-reply-options.types.js").InputDisposition {
+  const receipt = state.admission;
+  if (
+    state.messageInjectionAborted ||
+    (receipt?.status === "skipped" && receipt.reason === "aborted")
+  ) {
+    return { kind: "cancelled" };
+  }
+  if (receipt?.status === "accepted") {
+    if (receipt.mode === "followup") {
+      return { kind: "followup" };
+    }
+    return state.steeredRunId
+      ? { kind: "joined", targetRunId: state.steeredRunId }
+      : { kind: "unknown" };
+  }
+  if (receipt?.status === "owned") {
+    return { kind: "owned" };
+  }
+  if (
+    state.preRunRejection ||
+    (receipt?.status === "skipped" &&
+      ["queue-cap", "question-response-refused", "question-response-rejected"].includes(
+        receipt.reason,
+      ))
+  ) {
+    return { kind: "rejected" };
+  }
+  return { kind: "unknown" };
+}

@@ -1,6 +1,6 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
-import { isRequestedExecTargetAllowed } from "./bash-tools.exec-target.js";
+import { usesSshExec, isRequestedExecTargetAllowed } from "./bash-tools.exec-target.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { createCachedToolSchema } from "./schema/cached-schema.js";
 import { executionTitleSchema, optionalStringEnum } from "./schema/typebox.js";
@@ -84,25 +84,30 @@ export const execSchema = Type.Object({
 });
 
 export function createExecSchema(
-  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
+  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired" | "node">,
 ) {
   return execSchemas(defaults).standard;
 }
 
+export function createExecPresentationSchema(
+  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired" | "node">,
+) {
+  return execSchemas(defaults).presentation;
+}
 export function createExecCompletionSchema(
-  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
+  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired" | "node">,
 ) {
   return execSchemas(defaults).completion;
 }
 
 const execSchemas = createCachedToolSchema({
-  key: (defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">) =>
-    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}:${defaults?.sandbox?.placement === true}`,
+  key: (defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired" | "node">) =>
+    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${usesSshExec(defaults)}:${Boolean(defaults?.sandbox)}:${defaults?.sandbox?.placement === true}`,
   build: buildExecSchemas,
 });
 
 function buildExecSchemas(
-  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
+  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired" | "node">,
 ) {
   const sandboxAvailable = Boolean(defaults?.sandbox);
   const placementSandbox = defaults?.sandbox?.placement === true;
@@ -124,7 +129,25 @@ function buildExecSchemas(
       description: `Omit: named node or configured host (${configuredTarget === "auto" ? (sandboxAvailable ? "sandbox" : "gateway") : configuredTarget}). auto: configured host.`,
     }),
   });
-  return { standard, completion: Type.Omit(standard, ["yieldMs", "background"]) };
+  if (usesSshExec(defaults)) {
+    const remote = Type.Object({
+      title: standard.properties.title,
+      command: standard.properties.command,
+      workdir: standard.properties.workdir,
+      ask: standard.properties.ask,
+      timeoutSeconds: Type.Optional(
+        Type.Number({
+          description: "Remote command time limit in seconds. Check remote state after a timeout.",
+        }),
+      ),
+    });
+    return { standard, presentation: remote, completion: remote };
+  }
+  return {
+    standard,
+    presentation: standard,
+    completion: Type.Omit(standard, ["yieldMs", "background"]),
+  };
 }
 
 export const nodeExecSchema = Type.Object({

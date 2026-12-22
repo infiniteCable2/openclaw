@@ -46,6 +46,7 @@ import type {
 } from "./reply/reply-dispatcher.types.js";
 import {
   REPLY_OPERATION_RUN_STATE,
+  resolveInputDisposition,
   resolveReplyOperationRunState,
   type ReplyOperationRunState,
 } from "./reply/reply-operation-run-state.js";
@@ -326,7 +327,7 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
     : replyOptions.onTypingController;
   markReplyPayloadSendingBeforeDeliverInstalled(dispatcher, replyPayloadBeforeDeliver);
   try {
-    return await dispatchInboundMessage({
+    const result = await dispatchInboundMessage({
       ctx: finalized,
       cfg: params.cfg,
       dispatcher,
@@ -343,6 +344,8 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
       outboundHooks: ownership.outboundHooks,
       onSessionMetadataChanges: params.onSessionMetadataChanges,
     });
+    params.replyOptions?.onInputDisposition?.(resolveInputDisposition(replyOperationRunState));
+    return result;
   } finally {
     try {
       await settledDeliveries;

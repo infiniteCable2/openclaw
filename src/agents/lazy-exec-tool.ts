@@ -14,11 +14,11 @@ import { resolveAgentConfig } from "./agent-scope.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { shellExecRepeatIdentity } from "./bash-tools.exec-repeat.js";
-import { canInterruptExec } from "./bash-tools.exec-target.js";
+import { usesSshExec, canInterruptExec } from "./bash-tools.exec-target.js";
 import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import {
   createExecCompletionSchema,
-  createExecSchema,
+  createExecPresentationSchema,
   execSchema as execExecutionSchema,
 } from "./bash-tools.schemas.js";
 import { createExecToolExecutionTimeoutResolver } from "./exec-tool-timeout.js";
@@ -49,7 +49,7 @@ export function createLazyExecTool(
   const processToolAvailabilityRef = defaults?.processToolAvailabilityRef ?? {};
   const sessionsYieldAvailabilityRef = defaults?.sessionsYieldAvailabilityRef ?? {};
   let processToolOffered = processToolAvailabilityRef.value;
-  const execSchema = createExecSchema(defaults);
+  const execSchema = createExecPresentationSchema(defaults);
   const execCompletionSchema = createExecCompletionSchema(defaults);
   const parameters = () =>
     presentation?.parameters ?? (processToolOffered === false ? execCompletionSchema : execSchema);
@@ -82,6 +82,7 @@ export function createLazyExecTool(
         return (
           presentation?.description ??
           describeExecTool({
+            ssh: usesSshExec(defaults),
             hasCronTool: defaults?.hasCronTool === true,
             hasProcessTool: processToolOffered,
             autoReview: defaults?.mode === "auto",

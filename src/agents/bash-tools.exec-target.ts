@@ -159,3 +159,15 @@ export function canInterruptExec(args: unknown, defaults?: ExecToolDefaults): bo
     return false;
   }
 }
+
+export function usesSshExec(defaults?: {
+  host?: string;
+  node?: string;
+  sandboxRequired?: boolean;
+}) {
+  return (
+    defaults?.host === "node" &&
+    !defaults.sandboxRequired &&
+    defaults.node?.trim().startsWith("ssh:") === true
+  );
+}

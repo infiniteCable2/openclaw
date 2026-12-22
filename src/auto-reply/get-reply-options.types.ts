@@ -414,6 +414,7 @@ export type GetReplyOptions = {
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   queuedDeliveryCorrelations?: QueuedReplyDeliveryCorrelation[];
   onReplyPending?: () => void;
+  onInputDisposition?: (result: InputDisposition) => void;
   onQueuedFollowupAdmitted?: () => Promise<void> | void;
   onQueuedFollowupSettled?: (
     outcome?: RecordedAgentRunTerminalOutcome,
@@ -433,3 +434,7 @@ export type GetReplyOptions = {
   timeoutOverrideSeconds?: number;
   timeoutOverrideMs?: number;
 };
+
+export type InputDisposition =
+  | { kind: "joined"; targetRunId: string }
+  | { kind: "followup" | "owned" | "unknown" | "cancelled" | "rejected" };

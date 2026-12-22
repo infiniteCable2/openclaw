@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
   createTurnActivity,
+  readPersonalWork,
   fitActivitySnapshot,
   type ActivitySnapshot,
 } from "openclaw/plugin-sdk/channel-outbound";
@@ -8,10 +9,13 @@ import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import type { CoreConfig } from "../types.js";
 import { assistantAdmissions } from "./assistant-admission.js";
 import type { registerMatrixAssistantCapability } from "./assistant-capability.js";
+import { fitWorkResult, workState } from "./personal-work.js";
 import {
   PROGRESS_EVENT,
   PROGRESS_VERSION,
   type Details,
+  type WorkList,
+  type WorkItem,
   type ProgressContent,
   type Cancel,
   type CancelStatus,
@@ -24,6 +28,9 @@ function fitProgress<T extends ProgressContent>(data: T) {
 
 type Binding = { roomId: string; senderId: string; agentId: string; accountId: string };
 type Request = Binding & {
+  runId?: string;
+  started?: number;
+  joined?: string;
   eventId: string;
   threadId?: string;
   sessionKey: string;
@@ -31,7 +38,10 @@ type Request = Binding & {
   assertSource?: () => void;
 };
 type Control = { available(): boolean; cancel(check: () => void): Promise<CancelStatus> };
+type WorkView = { query: WorkList; rev: number; last?: string; busy?: boolean; dirty?: boolean };
 type Subscriber = {
+  work?: WorkView;
+  lastWork: Map<string, number>;
   v: typeof PROGRESS_VERSION;
   pageIds: Set<string>;
   ready?: Promise<void>;
@@ -55,7 +65,8 @@ type Access = Omit<
     | "sendProgress"
     | "sendDetailsResult"
     | "sendCancelResult"
-  >;
+  > &
+    Partial<Pick<MatrixNodeCarrierFacade, "sendWorkResult">>;
   resolveRoute(
     roomId: string,
     userId: string,
@@ -63,9 +74,15 @@ type Access = Omit<
     audience: { assertCurrent(): void },
     sessionKey?: string,
     threadId?: string,
-  ): Promise<{ discloseAgentId: boolean } | undefined>;
+  ): Promise<{ discloseAgentId: boolean; sessionKey?: string } | undefined>;
 };
-type Current = { control?: Control; request: Request; data: ProgressContent; expires: number };
+type Current = {
+  updated: number;
+  control?: Control;
+  request: Request;
+  data: ProgressContent;
+  expires: number;
+};
 const hubs = new WeakMap<object, ReturnType<typeof registerProgress>>();
 function same(a: Binding, b: Binding) {
   return (
@@ -92,6 +109,7 @@ export function registerProgress(owner: object, params: Access) {
       valid: () => boolean;
     }
   >();
+  const generationId = randomBytes(16).toString("hex");
   const epochs = new Map<string, object>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   let stopped = false;
@@ -146,7 +164,7 @@ export function registerProgress(owner: object, params: Access) {
       }
     };
     assertCurrent();
-    return assertCurrent;
+    return Object.assign(assertCurrent, { sessionKey: route.sessionKey });
   }
   function send(s: Subscriber, c: Current) {
     if (!s.confirmed || !same(s.binding, c.request) || !active(s) || c.expires <= Date.now()) {
@@ -304,6 +322,121 @@ export function registerProgress(owner: object, params: Access) {
       await client.sendDetailsResult(s.peer, result, assertCurrent);
     }
   }
+  async function refresh(s: Subscriber) {
+    const view = s.work;
+    if (!view || !active(s) || !s.confirmed || !client.sendWorkResult) {
+      return;
+    }
+    if (view.busy) {
+      view.dirty = true;
+      return;
+    }
+    view.busy = true;
+    try {
+      const current = await authorize(s);
+      if (!current || s.work !== view) {
+        return;
+      }
+      const checks: Array<() => void> = [current];
+      const verified = new Map<string, () => void>();
+      const parents = new Map<string, string | undefined>();
+      const items: WorkItem[] = [];
+      const sessions = new Set<string>();
+      for (const candidate of Array.from(latest.values())) {
+        let row = candidate;
+        if (!same(s.binding, row.request) || row.expires <= Date.now()) {
+          continue;
+        }
+        const routeKey = JSON.stringify([row.request.sessionKey, row.request.threadId]);
+        const check =
+          verified.get(routeKey) ?? (await authorize(s, row.request).catch(() => undefined));
+        const refreshed = latest.get(row.data.turn_id);
+        if (
+          !check ||
+          !refreshed ||
+          refreshed.request !== row.request ||
+          refreshed.expires <= Date.now()
+        ) {
+          continue;
+        }
+        row = refreshed;
+        verified.set(routeKey, check);
+        checks.push(check);
+        if (row.request.assertSource) {
+          checks.push(row.request.assertSource);
+        }
+        if (row.request.runId && !row.request.joined) {
+          parents.set(
+            row.request.runId,
+            parents.has(row.request.runId) ? undefined : row.data.turn_id,
+          );
+        }
+        const { request: r, data: d } = row;
+        if (!r.joined && ["running", "waiting", "sealed"].includes(d.state)) {
+          sessions.add(r.sessionKey);
+        }
+        items.push({
+          id: d.turn_id,
+          source: "matrix",
+          state: r.joined ? "joined" : workState(d),
+          request_event_id: r.eventId,
+          ...(r.threadId ? { thread_id: r.threadId } : {}),
+          ...(r.joined ? { parent_id: r.joined } : {}),
+          ...(d.title ? { title: d.title } : {}),
+          started_ms: r.started,
+          updated_ms: row.updated,
+        });
+      }
+      const native = current.sessionKey
+        ? await readPersonalWork({
+            cfg: params.currentConfig(),
+            agentId: s.binding.agentId,
+            sessionKey: current.sessionKey,
+            identity: { channelId: "matrix", accountId, senderId: s.binding.senderId },
+            assertCurrent: current,
+            activeSessionKeys: sessions,
+            parentForRun: (id) => parents.get(id),
+          }).catch(() => undefined)
+        : undefined;
+      try {
+        if (native) {
+          checks.push(native.assertCurrent);
+          items.push(...native.items);
+        }
+        const result = fitWorkResult(
+          view.query,
+          generationId,
+          view.rev + 1,
+          items,
+          native?.complete ?? !current.sessionKey,
+        );
+        const signature = JSON.stringify([result.complete, result.items]);
+        if (view.last === signature) {
+          return;
+        }
+        const check = () => {
+          if (s.work !== view) {
+            throw new Error("Superseded work request");
+          }
+          for (const guard of checks) {
+            guard();
+          }
+        };
+        check();
+        await client.sendWorkResult(s.peer, result, check);
+        view.rev = result.rev;
+        view.last = signature;
+      } finally {
+        native?.release();
+      }
+    } finally {
+      view.busy = false;
+      if (view.dirty && s.work === view) {
+        view.dirty = false;
+        void refresh(s).catch(() => {});
+      }
+    }
+  }
   const remove = client.subscribeProgress((peer, m) => {
     if (m.v !== PROGRESS_VERSION) {
       return;
@@ -311,6 +444,21 @@ export function registerProgress(owner: object, params: Access) {
     sweep();
     const key = JSON.stringify([peer.userId, peer.deviceId, m.room_id]);
     const previous = subs.get(key);
+    if (m.kind === "work_list") {
+      if (
+        previous &&
+        previous.id === m.subscription_id &&
+        previous.peer.deviceKey === peer.deviceKey &&
+        active(previous)
+      ) {
+        if (previous.work?.query.query_id === m.query_id) {
+          return;
+        }
+        previous.work = { query: m, rev: 0 };
+        void previous.ready?.then(() => refresh(previous)).catch(() => {});
+      }
+      return;
+    }
     if (m.kind === "details") {
       if (previous && previous.peer.deviceKey === peer.deviceKey) {
         void details(previous, m).catch(() => {});
@@ -349,6 +497,7 @@ export function registerProgress(owner: object, params: Access) {
     };
     const s: Subscriber = {
       v: m.v,
+      lastWork: new Map(),
       cancellations: new Map(),
       pageIds: new Set(),
       binding,
@@ -394,7 +543,13 @@ export function registerProgress(owner: object, params: Access) {
         timers.delete(first);
       }
     }
+    const previous = latest.get(id);
+    const changed =
+      !previous ||
+      workState(previous.data) !== workState(data) ||
+      previous.data.title !== data.title;
     latest.set(id, {
+      updated: changed ? Math.max(Date.now(), (previous?.updated ?? 0) + 1) : previous.updated,
       request,
       data,
       control: terminal ? undefined : control,
@@ -406,6 +561,10 @@ export function registerProgress(owner: object, params: Access) {
       if (c) {
         for (const s of subs.values()) {
           send(s, c);
+          if (s.work && same(s.binding, c.request) && c.updated !== s.lastWork.get(id)) {
+            s.lastWork.set(id, c.updated);
+            void refresh(s).catch(() => {});
+          }
         }
       }
     }
@@ -471,7 +630,8 @@ export function registerProgress(owner: object, params: Access) {
       epochs.set(request.roomId, generation);
       const valid = () => epochs.get(request.roomId) === generation;
       const source = request.assertSource;
-      const scopedRequest = {
+      const scopedRequest: Request = {
+        started: Date.now(),
         ...request,
         assertSource() {
           if (!valid()) {
@@ -518,6 +678,21 @@ export function registerProgress(owner: object, params: Access) {
         },
         () => valid() && admittedConfig === params.currentConfig(),
         Boolean(ownerSub),
+        (target) => {
+          const targets = Array.from(latest.values()).filter(
+            ({ request: r, expires }) =>
+              r !== scopedRequest &&
+              r.runId === target &&
+              r.sessionKey === request.sessionKey &&
+              r.threadId === request.threadId &&
+              same(r, request) &&
+              expires > Date.now(),
+          );
+          if (targets.length !== 1) {
+            return;
+          }
+          return targets[0]?.data.turn_id;
+        },
       );
       if (ownerSub) {
         readers.set(scopedRequest, {
@@ -547,6 +722,7 @@ export function createProgressTurn(
   authorize: () => Promise<(() => void) | undefined>,
   current: () => boolean = () => true,
   enableDetails = false,
+  parentForRun?: (target: string) => string | undefined,
 ) {
   const turn_id = randomBytes(16).toString("hex");
   let after_event_id: string | undefined;
@@ -611,6 +787,7 @@ export function createProgressTurn(
       activity.bindEvidence(runId);
     }
     run = runId;
+    request.runId = runId;
     running = Boolean(runId);
     activity.callbacks.onAgentRunStart();
   }
@@ -713,6 +890,16 @@ export function createProgressTurn(
     },
     callbacks: {
       ...activity.callbacks,
+      onInputDisposition(result: Parameters<typeof activity.callbacks.onInputDisposition>[0]) {
+        if (result.kind === "joined") {
+          request.joined = parentForRun?.(result.targetRunId);
+          if (!request.joined) {
+            activity.finish("unknown");
+            return;
+          }
+        }
+        activity.callbacks.onInputDisposition(result);
+      },
       ...(enableDetails
         ? {
             publicNarration() {
