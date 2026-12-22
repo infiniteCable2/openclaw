@@ -623,6 +623,43 @@ test("requires manual operator pairing and a matching personal profile before na
           echoOperator.close();
           echoNode.close();
         }
+        // A later config can no longer see the first setup grant. Its speaker is
+        // still enrolled, so another device must not take over its session.
+        const secondPath = makePath("second-speaker");
+        const secondSpeaker = loadOrCreateDeviceIdentity({ path: secondPath });
+        expect(
+          (
+            await rpcReq(admin, "users.linkChannelIdentity", {
+              profileId,
+              identity: { ...echoIdentity, senderId: secondSpeaker.deviceId },
+            })
+          ).ok,
+        ).toBe(true);
+        const duplicateIssuer = open(bind, {
+          [secondSpeaker.deviceId]: { ...grant, expiresAtMs: Date.now() + 120000 },
+        });
+        expect(
+          (await duplicateIssuer.connect({ deviceToken: credential }, upgradedScopes)).ok,
+        ).toBe(true);
+        const duplicateTicket = await duplicateIssuer.request(method, {
+          deviceId: secondSpeaker.deviceId,
+          publicKey: publicKeyRawBase64UrlFromPem(secondSpeaker.publicKeyPem),
+        });
+        expect(duplicateTicket.ok).toBe(true);
+        duplicateIssuer.close();
+        const duplicateCode = decodePairingSetupCode(
+          (duplicateTicket.payload as { setupCode: string }).setupCode,
+        );
+        if (!duplicateCode) {
+          throw new Error("Missing second test code");
+        }
+        expect(
+          (await connectNode(secondPath, { bootstrapToken: duplicateCode.bootstrapToken }, "echo"))
+            .ok,
+        ).toBe(false);
+        expect(
+          (await listDevicePairing()).paired.some((d) => d.deviceId === secondSpeaker.deviceId),
+        ).toBe(false);
         const echoStatus = () =>
           managed.request("device.pair.nodeStatus", { deviceId: echo.deviceId });
         expect(await echoStatus()).toMatchObject({

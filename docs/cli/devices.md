@@ -335,7 +335,10 @@ a permitted `agentId`, `expiresAtMs` in Unix milliseconds and one `access` value
 - `node` enrolls a node without granting speech.
 - `shared` requires an unlinked device and leaves personal sessions unavailable.
 - `voice` requires a matching Gateway paired-device profile link and a
-  dedicated `voiceSession` name. Configure the speaker for
+  dedicated `voiceSession` name. Give each speaker a distinct route.
+  A paired device reserves its route even after voice revocation until
+  you remove the pairing. Use a fresh route when changing owners.
+  Configure the speaker for
   `agent:<agentId>:voice:<voiceSession>`. The supported Echo client receives
   separate node and operator credentials. The operator has only
   `operator.read` and `operator.talk`.

@@ -496,6 +496,12 @@ const GatewayConfigObjectSchema = z
                     "Only voice setup requires a dedicated voice session name",
                   ),
               )
+              .refine((grants) => {
+                const routes = Object.values(grants)
+                  .filter((grant) => grant.access === "voice")
+                  .map((grant) => grant.agentId + ":" + grant.voiceSession);
+                return new Set(routes).size === routes.length;
+              }, "Give each personal speaker a distinct voice session")
               .optional(),
             autoApproveLocal: z.boolean().optional(),
             autoApproveCidrs: z.array(z.string()).optional(),

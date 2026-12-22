@@ -313,6 +313,17 @@ export function approveBootstrapDevicePairingInWorker(
   const approvedScopes = resolveDeviceProfileScopes(bootstrapProfile, approvedRoles);
   const result = withPendingDevicePairingApproval(requestId, nowMs, (state, pending, existing) => {
     const requestedRoles = resolveRequestedDeviceRoles(pending);
+    // A previous enrollment can outlive its grant. Check the live pairing store
+    // under the same lock that commits the new device, including revoked roles.
+    const voice = options?.setupVoice;
+    if (
+      voice &&
+      Object.values(state.pairedByDeviceId).some(
+        (device) => device.tokens?.operator?.setupVoice?.sessionKey === voice.sessionKey,
+      )
+    ) {
+      return { status: "forbidden", reason: "bootstrap-role-not-allowed", role: OPERATOR_ROLE };
+    }
     const missingRole = requestedRoles.find((role) => !approvedRoles.includes(role));
     if (missingRole) {
       return { status: "forbidden", reason: "bootstrap-role-not-allowed", role: missingRole };

@@ -12,22 +12,24 @@ type Handoff = {
 // Only retain live authority, never the setup code. A restart invalidates pending
 // grants. Established devices use normal paired credentials independently.
 const pending = new Map<string, Handoff>();
-const receipts = new Map<string, { profileId: string; setupId: string }>();
+const RECEIPT_TTL_MS = 10 * 60_000;
+const receipts = new Map<string, { profileId: string; setupId: string; expiresAtMs: number }>();
 
 export function rememberPersonalNodeHandoff(entry: Handoff) {
   const { setupId, deviceId, profileId, expiresAtMs } = entry;
   pending.set(setupId, entry);
-  receipts.set(deviceId, { profileId, setupId });
+  receipts.set(deviceId, { profileId, setupId, expiresAtMs: Date.now() + RECEIPT_TTL_MS });
   setTimeout(() => pending.delete(setupId), Math.max(1, expiresAtMs - Date.now())).unref();
   setTimeout(() => {
     if (receipts.get(deviceId)?.setupId === setupId) {
       receipts.delete(deviceId);
     }
-  }, 10 * 60_000).unref();
+  }, RECEIPT_TTL_MS).unref();
 }
 
 export function hasPersonalNodeReceipt(deviceId: string, profileId: string) {
-  return receipts.get(deviceId)?.profileId === profileId;
+  const receipt = receipts.get(deviceId);
+  return receipt?.profileId === profileId && Date.now() < receipt.expiresAtMs;
 }
 
 export function claimPersonalNodeHandoff(setupId: string | undefined, deviceId: string) {
