@@ -59,6 +59,7 @@ import {
 } from "../../operator-role-policy.js";
 import { broadcastRejectedNodePairing } from "../../pairing-events.js";
 import { MAX_PAYLOAD_BYTES } from "../../payload-limits.js";
+import { isPersonalVoiceMethod } from "../../personal-node-handoff.js";
 import {
   MAX_BUFFERED_BYTES,
   TICK_INTERVAL_MS,
@@ -175,12 +176,12 @@ export async function sendGatewayHello(
     scopes,
     buildRequestContext().getGatewayMethodRegistry?.(),
   );
-  const ingress = getRemoteControlUiIngressContext(context.handler.upgradeReq);
+  const remoteIngress = getRemoteControlUiIngressContext(context.handler.upgradeReq);
   const controlUiBasePath = normalizeControlUiBasePath(
     context.configSnapshot.gateway?.controlUi?.basePath,
   );
-  const controlUiLocation = ingress
-    ? { origin: ingress.publicOrigin, basePath: controlUiBasePath }
+  const controlUiLocation = remoteIngress
+    ? { origin: remoteIngress.publicOrigin, basePath: controlUiBasePath }
     : resolveControlUiLinkLocation(context.configSnapshot);
   const clawOrigin =
     context.handler.ingressAttribution.kind === "openclaw-id-tunnel" &&
@@ -434,7 +435,8 @@ export async function sendGatewayHello(
     snapshot.suspension = { phase: getGatewaySuspendAdmissionPhase() };
     if (
       (deviceToken || bootstrapDeviceTokens.length > 0) &&
-      state.isDeviceTokenSubjectCurrent?.() === false
+      (state.isDeviceTokenSubjectCurrent?.() === false ||
+        state.personalNodeHandoff?.isCurrent() === false)
     ) {
       throw new Error("Credential delivery requires current profile membership");
     }
@@ -493,7 +495,25 @@ export async function sendGatewayHello(
               tickIntervalMs: TICK_INTERVAL_MS,
             },
           }
-        : helloOk;
+        : state.setupVoice
+          ? {
+              type: helloOk.type,
+              protocol: helloOk.protocol,
+              server: helloOk.server,
+              auth: helloOk.auth,
+              policy: helloOk.policy,
+              features: {
+                methods: helloOk.features.methods.filter(isPersonalVoiceMethod),
+                events: ["talk.event"],
+              },
+              snapshot: {
+                presence: [],
+                health: {},
+                stateVersion: snapshot.stateVersion,
+                uptimeMs: snapshot.uptimeMs,
+              },
+            }
+          : helloOk;
     await sendFrame({ type: "res", id: frame.id, ok: true, payload });
     if (
       ingress.kind === "matrix-operator-carrier" &&
@@ -504,8 +524,9 @@ export async function sendGatewayHello(
       const ceiling = activityClient?.internal?.operatorDeviceScopeCeiling;
       if (source && ceiling && source.deviceId === ingress.binding.deviceId) {
         ingress.binding.rememberTimelineFormat?.(() => {
-          if (!isPublishedPairedDeviceTokenExact(source, "operator", ceiling))
+          if (!isPublishedPairedDeviceTokenExact(source, "operator", ceiling)) {
             throw new Error("Personal operator pairing changed");
+          }
         });
       }
     }

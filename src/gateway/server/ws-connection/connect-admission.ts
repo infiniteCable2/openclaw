@@ -197,6 +197,7 @@ export function resolveGatewayConnectPolicyFailure(
   const principal = state.authResult.openclawId;
   if (
     (principal && !isOpenClawIdTunnelPrincipalCurrent(principal)) ||
+    state.personalNodeHandoff?.isCurrent() === false ||
     state.isDeviceTokenSubjectCurrent?.() === false
   ) {
     return { kind: "auth" };

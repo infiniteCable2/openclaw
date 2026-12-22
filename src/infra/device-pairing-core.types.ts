@@ -111,6 +111,7 @@ export type DeviceBootstrapApprovalOptions = Pick<
   DevicePairingApprovalOptions,
   "accessMetadata" | "isApprovalCurrent"
 > & {
+  setupVoice?: DeviceAuthToken["setupVoice"];
   onTokensReplaced?: (deviceId: string, roles: readonly string[]) => void;
 };
 

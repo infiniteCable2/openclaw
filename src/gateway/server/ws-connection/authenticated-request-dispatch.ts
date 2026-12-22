@@ -46,6 +46,7 @@ import {
 import { hasCurrentGatewayOperatorAccess } from "../../operator-access-policy.js";
 import { onOperatorRolePolicyChanged } from "../../operator-role-policy.js";
 import { readGatewayPairedDeviceProfileBinding } from "../../paired-device-profile.js";
+import { isPersonalVoiceMethod } from "../../personal-node-handoff.js";
 import { isPublicationTransportCurrent } from "../../publication-reader.js";
 import type { GatewayRequestEntry } from "../../server-request-entry.js";
 import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
@@ -155,6 +156,15 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           ErrorCodes.INVALID_REQUEST,
           `invalid request frame: ${formatValidationErrors(validateRequestFrame.errors)}`,
         ),
+      });
+      return;
+    }
+    if (client.internal?.setupVoice && !isPersonalVoiceMethod(parsed.method)) {
+      sendResponse({
+        type: "res",
+        id: parsed.id,
+        ok: false,
+        error: errorShape(ErrorCodes.FORBIDDEN, "Outside the paired voice session"),
       });
       return;
     }

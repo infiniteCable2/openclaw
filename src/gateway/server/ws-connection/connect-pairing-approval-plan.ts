@@ -279,6 +279,7 @@ export async function resolvePairingApprovalPlan(
     boundBootstrapProfile !== null &&
     isSetupCodeMobileNodeConnect &&
     isSetupCodeHandoffBootstrapClient({
+      personalVoice: Boolean(state.personalNodeHandoff?.voice),
       profile: boundBootstrapProfile,
       client: connectParams.client,
     });

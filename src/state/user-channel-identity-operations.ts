@@ -243,7 +243,7 @@ const MAX_CONFIRMED_UNLINKED_CHANNEL_SUBJECTS = 1024;
 /** Qualify worker-read facts against the same physical profile owner's mutation lifetime. */
 export async function prepareUserChannelIdentityAuthority(
   identity: UserChannelIdentitySelector,
-  options: IdentityOptions = {},
+  options: IdentityOptions & { onUnlinked?: (isCurrent: () => boolean) => void } = {},
 ) {
   const capturedIdentity = structuredClone(identity);
   const subject =
@@ -258,7 +258,9 @@ export async function prepareUserChannelIdentityAuthority(
       : undefined;
   if (cacheKey) {
     context.admission.assertCurrent();
-    if (confirmedUnlinkedChannelSubjects.get(cacheKey)?.()) {
+    const unlinked = confirmedUnlinkedChannelSubjects.get(cacheKey);
+    if (unlinked?.()) {
+      options.onUnlinked?.(unlinked);
       return undefined;
     }
     confirmedUnlinkedChannelSubjects.delete(cacheKey);
@@ -277,10 +279,14 @@ export async function prepareUserChannelIdentityAuthority(
       return undefined;
     }
     if (!reply.linked) {
-      if (cacheKey && reply.unlinked === true) {
+      if ((cacheKey || options.onUnlinked) && reply.unlinked === true) {
         const isCurrent = read.bind([]);
         if (!isCurrent) {
           continue;
+        }
+        options.onUnlinked?.(isCurrent);
+        if (!cacheKey) {
+          return undefined;
         }
         confirmedUnlinkedChannelSubjects.set(cacheKey, isCurrent);
         pruneMapToMaxSize(

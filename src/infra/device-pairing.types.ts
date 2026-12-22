@@ -29,6 +29,8 @@ export type OpenClawIdNodePairingProvenance = {
 };
 
 export type DeviceAuthToken = {
+  /** Server-selected private route. Never part of the credential sent to the device. */
+  setupVoice?: Readonly<{ profileId: string; agentId: string; sessionKey: string }>;
   token: string;
   approval?: OpenClawIdNodePairingProvenance;
   role: string;
@@ -56,6 +58,7 @@ export type PairedDeviceApprovalKind =
   | "remote-ingress"
   | "ssh-verified"
   | "openclaw-id-node"
+  | "personal-setup"
   | "bootstrap";
 
 /**

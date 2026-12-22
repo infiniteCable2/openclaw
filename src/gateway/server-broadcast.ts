@@ -379,6 +379,7 @@ export function createGatewayBroadcaster(params: {
       }
       if (
         !hasEventScope(c, event, explicitPluginScope, {
+          targeted: isTargeted,
           ownRunQuestion: questionRecipient !== undefined,
           hasSessionReadContext,
           participationApprovalRecipient: approvalRecipient,

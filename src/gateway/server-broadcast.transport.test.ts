@@ -35,6 +35,26 @@ const liveText = (group: AbortSignal) => ({
 describe("broadcast transport retirement", () => {
   afterEach(restoreMocksAndTimers);
 
+  it("only sends the dedicated speaker its targeted voice relay and transport ticks", () => {
+    const peer = createBroadcastPeer("speaker", true, {
+      scopes: ["operator.read", "operator.talk"],
+    });
+    peer.client.internal = {
+      setupVoice: { profileId: "example", agentId: "main", sessionKey: "agent:main:voice:speaker" },
+    };
+    const { broadcast, broadcastToConnIds } = createGatewayBroadcaster({
+      clients: new GatewayClientRegistry([peer.client]),
+    });
+    broadcast("chat", { state: "delta" });
+    broadcast("node.presence", {});
+    broadcast("talk.mode", {});
+    broadcast("talk.event", { sessionId: "other" });
+    broadcastToConnIds("talk.event", { sessionId: "other" }, new Set(["elsewhere"]));
+    broadcastToConnIds("talk.event", { sessionId: "own" }, new Set(["speaker"]));
+    broadcast("tick", { ts: 1 });
+    expect(peer.frames.map(({ event }) => event)).toEqual(["talk.event", "tick"]);
+  });
+
   it("skips deferred presence before projection without gaps in other events", () => {
     const peer = createBroadcastPeer("foreground", true, { scopes: ["operator.admin"] });
     peer.client.presenceDeferred = true;

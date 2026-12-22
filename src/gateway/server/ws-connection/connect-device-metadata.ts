@@ -57,6 +57,7 @@ function isSetupCodeVoiceNodeBootstrapClient(
 }
 
 export function isSetupCodeHandoffBootstrapClient(params: {
+  personalVoice?: boolean;
   profile: DeviceBootstrapProfile;
   client: { id?: string; platform?: string; deviceFamily?: string };
 }): boolean {
@@ -69,7 +70,11 @@ export function isSetupCodeHandoffBootstrapClient(params: {
           deviceBootstrapProfilesEqual(params.profile, NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE) &&
           isSetupCodeMobileBootstrapClient(params.client)))) ||
     (isVoiceNodePairingSetupBootstrapProfile(params.profile) &&
-      isSetupCodeVoiceNodeBootstrapClient(params.client))
+      (params.personalVoice
+        ? params.client.id === GATEWAY_CLIENT_IDS.NODE_HOST &&
+          params.client.platform === "linux" &&
+          params.client.deviceFamily === "echo"
+        : isSetupCodeVoiceNodeBootstrapClient(params.client)))
   );
 }
 

@@ -130,6 +130,7 @@ export async function authorizeExistingGatewayDevice(params: {
     retryBootstrapHandoffProfile &&
     retryBootstrapHandoffProfile.roles.includes("operator") &&
     isSetupCodeHandoffBootstrapClient({
+      personalVoice: Boolean(state.personalNodeHandoff?.voice),
       profile: retryBootstrapHandoffProfile,
       client: connectParams.client,
     })

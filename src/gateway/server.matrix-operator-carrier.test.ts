@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.js";
 import type { ResponseFrame } from "../../packages/gateway-protocol/src/index.js";
 import { issueMatrixOperatorCode } from "../cli/devices-matrix-operator.js";
+import type { GatewayNodePairingConfig } from "../config/types.gateway.js";
 import {
   loadOrCreateDeviceIdentity,
   publicKeyRawBase64UrlFromPem,
@@ -86,15 +87,26 @@ test("requires manual operator pairing and a matching personal profile before na
             (await rpcReq(admin, "users.linkChannelIdentity", { profileId, identity: id })).ok,
           ).toBe(true);
         }
-        function open(binding = bind) {
+        function open(binding = bind, grants?: GatewayNodePairingConfig["personalSetup"]) {
           if (!options) {
             throw new Error("Native Gateway options unavailable");
           }
           let nonce: string | undefined;
           let sequence = 0;
           const replies = new Map<string, (frame: ResponseFrame) => void>();
+          const ctx = options.buildRequestContext();
+          const config = ctx.getRuntimeConfig();
+          const configured = {
+            ...config,
+            gateway: { ...config.gateway, nodes: { pairing: { personalSetup: grants } } },
+          };
           const transport = attachMatrixOperatorCarrier(
-            options,
+            grants
+              ? {
+                  ...options,
+                  buildRequestContext: () => ({ ...ctx, getRuntimeConfig: () => configured }),
+                }
+              : options,
             {
               peerKey: "synthetic-operator",
               signal: new AbortController().signal,
@@ -357,7 +369,34 @@ test("requires manual operator pairing and a matching personal profile before na
         ]) {
           expect((await managed.request(method, invalid)).ok).toBe(false);
         }
-        const response = await managed.request(method, target);
+        const status = () =>
+          managed.request("device.pair.nodeStatus", { deviceId: target.deviceId });
+        expect((await status()).ok).toBe(false);
+        const otherPhone = open();
+        expect((await otherPhone.connect({ deviceToken: credential }, upgradedScopes)).ok).toBe(
+          true,
+        );
+        const simultaneous = await Promise.all([
+          managed.request(method, target),
+          otherPhone.request(method, target),
+        ]);
+        expect(simultaneous.filter((r) => r.ok)).toHaveLength(1);
+        const response = simultaneous.find((r) => r.ok);
+        if (!response) {
+          throw new Error("Missing personal setup");
+        }
+        otherPhone.close();
+        expect((await managed.request(method, target)).ok).toBe(false);
+        expect(await status()).toMatchObject({
+          ok: true,
+          payload: {
+            deviceId: target.deviceId,
+            paired: false,
+            connected: false,
+            assigned: false,
+            voice: false,
+          },
+        });
         expect(response).toMatchObject({
           ok: true,
           payload: {
@@ -376,6 +415,7 @@ test("requires manual operator pairing and a matching personal profile before na
         const connectNode = async (
           path: string,
           auth: { bootstrapToken: string } | { deviceToken: string },
+          deviceFamily = "comma-4",
         ) => {
           const ws = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
           try {
@@ -388,8 +428,11 @@ test("requires manual operator pairing and a matching personal profile before na
                 mode: "node",
                 version: "fixture",
                 platform: "linux",
-                deviceFamily: "comma-4",
+                deviceFamily,
               },
+              ...(deviceFamily === "echo"
+                ? { caps: ["talk"], commands: [] }
+                : { caps: ["camera"], commands: ["camera.snap", "system.run"] }),
               deviceIdentityPath: path,
               ...auth,
             });
@@ -410,6 +453,15 @@ test("requires manual operator pairing and a matching personal profile before na
         ).toEqual(["node"]);
         expect((await managed.request(method, target)).ok).toBe(false);
         expect((await connectNode(nodePath, firstAuth)).ok).toBe(false);
+        expect(await status()).toMatchObject({
+          ok: true,
+          payload: { paired: true, assigned: false, voice: false },
+        });
+        const enrolled = (await listDevicePairing()).paired.find(
+          (d) => d.deviceId === target.deviceId,
+        );
+        expect(enrolled?.approvedVia).toBe("personal-setup");
+        expect(enrolled?.nodeSurface?.commands ?? []).toEqual([]);
         const saved = (admitted.payload as { auth: { deviceToken: string } }).auth.deviceToken;
         expect(
           await managed.request("device.pair.rename", {
@@ -417,6 +469,264 @@ test("requires manual operator pairing and a matching personal profile before na
             label: "Personal fixture",
           }),
         ).toMatchObject({ ok: true });
+        const echoPath = makePath("echo");
+        const echo = loadOrCreateDeviceIdentity({ path: echoPath });
+        const echoTarget = {
+          deviceId: echo.deviceId,
+          publicKey: publicKeyRawBase64UrlFromPem(echo.publicKeyPem),
+        };
+        const grant = {
+          profileId,
+          agentId: "main",
+          access: "voice" as const,
+          voiceSession: "speaker",
+          expiresAtMs: Date.now() + 120000,
+        };
+        for (const invalid of [
+          { ...grant, profileId: "different" },
+          { ...grant, expiresAtMs: Date.now() - 1 },
+          { ...grant, agentId: "absent" },
+        ]) {
+          const blocked = open(bind, { [echo.deviceId]: invalid });
+          expect((await blocked.connect({ deviceToken: credential }, upgradedScopes)).ok).toBe(
+            true,
+          );
+          expect((await blocked.request(method, echoTarget)).ok).toBe(false);
+          blocked.close();
+        }
+        const restricted = open(bind, { [echo.deviceId]: grant });
+        expect((await restricted.connect({ deviceToken: credential }, upgradedScopes)).ok).toBe(
+          true,
+        );
+        expect((await restricted.request(method, echoTarget)).ok).toBe(false);
+        const echoIdentity = {
+          channelId: "gateway",
+          accountId: "paired-device",
+          senderId: echo.deviceId,
+        };
+        expect(
+          (await rpcReq(admin, "users.linkChannelIdentity", { profileId, identity: echoIdentity }))
+            .ok,
+        ).toBe(true);
+        const setupEcho = await restricted.request(method, echoTarget);
+        expect(setupEcho).toMatchObject({ ok: true });
+        const echoCode = decodePairingSetupCode(
+          (setupEcho.payload as { setupCode: string }).setupCode,
+        );
+        if (!echoCode) {
+          throw new Error("Missing Echo code");
+        }
+        restricted.close();
+        const echoHello = await connectNode(
+          echoPath,
+          { bootstrapToken: echoCode.bootstrapToken },
+          "echo",
+        );
+        expect(echoHello).toMatchObject({
+          ok: true,
+          payload: {
+            auth: {
+              role: "node",
+              scopes: [],
+              deviceToken: expect.any(String),
+              deviceTokens: [
+                {
+                  role: "operator",
+                  scopes: ["operator.read", "operator.talk"],
+                  deviceToken: expect.any(String),
+                },
+              ],
+            },
+          },
+        });
+        const echoAuth = (
+          echoHello.payload as {
+            auth: { deviceToken: string; deviceTokens: [{ deviceToken: string }] };
+          }
+        ).auth;
+        const echoNode = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+        const echoOperator = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
+        const clientEcho = {
+          id: "node-host",
+          mode: "node",
+          version: "0.1.0",
+          platform: "linux",
+          deviceFamily: "echo",
+          instanceId: echo.deviceId,
+        } as const;
+        const authEcho = {
+          skipDefaultAuth: true,
+          prePairDevice: false,
+          deviceIdentityPath: echoPath,
+          client: clientEcho,
+        };
+        try {
+          expect(
+            (
+              await connectReq(echoNode, {
+                ...authEcho,
+                deviceToken: echoAuth.deviceToken,
+                role: "node",
+                scopes: [],
+                caps: ["talk"],
+                commands: [],
+              })
+            ).ok,
+          ).toBe(true);
+          const echoOperatorHello = await connectReq(echoOperator, {
+            ...authEcho,
+            deviceToken: echoAuth.deviceTokens[0].deviceToken,
+            role: "operator",
+            scopes: ["operator.read", "operator.talk"],
+          });
+          expect(echoOperatorHello).toMatchObject({
+            ok: true,
+            payload: {
+              features: {
+                methods: expect.arrayContaining([
+                  "talk.session.create",
+                  "talk.session.appendAudio",
+                ]),
+                events: ["talk.event"],
+              },
+            },
+          });
+          expect((await rpcReq(echoOperator, "agents.list", {})).ok).toBe(false);
+          expect((await rpcReq(echoOperator, "talk.client.create", {})).ok).toBe(false);
+          expect((await rpcReq(echoOperator, "exec.approvals.get", {})).ok).toBe(false);
+          const relay = await import("./talk/session-config.js");
+          const probe = vi
+            .spyOn(relay, "buildTalkTranscriptionConfig")
+            .mockRejectedValue(new Error("synthetic transport boundary"));
+          try {
+            const start = (sessionKey: string) =>
+              rpcReq(echoOperator, "talk.session.create", {
+                mode: "stt-tts",
+                transport: "gateway-relay",
+                brain: "agent-consult",
+                sessionKey,
+              });
+            expect((await start("agent:main:voice:other")).ok).toBe(false);
+            expect(probe).not.toHaveBeenCalled();
+            const authorized = await start("agent:main:voice:speaker");
+            expect(probe, JSON.stringify(authorized.error)).toHaveBeenCalledTimes(1);
+          } finally {
+            probe.mockRestore();
+          }
+          expect(
+            await managed.request("device.pair.nodeStatus", { deviceId: echo.deviceId }),
+          ).toMatchObject({
+            ok: true,
+            payload: { paired: true, connected: true, voice: true, assigned: true },
+          });
+        } finally {
+          echoOperator.close();
+          echoNode.close();
+        }
+        const echoStatus = () =>
+          managed.request("device.pair.nodeStatus", { deviceId: echo.deviceId });
+        expect(await echoStatus()).toMatchObject({
+          ok: true,
+          payload: { assigned: true, paired: true, voice: true },
+        });
+        expect(
+          (
+            await rpcReq(admin, "device.token.revoke", {
+              deviceId: echo.deviceId,
+              role: "operator",
+            })
+          ).ok,
+        ).toBe(true);
+        expect(await echoStatus()).toMatchObject({
+          ok: true,
+          payload: { assigned: true, paired: true, voice: false },
+        });
+        const guestPath = makePath("guest");
+        const guest = loadOrCreateDeviceIdentity({ path: guestPath });
+        const guestTarget = {
+          deviceId: guest.deviceId,
+          publicKey: publicKeyRawBase64UrlFromPem(guest.publicKeyPem),
+        };
+        const guestIssuer = open(bind, {
+          [guest.deviceId]: {
+            profileId,
+            agentId: "main",
+            access: "shared",
+            expiresAtMs: Date.now() + 120000,
+          },
+        });
+        expect((await guestIssuer.connect({ deviceToken: credential }, upgradedScopes)).ok).toBe(
+          true,
+        );
+        const guestSetup = await guestIssuer.request(method, guestTarget);
+        const guestCode = decodePairingSetupCode(
+          (guestSetup.payload as { setupCode: string }).setupCode,
+        );
+        if (!guestCode) {
+          throw new Error("Missing shared setup");
+        }
+        const guestHello = await connectNode(
+          guestPath,
+          { bootstrapToken: guestCode.bootstrapToken },
+          "echo",
+        );
+        expect(guestHello.ok).toBe(true);
+        expect(guestHello.payload).not.toHaveProperty("auth.deviceTokens");
+        expect(
+          await guestIssuer.request("device.pair.nodeStatus", { deviceId: guest.deviceId }),
+        ).toMatchObject({ ok: true, payload: { assigned: false, paired: true, voice: false } });
+        guestIssuer.close();
+        const movePath = makePath("transfer");
+        const move = loadOrCreateDeviceIdentity({ path: movePath });
+        const moving = {
+          deviceId: move.deviceId,
+          publicKey: publicKeyRawBase64UrlFromPem(move.publicKeyPem),
+        };
+        const transfer = await managed.request(method, moving);
+        const transferCode = decodePairingSetupCode(
+          (transfer.payload as { setupCode: string }).setupCode,
+        );
+        if (!transferCode) {
+          throw new Error("Missing transfer code");
+        }
+        const recipient = await rpcReq<{ profileId: string }>(admin, "users.create", {
+          displayName: "Second reviewer",
+        });
+        const newIdentity = {
+          channelId: "gateway",
+          accountId: "paired-device",
+          senderId: move.deviceId,
+        };
+        expect(
+          (
+            await rpcReq(admin, "users.linkChannelIdentity", {
+              profileId: recipient.payload?.profileId,
+              identity: newIdentity,
+            })
+          ).ok,
+        ).toBe(true);
+        expect(
+          (await managed.request("device.pair.nodeStatus", { deviceId: move.deviceId })).ok,
+        ).toBe(false);
+        expect(
+          (await connectNode(movePath, { bootstrapToken: transferCode.bootstrapToken })).ok,
+        ).toBe(false);
+        expect((await listDevicePairing()).paired.some((d) => d.deviceId === move.deviceId)).toBe(
+          false,
+        );
+        const cancelPath = makePath("cancel");
+        const cancelled = loadOrCreateDeviceIdentity({ path: cancelPath });
+        const cancelTarget = {
+          deviceId: cancelled.deviceId,
+          publicKey: publicKeyRawBase64UrlFromPem(cancelled.publicKeyPem),
+        };
+        const cancellation = await managed.request(method, cancelTarget);
+        const cancelCode = decodePairingSetupCode(
+          (cancellation.payload as { setupCode: string }).setupCode,
+        );
+        if (!cancelCode) {
+          throw new Error("Missing test setup");
+        }
         const unusedRecovery = await issueMatrixOperatorCode(key, operatorId, true);
         expect(originalFormatProof).toThrow();
         expect(formatProof).not.toThrow();
@@ -436,8 +746,15 @@ test("requires manual operator pairing and a matching personal profile before na
             )
           ).ok,
         ).toBe(false);
+        expect(
+          (await connectNode(cancelPath, { bootstrapToken: cancelCode.bootstrapToken })).ok,
+        ).toBe(false);
         managed.close();
         expect((await connectNode(nodePath, { deviceToken: saved })).ok).toBe(true);
+        expect(
+          (await listDevicePairing()).paired.find((d) => d.deviceId === target.deviceId)
+            ?.nodeSurface?.commands ?? [],
+        ).toEqual([]);
         expect(
           (await rpcReq(admin, "device.token.revoke", { deviceId: target.deviceId, role: "node" }))
             .ok,

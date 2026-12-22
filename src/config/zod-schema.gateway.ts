@@ -477,6 +477,26 @@ const GatewayConfigObjectSchema = z
           .optional(),
         pairing: z
           .strictObject({
+            personalSetup: z
+              .record(
+                z.string().regex(/^[a-f0-9]{64}$/u),
+                z
+                  .strictObject({
+                    profileId: z.string().trim().min(1).max(128),
+                    agentId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/u),
+                    access: z.enum(["node", "shared", "voice"]),
+                    expiresAtMs: z.number().int().positive(),
+                    voiceSession: z
+                      .string()
+                      .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/u)
+                      .optional(),
+                  })
+                  .refine(
+                    (grant) => (grant.access === "voice") === Boolean(grant.voiceSession),
+                    "Only voice setup requires a dedicated voice session name",
+                  ),
+              )
+              .optional(),
             autoApproveLocal: z.boolean().optional(),
             autoApproveCidrs: z.array(z.string()).optional(),
             sshVerify: z

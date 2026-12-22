@@ -150,30 +150,54 @@ describe("device bootstrap tokens", () => {
     baseDir = await createTempDir();
   });
 
-  it("binds a short personal node setup before first contact, supersedes retries and expires", async () => {
+  it("binds a short personal node setup before first contact, rejects parallel retries and expires", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const id = loadOrCreateDeviceIdentity({ env: { ...process.env, OPENCLAW_STATE_DIR: baseDir } });
     const target = {
       deviceId: id.deviceId,
       publicKey: publicKeyRawBase64UrlFromPem(id.publicKeyPem),
     };
-    const request = { ...target, baseDir, assertCurrent: () => {} };
+    const request = {
+      ...target,
+      baseDir,
+      setupId: "personal-node:probe",
+      voice: false,
+      assertCurrent: () => {},
+    };
     const first = await issuePersonalNodeBootstrap(request);
     expect(loadDeviceBootstrapTokenRecords(baseDir)[first.token]).toMatchObject({
       ...target,
       profile: { roles: ["node"], scopes: [] },
     });
-    const second = await issuePersonalNodeBootstrap(request);
-    const attempt = { baseDir, ...target, token: second.token, role: "node", scopes: [] };
-    expect((await verifyDeviceBootstrapToken({ ...attempt, token: first.token })).ok).toBe(false);
+    await expect(
+      issuePersonalNodeBootstrap({ ...request, setupId: "personal-node:other" }),
+    ).rejects.toThrow(/pending/);
+    const attempt = { baseDir, ...target, token: first.token, role: "node", scopes: [] };
     expect((await verifyDeviceBootstrapToken({ ...attempt, role: "operator" })).ok).toBe(false);
     expect((await verifyDeviceBootstrapToken({ ...attempt, scopes: ["operator.admin"] })).ok).toBe(
       false,
     );
     expect((await verifyDeviceBootstrapToken({ ...attempt, publicKey: "wrong" })).ok).toBe(false);
     expect((await verifyDeviceBootstrapToken(attempt)).ok).toBe(true);
-    vi.setSystemTime(second.expiresAtMs + 1);
+    vi.setSystemTime(first.expiresAtMs + 1);
     expect((await verifyDeviceBootstrapToken(attempt)).ok).toBe(false);
+    const voice = await issuePersonalNodeBootstrap({
+      ...request,
+      voice: true,
+      setupId: "personal-node:voice",
+    });
+    expect(voice.expiresAtMs - Date.now()).toBe(120000);
+    const handshake = { ...attempt, token: voice.token };
+    expect(
+      (
+        await verifyDeviceBootstrapToken({
+          ...handshake,
+          role: "operator",
+          scopes: ["operator.talk"],
+        })
+      ).ok,
+    ).toBe(false);
+    expect((await verifyDeviceBootstrapToken(handshake)).ok).toBe(true);
   });
 
   it.each([

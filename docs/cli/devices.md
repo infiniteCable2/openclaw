@@ -318,6 +318,40 @@ To avoid re-approving after every restart, configure a persistent `adapterConfig
 
 If approval keeps failing, run `openclaw devices list` first to confirm a pending request exists.
 
+## Personal setup through Matrix
+
+A verified personal operator can use `device.pair.setupNode` with
+`operator.pairing` and the target's public key and device ID. Confirm the
+comparison code on both devices first. The Gateway selects the roles.
+A personal setup never approves the node's declared commands automatically.
+Review the pending capabilities separately before enabling tools.
+
+Use `gateway.nodes.pairing.personalSetup` to limit setup to specific
+devices. Omit it for the original node-only enrollment policy. An empty
+object blocks all personal enrollment. Each key is the full lowercase
+64-character device ID. Each value requires the commissioning `profileId`,
+a permitted `agentId`, `expiresAtMs` in Unix milliseconds and one `access` value.
+
+- `node` enrolls a node without granting speech.
+- `shared` requires an unlinked device and leaves personal sessions unavailable.
+- `voice` requires a matching Gateway paired-device profile link and a
+  dedicated `voiceSession` name. Configure the speaker for
+  `agent:<agentId>:voice:<voiceSession>`. The supported Echo client receives
+  separate node and operator credentials. The operator has only
+  `operator.read` and `operator.talk`.
+
+The map narrows existing pairing access. It does not grant operator scopes.
+A ticket lasts at most two minutes. After an interrupted handoff, check
+`device.pair.nodeStatus` for the same device before retrying. This read
+requires a verified personal operator with `operator.read` and either the
+current profile link or a recent setup receipt for an unlinked device.
+Pairing, connectivity, assignment and speech authorization are separate facts.
+
+A Gateway restart invalidates outstanding personal tickets. Grant expiry
+stops new setup. To transfer an enrolled device, remove its pairing, clear
+the old profile link and reset the device credentials before enrolling it
+again. A Wi-Fi change needs no new pairing.
+
 ## Related
 
 - [CLI reference](/cli)

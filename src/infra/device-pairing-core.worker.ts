@@ -115,6 +115,9 @@ export const devicePairingOperations = {
     (
       input: {
         requestId: string;
+        setupVoice?: NonNullable<
+          Parameters<typeof approval.approveBootstrapDevicePairingInWorker>[2]
+        >["setupVoice"];
         bootstrapProfile: Parameters<typeof approval.approveBootstrapDevicePairingInWorker>[1];
         accessMetadata?: NonNullable<
           Parameters<typeof approval.approveBootstrapDevicePairingInWorker>[2]
@@ -126,7 +129,7 @@ export const devicePairingOperations = {
       const result = approval.approveBootstrapDevicePairingInWorker(
         input.requestId,
         input.bootstrapProfile,
-        { accessMetadata: input.accessMetadata },
+        { setupVoice: input.setupVoice, accessMetadata: input.accessMetadata },
         input.nowMs,
       );
       if (result.result?.status === "approved" && result.replacedRoles.length > 0) {

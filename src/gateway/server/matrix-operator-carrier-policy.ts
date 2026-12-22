@@ -30,6 +30,7 @@ const METHODS: ReadonlySet<string> = new Set([
   "skills.status",
   "cron.list",
   "device.pair.setupNode",
+  "device.pair.nodeStatus",
   "device.pair.list",
   "node.pair.list",
   "device.pair.approve",

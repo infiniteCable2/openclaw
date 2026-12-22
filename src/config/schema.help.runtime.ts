@@ -332,6 +332,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "gateway.nodes.browser.node": "Pin browser routing to a specific node id or name (optional).",
   "gateway.nodes.pairing":
     "Node pairing policy settings. SSH-verified auto-approval is enabled by default; CIDR auto-approval stays disabled unless explicit trusted CIDR/IP allowlists are configured.",
+  "gateway.nodes.pairing.personalSetup":
+    "Optional exact device ID grants for personal Matrix setup. Each grant names the commissioning profile, agent, access (node, shared or voice) and expiry in Unix milliseconds. An empty map denies all personal setup. Voice requires a current matching paired-device identity.",
   "gateway.nodes.pairing.autoApproveLocal":
     "Silently approve trusted local pairing and access upgrades (default: true); set false to trade convenience for explicit approval of every device.",
   "gateway.nodes.pairing.autoApproveCidrs":

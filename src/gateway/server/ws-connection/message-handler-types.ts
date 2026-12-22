@@ -192,6 +192,7 @@ export type AuthenticatedGatewayConnect = {
   pairingLocality: PairingLocalityKind;
   sessionUsesSharedGatewayAuth: boolean;
   sessionSharedGatewaySessionGeneration?: string;
+  personalNodeHandoff?: { voice?: DeviceAuthToken["setupVoice"]; isCurrent: () => boolean };
   issuedBootstrapProfile: DeviceBootstrapProfile | null;
   handoffBootstrapProfile: DeviceBootstrapProfile | null;
   trustedProxyAuthOk: boolean;
@@ -201,6 +202,7 @@ export type AuthenticatedGatewayConnect = {
 };
 
 export type DeviceAuthorizedGatewayConnect = AuthenticatedGatewayConnect & {
+  setupVoice?: DeviceAuthToken["setupVoice"];
   publicationTransport?: import("../../publication-reader.js").PublicationTransportAdmission;
   isDeviceTokenSubjectCurrent?: () => boolean;
   prepareDeviceTokens?: (

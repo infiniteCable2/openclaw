@@ -332,6 +332,17 @@ export async function attachAuthenticatedGatewayConnect(
   }
   context.setConnectPhase?.("registration");
   const preparedProfile = profileAdmission.prepared;
+  if (
+    state.setupVoice &&
+    (authMethod !== "device-token" ||
+      preparedProfile?.deviceBinding?.profileId !== state.setupVoice.profileId)
+  ) {
+    await rejectUnavailableProfileConnect(
+      context,
+      new Error("Voice device requires its original profile"),
+    );
+    return;
+  }
   const ingress = context.handler.ingressAttribution;
   if (
     ingress.kind === "matrix-operator-carrier" &&
@@ -518,6 +529,9 @@ export async function attachAuthenticatedGatewayConnect(
         : {}),
   };
   if (authenticatedOperator) {
+    if (state.setupVoice) {
+      internal.setupVoice = state.setupVoice;
+    }
     internal.operatorDeviceTokenIdentity = operatorDeviceSource;
     internal.operatorDeviceScopeCeiling = device ? Object.freeze([...deviceScopes]) : undefined;
   }

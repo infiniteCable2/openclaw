@@ -30,6 +30,7 @@ import {
   openclawIdPeerKeyOf,
 } from "../../openclaw-id/device-token-binding.js";
 import { verifyGatewayDeviceToken } from "../../person-device-token.js";
+import { claimPersonalNodeHandoff } from "../../personal-node-handoff.js";
 import { isPublicationTransportScope } from "../../publication-reader.js";
 import { withSerializedCredentialFallbackAttempt } from "../../rate-limit-attempt-serialization.js";
 import {
@@ -541,6 +542,26 @@ async function authenticateGatewayConnectCore(
   }
   advanceHandshakePhase("auth_validated");
   const issuedBootstrapProfile = boundBootstrapContext?.profile ?? null;
+  const personalNodeHandoff =
+    device && boundBootstrapContext
+      ? claimPersonalNodeHandoff(boundBootstrapContext.setupId, device.id)
+      : undefined;
+  if (
+    personalNodeHandoff === null ||
+    (personalNodeHandoff &&
+      (role !== "node" ||
+        scopes.length !== 0 ||
+        connectParams.client.id !== "node-host" ||
+        connectParams.client.mode !== "node" ||
+        (personalNodeHandoff.voice
+          ? issuedBootstrapProfile?.purpose !== "voice-node" ||
+            connectParams.client.platform !== "linux" ||
+            connectParams.client.deviceFamily !== "echo"
+          : issuedBootstrapProfile?.purpose !== "personal-node")))
+  ) {
+    rejectUnauthorized({ ok: false, reason: "bootstrap_token_invalid" });
+    return undefined;
+  }
   const matrixRecovery = issuedBootstrapProfile?.purpose === "matrix-operator-recovery";
   if (
     matrixRecovery &&
@@ -684,6 +705,7 @@ async function authenticateGatewayConnectCore(
     pairingLocality,
     sessionUsesSharedGatewayAuth,
     sessionSharedGatewaySessionGeneration,
+    personalNodeHandoff,
     issuedBootstrapProfile,
     handoffBootstrapProfile: null,
     trustedProxyAuthOk,

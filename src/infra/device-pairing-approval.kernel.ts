@@ -305,7 +305,7 @@ export function approveDevicePairingInWorker(
 export function approveBootstrapDevicePairingInWorker(
   requestId: string,
   bootstrapProfile: DeviceBootstrapProfile,
-  options: Pick<DeviceBootstrapApprovalOptions, "accessMetadata"> | undefined,
+  options: Pick<DeviceBootstrapApprovalOptions, "accessMetadata" | "setupVoice"> | undefined,
   nowMs: number,
 ): { result: ApproveDevicePairingResult; replacedRoles: string[] } {
   let replacedRoles: string[] = [];
@@ -360,6 +360,9 @@ export function approveBootstrapDevicePairingInWorker(
         now,
         ...(existingToken ? { rotatedAtMs: now } : {}),
       });
+      if (options?.setupVoice && roleForToken === OPERATOR_ROLE) {
+        tokens[roleForToken].setupVoice = options.setupVoice;
+      }
     }
 
     const device = buildApprovedPairedDevice({
@@ -369,7 +372,12 @@ export function approveBootstrapDevicePairingInWorker(
       approvedScopes: nextApprovedScopes,
       tokens,
       now,
-      approvedVia: "bootstrap",
+      // Personal enrollment authorizes credentials only. It must not silently
+      // approve a device's declared command surface on first connect or retry.
+      approvedVia:
+        options?.setupVoice || bootstrapProfile.purpose === "personal-node"
+          ? "personal-setup"
+          : "bootstrap",
       accessMetadata: options?.accessMetadata,
     });
     const approved = commitApprovedDevicePairing({ state, requestId, device });

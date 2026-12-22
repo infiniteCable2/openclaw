@@ -2,12 +2,16 @@ import { MAX_NODE_BOOTSTRAP_TIMEOUT_MS } from "../gateway/worker-environments/bo
 import type { DeviceBootstrapProfile } from "../shared/device-bootstrap-profile.js";
 import type { DeviceBootstrapTokenRecord, PairedDevice } from "./device-pairing.types.js";
 
+export const PERSONAL_NODE_SETUP_PREFIX = "personal-node:";
 export const DEVICE_BOOTSTRAP_TOKEN_TTL_MS = 10 * 60 * 1000;
 
 export function resolveDeviceBootstrapTokenExpiresAtMs(
   record: Pick<DeviceBootstrapTokenRecord, "issuedAtMs" | "setupId" | "profile">,
 ): number {
-  if (record.profile?.purpose === "personal-node") {
+  if (
+    record.profile?.purpose === "personal-node" ||
+    record.setupId?.startsWith(PERSONAL_NODE_SETUP_PREFIX)
+  ) {
     return record.issuedAtMs + 120_000;
   }
   const ttlMs =

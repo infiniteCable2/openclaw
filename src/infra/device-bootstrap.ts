@@ -121,11 +121,15 @@ export function issuePersonalNodeBootstrap(
     assertCurrent: () => void;
   },
 ) {
-  const { baseDir, assertCurrent, deviceId, publicKey } = params;
-  return runBootstrapMutation("bootstrap.issueNode", (nowMs) => ({ deviceId, publicKey, nowMs }), {
-    baseDir,
-    assertCurrent,
-  });
+  const { baseDir, assertCurrent, deviceId, publicKey, setupId, voice } = params;
+  return runBootstrapMutation(
+    "bootstrap.issueNode",
+    (nowMs) => ({ deviceId, publicKey, nowMs, setupId, voice }),
+    {
+      baseDir,
+      assertCurrent,
+    },
+  );
 }
 
 /** Reuse one environment-owned setup credential across provider replay. */

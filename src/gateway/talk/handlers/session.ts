@@ -140,6 +140,27 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
       const mode = params.mode ?? (params.transport === "managed-room" ? "stt-tts" : "realtime");
       const transport = params.transport ?? (mode === "stt-tts" ? "managed-room" : "gateway-relay");
       const brain = params.brain ?? (mode === "transcription" ? "none" : "agent-consult");
+      const voice = client?.internal?.setupVoice;
+      if (voice) {
+        const owner = readGatewayPairedDeviceProfileBinding(client);
+        const target = sessionMutationAuthorization?.talkSessionTarget;
+        if (
+          !owner?.isCurrent() ||
+          owner.profileId !== voice.profileId ||
+          target?.agentId !== voice.agentId ||
+          target.canonicalKey !== voice.sessionKey ||
+          mode !== "stt-tts" ||
+          transport !== "gateway-relay" ||
+          brain !== "agent-consult"
+        ) {
+          respond(
+            false,
+            undefined,
+            errorShape(ErrorCodes.FORBIDDEN, "Outside the paired voice session"),
+          );
+          return;
+        }
+      }
       if (
         !operatorScopeSatisfied("operator.talk", client?.connect.scopes ?? []) &&
         resolveSessionMethodScope("talk.session.create", params) !== "operator.sessions.write"

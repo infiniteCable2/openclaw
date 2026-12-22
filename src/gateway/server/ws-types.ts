@@ -82,6 +82,7 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
     authenticatedOperator?: true;
     publicationTransport?: import("../publication-reader.js").PublicationTransportAdmission;
     operatorDeviceTokenIdentity?: Readonly<PairedDeviceTokenIdentity> | null;
+    setupVoice?: import("../../infra/device-pairing.types.js").DeviceAuthToken["setupVoice"];
     operatorDeviceScopeCeiling?: readonly string[];
     isLocalClient?: true;
     localBackendClient?: true;

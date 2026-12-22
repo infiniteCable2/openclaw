@@ -2,6 +2,7 @@ import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion"
 import {
   CONTROL_UI_OWNER_BOOTSTRAP_PROFILE,
   PERSONAL_NODE_BOOTSTRAP_PROFILE,
+  VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   deviceBootstrapProfilesEqual,
   normalizeDeviceBootstrapHandoffProfile,
   normalizeDeviceBootstrapProfile,
@@ -18,6 +19,7 @@ import type {
 } from "../state/worker-operation-registry.js";
 import {
   DEVICE_BOOTSTRAP_TOKEN_TTL_MS,
+  PERSONAL_NODE_SETUP_PREFIX,
   resolveDeviceBootstrapTokenExpiresAtMs,
   type BoundDeviceBootstrapContext,
   type DeviceBootstrapBoundContextInput,
@@ -144,7 +146,13 @@ function issueDeviceBootstrapTokenRecord(
   },
   state = loadState(params.nowMs),
 ): { token: string; expiresAtMs: number } {
-  if ((params.profile.purpose === "personal-node") !== Boolean(params.boundNode)) {
+  if (
+    params.boundNode
+      ? !params.setupId?.startsWith(PERSONAL_NODE_SETUP_PREFIX) ||
+        !(params.profile.purpose === "personal-node" || params.profile.purpose === "voice-node")
+      : params.profile.purpose === "personal-node" ||
+        params.setupId?.startsWith(PERSONAL_NODE_SETUP_PREFIX)
+  ) {
     throw new Error("Personal node setup requires an exact target");
   }
   const token = generatePairingToken();
@@ -172,8 +180,12 @@ function issueDeviceBootstrapTokenRecord(
 function issuePersonalNodeBootstrap({
   deviceId,
   publicKey,
+  setupId,
+  voice,
   nowMs,
 }: {
+  setupId: string;
+  voice: boolean;
   deviceId: string;
   publicKey: string;
   nowMs: number;
@@ -192,13 +204,16 @@ function issuePersonalNodeBootstrap({
     throw new Error("Node already registered or pending");
   }
   const state = loadState(nowMs);
-  for (const [key, record] of Object.entries(state)) {
-    if (record.profile?.purpose === "personal-node" && record.deviceId === deviceId) {
-      delete state[key];
-    }
+  if (Object.values(state).some((record) => record.deviceId === deviceId)) {
+    throw new Error("Node setup already pending");
   }
   return issueDeviceBootstrapTokenRecord(
-    { profile: PERSONAL_NODE_BOOTSTRAP_PROFILE, boundNode: { deviceId, publicKey }, nowMs },
+    {
+      profile: voice ? VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE : PERSONAL_NODE_BOOTSTRAP_PROFILE,
+      setupId,
+      boundNode: { deviceId, publicKey },
+      nowMs,
+    },
     state,
   );
 }
@@ -454,8 +469,9 @@ function verifyDeviceBootstrapToken(
   });
   if (
     allowedProfile.roles.length === 0 ||
-    (allowedProfile.purpose === "personal-node" &&
-      (params.scopes.length !== 0 || !record.deviceId || !record.publicKey)) ||
+    ((allowedProfile.purpose === "personal-node" ||
+      record.setupId?.startsWith(PERSONAL_NODE_SETUP_PREFIX)) &&
+      (role !== "node" || params.scopes.length !== 0 || !record.deviceId || !record.publicKey)) ||
     (deviceBootstrapProfilesEqual(allowedProfile, CONTROL_UI_OWNER_BOOTSTRAP_PROFILE) &&
       !deviceBootstrapProfilesEqual(requestedProfile, CONTROL_UI_OWNER_BOOTSTRAP_PROFILE)) ||
     !bootstrapProfileAllowsRequest({

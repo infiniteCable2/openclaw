@@ -438,6 +438,7 @@ export async function authorizeGatewayConnectDevice(
             pairing.request.requestId,
             plan.bootstrapApprovalProfile,
             {
+              setupVoice: state.personalNodeHandoff?.voice,
               accessMetadata: clientAccessMetadata,
               isApprovalCurrent: isConnectAuthorizationCurrent,
               onTokensReplaced: (deviceId, roles) =>
@@ -665,6 +666,10 @@ export async function authorizeGatewayConnectDevice(
     const paired = await getPairedDevice(device.id);
     context.recordAttachTiming?.("deviceLookupMs", lookupStartedAt);
     const isPaired = paired?.publicKey === devicePublicKey;
+    if (state.personalNodeHandoff && (paired || !state.personalNodeHandoff.isCurrent())) {
+      failPairingHandshake({ message: "Personal node setup is no longer available" });
+      return undefined;
+    }
     if (isPaired) {
       pairedDeviceForTokens = paired;
     }
@@ -753,6 +758,9 @@ export async function authorizeGatewayConnectDevice(
     ...state,
     scopes,
     handoffBootstrapProfile,
+    ...(role === "operator" && pairedDeviceForTokens?.tokens?.operator?.setupVoice
+      ? { setupVoice: pairedDeviceForTokens.tokens.operator.setupVoice }
+      : {}),
     ...tokens,
   };
 }

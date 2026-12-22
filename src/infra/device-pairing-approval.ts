@@ -121,6 +121,7 @@ export async function approveBootstrapDevicePairing(
         input: {
           requestId,
           bootstrapProfile,
+          setupVoice: options.setupVoice,
           accessMetadata: options?.accessMetadata,
           nowMs: Date.now(),
         },

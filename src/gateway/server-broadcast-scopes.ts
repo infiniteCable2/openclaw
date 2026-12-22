@@ -264,6 +264,7 @@ export function hasEventScope(
   event: string,
   explicitPluginScope?: GatewayPluginEventScope,
   context: {
+    targeted?: boolean;
     ownRunQuestion?: boolean;
     hasSessionReadContext?: () => boolean;
     participationApprovalRecipient?: (client: GatewayWsClient) => boolean;
@@ -275,6 +276,14 @@ export function hasEventScope(
     client.connect.scopes?.some(isPublicationTransportScope)
   ) {
     return event === "tick";
+  }
+  // A paired speaker only receives its own relay, never a general operator feed.
+  if (
+    client.internal?.setupVoice &&
+    event !== "tick" &&
+    !(event === "talk.event" && context.targeted && !explicitPluginScope)
+  ) {
+    return false;
   }
   if (client.connectionKind === "worker") {
     return false;
