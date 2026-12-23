@@ -8,9 +8,14 @@ import {
   mutateConfigFileWithRetry,
   projectConfigOntoRuntimeSourceSnapshot,
 } from "../../config/config.js";
+import {
+  attachRuntimeConfigWriteApplication,
+  createRuntimeConfigWriteApplication,
+} from "../../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginRecord } from "../../plugins/registry-types.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../../plugins/runtime.js";
+import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
 import { readGatewayPairedDeviceProfileBinding } from "../paired-device-profile.js";
 import { personalInventory, pageParams, editParams, InventoryError } from "./personal-inventory.js";
@@ -279,14 +284,31 @@ export const updatePersonalInventory = defineValidatedGatewayHandler(
     if (!current.canManage || current.revision !== options.params.revision) {
       throw new InventoryError("changed");
     }
+    const application = createRuntimeConfigWriteApplication(
+      captureGatewayRootWorkAdmissionContinuationScope()?.run,
+    );
     await mutateConfigFileWithRetry({
       afterWrite: { mode: "auto" },
-      writeOptions: { assertConfigPathForWrite: assertCurrent },
+      writeOptions: attachRuntimeConfigWriteApplication(
+        { assertConfigPathForWrite: assertCurrent },
+        application,
+      ),
       mutate: (draft, { snapshot }) => {
         assertCurrent();
         access.open(draft, snapshot.runtimeConfig).edit(options.params);
       },
     });
+    if (!application.claimed || (await application.result) !== "applied") {
+      options.respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "Inventory saved but activation unconfirmed. Reload before editing.",
+        ),
+      );
+      return;
+    }
     options.respond(true, { ok: true });
   },
   inventoryError,

@@ -1,4 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import {
+  getRuntimeConfigWriteApplication,
+  type RuntimeConfigWriteApplicationClaim,
+} from "../../config/runtime-write-application.js";
 import { listPersonalInventory, updatePersonalInventory } from "./personal-inventory-handlers.js";
 import { personalNodeStatus } from "./personal-node-setup.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
@@ -116,14 +120,27 @@ function setup(offer = false) {
     isDeviceTokenAuth: true,
     isMatrixOperatorCurrent: () => true,
   };
-  const commit = { beforeWrite: () => {}, beforeMutate: (_draft: typeof config) => {} };
+  const commit = {
+    managed: true,
+    beforeWrite: () => {},
+    beforeMutate: (_draft: typeof config) => {},
+    publish: (claim: RuntimeConfigWriteApplicationClaim | null, apply: () => void) => {
+      apply();
+      claim?.settle("applied");
+    },
+  };
   testState.write.mockImplementation(async (options) => {
     const copy = structuredClone(config);
     commit.beforeMutate(copy);
     await options.mutate(copy, { snapshot: { runtimeConfig: copy } });
     commit.beforeWrite();
     options.writeOptions.assertConfigPathForWrite();
-    config = copy;
+    const claim = commit.managed
+      ? (getRuntimeConfigWriteApplication(options.writeOptions)?.claim() ?? null)
+      : null;
+    commit.publish(claim, () => {
+      config = copy;
+    });
   });
   async function call(params: object, handler = listPersonalInventory) {
     const respond = vi.fn();
@@ -170,6 +187,61 @@ it("binds read and mutation to a live verified peer and explicit enrollment", as
   testState.profile = "p";
   client.isMatrixOperatorCurrent = () => false;
   expect((await call({}))[0]).toBe(false);
+});
+it("confirms a save only once the next list can read the applied inventory", async () => {
+  const { call, commit } = setup();
+  const [, page] = await call({});
+  const pending = Promise.withResolvers<() => void>();
+  commit.publish = (claim, apply) => {
+    pending.resolve(() => {
+      apply();
+      testState.generation++;
+      claim?.settle("applied");
+    });
+  };
+  const answered = vi.fn();
+  const update = call(
+    { revision: page.revision, action: "site.create", name: "Office" },
+    updatePersonalInventory,
+  ).then(answered);
+  const publish = await pending.promise;
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  expect(answered).not.toHaveBeenCalled();
+  expect((await call({}))[1].sites).toEqual([]);
+  publish();
+  await update;
+  expect(answered.mock.calls[0]?.[0].slice(0, 2)).toEqual([true, { ok: true }]);
+  expect((await call({}))[1].sites).toMatchObject([{ name: "Office" }]);
+  expect(testState.write).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  "failed",
+  "stopped",
+  "superseded",
+  "restart-pending",
+  "applied-restart-required",
+  "unclaimed",
+  "deferred",
+] as const)("does not confirm or repeat a persisted edit when activation is %s", async (status) => {
+  const { call, commit } = setup();
+  const [, page] = await call({});
+  commit.managed = status !== "unclaimed";
+  commit.publish = (claim) =>
+    claim?.settle(
+      status === "deferred" ? { status, reason: "internal", appliesWhen: "private" } : status,
+    );
+  const [ok, body, error] = await call(
+    { revision: page.revision, action: "site.create", name: "Office" },
+    updatePersonalInventory,
+  );
+  expect(ok).toBe(false);
+  expect(body).toBeUndefined();
+  expect(error.code).toBe("UNAVAILABLE");
+  expect(error.message).toContain("activation unconfirmed");
+  expect(testState.write).toHaveBeenCalledTimes(1);
 });
 it("rechecks rights immediately before committing a write", async () => {
   const { call, commit } = setup();
