@@ -1,5 +1,5 @@
 import { setImmediate } from "node:timers/promises";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getRuntimeConfigWriteApplication,
   type RuntimeConfigWriteApplicationClaim,
@@ -812,4 +812,93 @@ it("does not invalidate an enrolled device when a hidden sibling is changed", as
     host: "private-sibling",
   });
   expect((await call({}))[1]).toEqual(first);
+});
+
+describe("site removal with configured device routes", () => {
+  function siteFixture() {
+    const f = setup();
+    const registry = f.config.plugins.entries["device-management"].config;
+    Object.assign(registry, { sites: [{ id: "home", name: "Home" }] });
+    Object.assign(registry.inventoryProfiles[0]!, { siteIds: ["home"] });
+    const remove = async () => {
+      const [, { revision }] = await f.call({});
+      return f.call({ action: "site.remove", revision, siteId: "home" }, updatePersonalInventory);
+    };
+    return { ...f, remove };
+  }
+
+  it.each(["hub", "stationary"] as const)(
+    "preserves an apparently empty site bound to a %s",
+    async (kind) => {
+      const { call, config, remove } = siteFixture();
+      const provider = config.plugins.entries.screen;
+      const route =
+        kind === "hub"
+          ? { hubs: [{ id: "private_hub", siteId: "home" }] }
+          : {
+              devices: [
+                {
+                  id: "private_device",
+                  stationaryNodeId: "a".repeat(64),
+                  stationarySiteId: "home",
+                },
+              ],
+            };
+      Object.assign(provider.config, route);
+      const [ok, , error] = await remove();
+      expect(ok).toBe(false);
+      expect(error.code).toBe("FORBIDDEN");
+      expect(JSON.stringify(error)).not.toMatch(/private_|stationary|screen/);
+      const page = (await call({}))[1];
+      expect(page.sites).toHaveLength(1);
+      expect(page.devices).toEqual([]);
+      expect(page.offers).toBeUndefined();
+      expect(
+        (
+          await call(
+            { action: "site.rename", revision: page.revision, siteId: "home", name: "Office" },
+            updatePersonalInventory,
+          )
+        )[0],
+      ).toBe(true);
+      expect((await call({}))[1].sites[0].name).toBe("Office");
+    },
+  );
+
+  it.each(["draft", "runtime"] as const)(
+    "rechecks a new reference in the writer's %s",
+    async (place) => {
+      const { commit, remove, call } = siteFixture();
+      const bind = (draft: Parameters<typeof commit.beforeMutate>[0]) => {
+        Object.assign(draft.plugins.entries.screen.config, {
+          hubs: [{ id: "private_hub", siteId: "home" }],
+        });
+        return draft;
+      };
+      if (place === "draft") {
+        commit.beforeMutate = bind;
+        commit.normalize = (copy) => {
+          const runtime = structuredClone(copy);
+          Reflect.deleteProperty(runtime.plugins.entries.screen.config, "hubs");
+          return runtime;
+        };
+      } else {
+        commit.normalize = (copy) => bind(structuredClone(copy));
+      }
+      expect((await remove())[0]).toBe(false);
+      expect((await call({}))[1].sites).toHaveLength(1);
+    },
+  );
+
+  it("removes a truly unused site even if unrelated plugins reuse the same field names", async () => {
+    const { config, remove, call } = siteFixture();
+    Object.assign(config.plugins.entries.screen.config, {
+      hubs: [{ id: "elsewhere", siteId: "other" }],
+    });
+    Object.assign(config.plugins.entries, {
+      unrelated: { config: { hubs: [{ siteId: "home" }] } },
+    });
+    expect((await remove())[0]).toBe(true);
+    expect((await call({}))[1].sites).toHaveLength(0);
+  });
 });

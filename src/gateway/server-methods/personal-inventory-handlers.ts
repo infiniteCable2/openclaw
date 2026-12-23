@@ -89,6 +89,23 @@ function providerBinding(
   return matched.length === 1 && matched[0].siteId === device.siteId ? "current" : "pending";
 }
 
+function providerUsesSite(config: OpenClawConfig, siteId: string): boolean {
+  const entries = config.plugins?.entries;
+  const providers = entries?.["device-management"]?.config?.providers;
+  if (!providers || typeof providers !== "object") {
+    return false;
+  }
+  return Object.keys(providers).some((id) => {
+    const provider = entries?.[id]?.config;
+    const hubs = provider?.hubs;
+    const devices = provider?.devices;
+    return (
+      (Array.isArray(hubs) && hubs.some((hub) => hub?.siteId === siteId)) ||
+      (Array.isArray(devices) && devices.some((device) => device?.stationarySiteId === siteId))
+    );
+  });
+}
+
 function pluginAllowed(config: OpenClawConfig, id: string) {
   const plugins = config.plugins;
   return (
@@ -312,7 +329,16 @@ export const updatePersonalInventory = defineValidatedGatewayHandler(
       ),
       mutate: (draft, { snapshot }) => {
         assertCurrent();
-        access.open(draft, snapshot.runtimeConfig).edit(options.params);
+        const edit = options.params;
+        if (
+          edit.action === "site.remove" &&
+          [access.original, draft, snapshot.runtimeConfig].some((config) =>
+            providerUsesSite(config, edit.siteId),
+          )
+        ) {
+          throw new InventoryError("unavailable");
+        }
+        access.open(draft, snapshot.runtimeConfig).edit(edit);
       },
     });
     const changes = getOrCreateWeakOwnerMap(pendingInventoryChanges, access.original);
