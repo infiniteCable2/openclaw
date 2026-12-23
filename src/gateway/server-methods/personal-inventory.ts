@@ -78,6 +78,7 @@ export function personalInventory(
   allowsAgent: (agent: string) => boolean,
   acceptsProvider?: (candidate: { id: string; kind: string; provider: string }) => boolean,
   offerRevision?: (offers: readonly { id: string; provider: string }[]) => string,
+  hubMismatch?: (device: { id: string; provider: string; siteId?: string }) => boolean,
 ) {
   const { sites, rooms, devices, inventoryProfiles } = schema.parse(raw);
   const owners = inventoryProfiles.filter((p) => p.profileId === profileId);
@@ -90,6 +91,7 @@ export function personalInventory(
     (!d.personalReadProfileId || d.personalReadProfileId === profileId) &&
     Object.hasOwn(d.grants, owner.agentId) &&
     d.grants[owner.agentId]?.includes("read");
+  const pending = (d: z.infer<typeof device>) => d.placementPending || hubMismatch?.(d);
   const canRead = (d: z.infer<typeof device>) => owner.deviceIds.includes(d.id) && eligible(d);
   const visibleDevices = devices.filter(canRead);
   const editable = (deviceId: string) =>
@@ -113,7 +115,7 @@ export function personalInventory(
       ? devices
           .filter(
             (d) =>
-              !d.placementPending &&
+              !pending(d) &&
               !owner.deviceIds.includes(d.id) &&
               owner.offeredDeviceIds?.includes(d.id) &&
               eligible(d) &&
@@ -138,7 +140,7 @@ export function personalInventory(
       kind: d.kind,
       provider: d.provider,
       editable: editable(d.id),
-      ...(d.placementPending && { placementPending: true }),
+      ...(pending(d) && { placementPending: true }),
       siteId: d.siteId,
       roomId: d.roomId,
       room: d.room,

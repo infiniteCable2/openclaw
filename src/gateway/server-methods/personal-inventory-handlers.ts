@@ -42,6 +42,24 @@ function offerBindings(
   return [shared, offers.map((d) => targetFor(config, d.provider, d.id))];
 }
 
+// A managed location is not authority to redirect a locally bound device.
+// Leave an existing row visible and paused when the binding no longer agrees.
+function hubMismatch(
+  config: OpenClawConfig,
+  device: { provider: string; id: string; siteId?: string },
+) {
+  const hubs = config.plugins?.entries?.[device.provider]?.config?.hubs;
+  const hubId = targetFor(config, device.provider, device.id)?.hubId;
+  if (hubs === undefined && hubId === undefined) {
+    return false;
+  }
+  if (!device.siteId || typeof hubId !== "string" || !hubId || !Array.isArray(hubs)) {
+    return true;
+  }
+  const matched = hubs.filter((hub) => hub?.id === hubId);
+  return matched.length !== 1 || matched[0].siteId !== device.siteId;
+}
+
 function pluginAllowed(config: OpenClawConfig, id: string) {
   const plugins = config.plugins;
   return (
@@ -161,6 +179,7 @@ function captureInventory(
           )
           .digest("hex");
       },
+      (d) => hubMismatch(config, d),
     );
   }
   return { open, original, assertCurrent };

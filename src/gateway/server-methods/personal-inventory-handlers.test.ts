@@ -308,3 +308,30 @@ it("does not invalidate the current offer for a change to an unrelated sibling t
     )[0],
   ).toBe(true);
 });
+
+it("only offers devices on the bound hub's site and pauses a mismatched inventory row", async () => {
+  const { call, config } = setup(true);
+  const management = config.plugins.entries["device-management"].config;
+  const site = "home";
+  Object.assign(management, { sites: [{ id: site, name: "Home" }] });
+  Object.assign(management.inventoryProfiles[0]!, { siteIds: [site] });
+  Object.assign(management.devices[0]!, { siteId: site });
+  Object.assign(config.plugins.entries.screen.config.devices[0]!, { hubId: "controller" });
+  const hubs = [{ id: "controller", siteId: "away", endpoint: "private-hub" }];
+  Object.assign(config.plugins.entries.screen.config, { hubs });
+  expect((await call({}))[1].offers).toBeUndefined();
+  hubs[0]!.siteId = site;
+  const page = (await call({}))[1];
+  expect(page.offers).toHaveLength(1);
+  expect(JSON.stringify(page)).not.toContain("controller");
+  expect(JSON.stringify(page)).not.toContain("private");
+  hubs.push({ ...hubs[0]! });
+  expect((await call({}))[1].offers).toBeUndefined();
+  hubs.pop();
+  Object.assign(management.inventoryProfiles[0]!, { deviceIds: ["sample"] });
+  expect((await call({}))[1].devices[0].placementPending).toBeUndefined();
+  hubs[0]!.siteId = "away";
+  expect((await call({}))[1].devices[0].placementPending).toBe(true);
+  hubs.pop();
+  expect((await call({}))[1].devices[0].placementPending).toBe(true);
+});
