@@ -89,6 +89,27 @@ describe("personal inventory", () => {
     expect(page().devices[0]).toMatchObject({ room: "Cabin", siteId, roomId });
     expect(raw.devices[0]).toHaveProperty("placementPending", true);
   });
+  it("shows a pending move only to the enrolled profile and invalidates the revision after review", () => {
+    const { raw, page, edit } = fixture();
+    edit({ action: "device.move", deviceId: "lamp", siteId: "a" });
+    expect(page().devices[0]).not.toHaveProperty("placementPending");
+    edit({ action: "device.move", deviceId: "lamp" });
+    expect(page().devices).toMatchObject([{ id: "lamp", placementPending: true }]);
+    edit({ action: "device.move", deviceId: "lamp", siteId: "a", roomId: "r" });
+    const moved = page();
+    expect(moved.devices[0]).toHaveProperty("placementPending", true);
+    expect(
+      editParams.safeParse({
+        revision: moved.revision,
+        action: "device.move",
+        deviceId: "lamp",
+        placementPending: false,
+      }).success,
+    ).toBe(false);
+    Object.assign(raw.devices[0]!, { placementPending: false });
+    expect(page().devices[0]).not.toHaveProperty("placementPending");
+    expect(page().revision).not.toBe(moved.revision);
+  });
   it("paginates by UTF-8 bytes and rejects mixed revisions", () => {
     const { raw, open, page, edit } = fixture();
     raw.devices = Array.from({ length: 128 }, (_, i) => ({

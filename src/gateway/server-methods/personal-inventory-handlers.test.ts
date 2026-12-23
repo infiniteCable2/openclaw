@@ -84,9 +84,10 @@ function setup(offer = false) {
     isDeviceTokenAuth: true,
     isMatrixOperatorCurrent: () => true,
   };
-  const commit = { beforeWrite: () => {} };
+  const commit = { beforeWrite: () => {}, beforeMutate: (_draft: typeof config) => {} };
   testState.write.mockImplementation(async (options) => {
     const copy = structuredClone(config);
+    commit.beforeMutate(copy);
     await options.mutate(copy);
     commit.beforeWrite();
     options.writeOptions.assertConfigPathForWrite();
@@ -103,7 +104,7 @@ function setup(offer = false) {
     expect(respond).toHaveBeenCalledTimes(1);
     return respond.mock.calls[0]!;
   }
-  return { call, client, commit };
+  return { call, client, commit, config };
 }
 beforeEach(() => {
   testState.current = true;
@@ -183,9 +184,60 @@ it("accepts only a personal offer and detects provider replacement before saving
   expect((await call(accept, updatePersonalInventory))[0]).toBe(false);
   expect((await call({}))[1].devices).toEqual([]);
   commit.beforeWrite = () => {};
-  expect((await call(accept, updatePersonalInventory))[0]).toBe(true);
+  const latest = (await call({}))[1];
+  expect((await call({ ...accept, revision: latest.revision }, updatePersonalInventory))[0]).toBe(
+    true,
+  );
   const updated = (await call({}))[1];
   expect(updated.offers).toBeUndefined();
   expect(updated.devices).toMatchObject([{ id: "sample", provider: "screen" }]);
   expect((await call(accept, updatePersonalInventory))[0]).toBe(false);
 });
+
+it.each(["target", "registry", "draft"] as const)(
+  "rejects an old offer after a %s change with identical labels",
+  async (change) => {
+    const { call, config, commit } = setup(true);
+    const [ok, page] = await call({});
+    expect(ok).toBe(true);
+    const replaceTarget = (data: typeof config) => {
+      data.plugins.entries.screen.config.devices[0]!.host = "different-private-host";
+    };
+    if (change === "target") {
+      replaceTarget(config);
+    }
+    if (change === "registry") {
+      testState.generation++;
+    }
+    if (change === "draft") {
+      commit.beforeMutate = replaceTarget;
+    }
+    const [accepted] = await call(
+      { action: "device.accept", deviceId: "sample", revision: page.revision },
+      updatePersonalInventory,
+    );
+    expect(accepted).toBe(false);
+    const next = (await call({}))[1];
+    expect(next.devices).toHaveLength(0);
+    expect(next.offers).toEqual(page.offers);
+    expect(JSON.stringify(next)).not.toContain("private");
+  },
+);
+it.each([{ deny: ["device-management"] }, { allow: ["screen"] }])(
+  "honors the inventory plugin policy %j",
+  async (policy) => {
+    const { call, config } = setup(true);
+    const page = (await call({}))[1];
+    Object.assign(config.plugins, policy);
+    expect((await call({}))[0]).toBe(false);
+    expect(
+      (
+        await call(
+          { action: "device.accept", deviceId: "sample", revision: page.revision },
+          updatePersonalInventory,
+        )
+      )[0],
+    ).toBe(false);
+    expect(testState.write).not.toHaveBeenCalled();
+  },
+);

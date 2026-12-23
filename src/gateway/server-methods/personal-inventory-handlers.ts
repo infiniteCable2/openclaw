@@ -1,4 +1,6 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import type { z } from "zod";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { listAgentIds } from "../../agents/agent-scope-config.js";
@@ -13,6 +15,25 @@ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.j
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
+// The same public ID can be retargeted while a confirmation is on screen.
+// Keep the private binding out of the response, even for guessable addresses.
+const offerKey = randomBytes(32);
+
+function targetFor(config: OpenClawConfig, provider: string, id: string) {
+  const targets = config.plugins?.entries?.[provider]?.config?.devices;
+  const matches = Array.isArray(targets) ? targets.filter((t) => t?.id === id) : [];
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function pluginAllowed(config: OpenClawConfig, id: string) {
+  const plugins = config.plugins;
+  return (
+    plugins?.enabled !== false &&
+    !plugins?.deny?.includes(id) &&
+    (!plugins?.allow?.length || plugins.allow.includes(id))
+  );
+}
+
 // Use the already admitted plugin records. Never load a provider from a path in an RPC.
 export function configuredDeviceOffer(
   config: OpenClawConfig,
@@ -25,12 +46,7 @@ export function configuredDeviceOffer(
 ) {
   const { provider, kind, id } = device;
   const settings = config.plugins;
-  if (
-    !settings ||
-    settings.enabled === false ||
-    settings.deny?.includes(provider) ||
-    (settings.allow?.length && !settings.allow.includes(provider))
-  ) {
+  if (!settings || !pluginAllowed(config, provider)) {
     return false;
   }
   const entries = settings.entries;
@@ -60,15 +76,8 @@ export function configuredDeviceOffer(
   ) {
     return false;
   }
-  const targets = entry.config?.devices;
-  if (!Array.isArray(targets)) {
-    return false;
-  }
-  const matches = targets.filter((t) => t?.id === id);
-  return (
-    matches.length === 1 &&
-    (matches[0].profileId === undefined || matches[0].profileId === profileId)
-  );
+  const target = targetFor(config, provider, id);
+  return Boolean(target && (target.profileId === undefined || target.profileId === profileId));
 }
 function captureInventory(
   options: Pick<GatewayRequestHandlerOptions, "context" | "client">,
@@ -103,7 +112,7 @@ function captureInventory(
     const plugin = config.plugins?.entries?.["device-management"];
     if (
       !binding ||
-      config.plugins?.enabled === false ||
+      !pluginAllowed(config, "device-management") ||
       plugin?.enabled !== true ||
       !plugin.config
     ) {
@@ -117,6 +126,12 @@ function captureInventory(
         listAgentIds(config).includes(agent) &&
         (!role || role.agents === "*" || role.agents.includes(agent)),
       canAccept ? (d) => configuredDeviceOffer(config, plugins, binding.profileId, d) : undefined,
+      (offers) =>
+        createHmac("sha256", offerKey)
+          .update(
+            stableStringify([generation, offers.map((d) => targetFor(config, d.provider, d.id))]),
+          )
+          .digest("hex"),
     );
   }
   return { open, original, assertCurrent };
@@ -149,6 +164,7 @@ export const updatePersonalInventory = defineValidatedGatewayHandler(
     const assertCurrent = () => {
       access.assertCurrent();
       authority.assertCurrent();
+      authority.assertAdmittedInputCurrent?.();
     };
     const current = access.open(access.original).page({});
     if (!current.canManage || current.revision !== options.params.revision) {

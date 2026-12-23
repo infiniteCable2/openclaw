@@ -77,6 +77,7 @@ export function personalInventory(
   profileId: string,
   allowsAgent: (agent: string) => boolean,
   acceptsProvider?: (candidate: { id: string; kind: string; provider: string }) => boolean,
+  offerRevision?: (offers: readonly { id: string; provider: string }[]) => string,
 ) {
   const { sites, rooms, devices, inventoryProfiles } = schema.parse(raw);
   const owners = inventoryProfiles.filter((p) => p.profileId === profileId);
@@ -137,14 +138,17 @@ export function personalInventory(
       kind: d.kind,
       provider: d.provider,
       editable: editable(d.id),
+      ...(d.placementPending && { placementPending: true }),
       siteId: d.siteId,
       roomId: d.roomId,
       room: d.room,
     })),
   };
-  const token = createHash("sha256")
-    .update(JSON.stringify([owner, rows]))
-    .digest("hex");
+  const hash = createHash("sha256").update(JSON.stringify([owner, rows]));
+  if (offers.length && offerRevision) {
+    hash.update(offerRevision(offers));
+  }
+  const token = hash.digest("hex");
   function page(request: Page) {
     const offset = "offset" in request ? request.offset : 0;
     if ("revision" in request) {
