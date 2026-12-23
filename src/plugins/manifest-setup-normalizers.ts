@@ -201,6 +201,10 @@ export function normalizeManifestSetup(value: unknown): PluginManifestSetup | un
     cliBackends: normalizeOptionalTrimmedStringList(value.cliBackends),
     configMigrations: normalizeOptionalTrimmedStringList(value.configMigrations),
     personalInventoryKinds,
+    personalInventoryNodeIdentity:
+      personalInventoryKinds && value.personalInventoryNodeIdentity === true
+        ? (true as const)
+        : undefined,
     nativeSessionCatalog: nativeSessionCatalog?.label ? nativeSessionCatalog : undefined,
     requiresRuntime: typeof value.requiresRuntime === "boolean" ? value.requiresRuntime : undefined,
   });

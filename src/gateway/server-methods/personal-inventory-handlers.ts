@@ -135,6 +135,11 @@ function captureInventory(
     client.connect.scopes.includes("operator.read");
   const generation = getActivePluginRegistryVersion();
   const plugins = getActivePluginRegistry()?.plugins ?? [];
+  const nodeProviders = new Set(
+    plugins
+      .filter((p) => p.enabled && p.status === "loaded" && p.personalInventoryNodeIdentity === true)
+      .map((p) => p.id),
+  );
   const assertCurrent = () => {
     if (
       !binding?.isCurrent() ||
@@ -170,7 +175,14 @@ function captureInventory(
         listAgentIds(config).includes(agent) &&
         (!role || role.agents === "*" || role.agents.includes(agent)),
       canAccept ? (d) => configuredDeviceOffer(config, plugins, binding.profileId, d) : undefined,
-      (offers) => {
+      (offers, devices) => {
+        const protectedTargets = [
+          ...offers,
+          ...devices.filter((d) => nodeProviders.has(d.provider)),
+        ];
+        if (!protectedTargets.length) {
+          return "";
+        }
         // The native writer edits the source, which can still contain references.
         // Bind both the resolved target and the exact source the user reviewed.
         const published = projectConfigOntoRuntimeSourceSnapshot(original);
@@ -182,8 +194,8 @@ function captureInventory(
           .update(
             stableStringify([
               generation,
-              offerBindings(original, offers),
-              offerBindings(source, offers),
+              offerBindings(original, protectedTargets),
+              offerBindings(source, protectedTargets),
             ]),
           )
           .digest("hex");
@@ -191,7 +203,37 @@ function captureInventory(
       (d) => providerBinding(config, binding.profileId, d),
     );
   }
-  return { open, original, assertCurrent };
+  function linkedDevice(nodeId: string, revision: string) {
+    if (!binding || !canAccept || !nodeProviders.size) {
+      return;
+    }
+    const match = open(original).findSetupDevice(revision, (d) => {
+      if (
+        !nodeProviders.has(d.provider) ||
+        !configuredDeviceOffer(original, plugins, binding.profileId, d)
+      ) {
+        return false;
+      }
+      const target = targetFor(original, d.provider, d.id);
+      return target?.profileId === binding.profileId && target.nodeId === nodeId;
+    });
+    assertCurrent();
+    return match;
+  }
+  return { open, original, assertCurrent, linkedDevice };
+}
+// A matching node is only a navigation hint. Never let a missing inventory
+// or an obsolete revision interfere with the independent pairing status.
+export function linkedInventoryDevice(
+  options: Pick<GatewayRequestHandlerOptions, "context" | "client">,
+  nodeId: string,
+  revision: string,
+) {
+  try {
+    return captureInventory(options, false).linkedDevice(nodeId, revision);
+  } catch {
+    return undefined;
+  }
 }
 function inventoryError(error: unknown) {
   if (error instanceof InventoryError) {

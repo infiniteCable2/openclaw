@@ -79,7 +79,10 @@ export function personalInventory(
   profileId: string,
   allowsAgent: (agent: string) => boolean,
   acceptsProvider?: (candidate: { id: string; kind: string; provider: string }) => boolean,
-  offerRevision?: (offers: readonly { id: string; provider: string }[]) => string,
+  bindingRevision?: (
+    offers: readonly { id: string; provider: string }[],
+    devices: readonly { id: string; provider: string }[],
+  ) => string,
   providerBinding?: (device: {
     id: string;
     provider: string;
@@ -160,8 +163,8 @@ export function personalInventory(
     })),
   };
   const hash = createHash("sha256").update(JSON.stringify([owner, rows]));
-  if (offers.length && offerRevision) {
-    hash.update(offerRevision(offers));
+  if (bindingRevision) {
+    hash.update(bindingRevision(offers, rows.devices));
   }
   const token = hash.digest("hex");
   function page(request: Page) {
@@ -321,5 +324,25 @@ export function personalInventory(
     }
     Object.assign(raw, { inventoryProfiles, sites, rooms, devices: drafts });
   }
-  return { page, edit, agentId: owner.agentId };
+  function findSetupDevice(
+    expectedRevision: string,
+    matches: (device: { id: string; kind: string; provider: string }) => boolean,
+  ) {
+    if (!canManage || token !== expectedRevision) {
+      return;
+    }
+    // Match across the full personal inventory, even when it spans several pages.
+    const links = [...visibleDevices, ...offers].filter(matches);
+    const target = links[0];
+    if (
+      links.length !== 1 ||
+      !target ||
+      bindings.get(target.id) === "pending" ||
+      visibleDevices.some((d) => d.id === target.id && d.placementPending)
+    ) {
+      return;
+    }
+    return target.id;
+  }
+  return { page, edit, findSetupDevice, agentId: owner.agentId };
 }

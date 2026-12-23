@@ -196,6 +196,8 @@ export type PluginManifestNativeSessionCatalogSetup = {
 export type PluginManifestSetup = {
   /** Configured device kinds eligible for explicit personal inventory enrollment. */
   personalInventoryKinds?: string[];
+  /** Each inventory target is the paired node itself, never a device reached through it. */
+  personalInventoryNodeIdentity?: true;
   providers?: PluginManifestSetupProvider[];
   cliBackends?: string[];
   configMigrations?: string[];

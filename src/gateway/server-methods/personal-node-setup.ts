@@ -22,6 +22,7 @@ import { prepareUserChannelIdentityAuthority } from "../../state/user-channel-id
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
 import { readGatewayPairedDeviceProfileBinding } from "../paired-device-profile.js";
 import { hasPersonalNodeReceipt, rememberPersonalNodeHandoff } from "../personal-node-handoff.js";
+import { linkedInventoryDevice } from "./personal-inventory-handlers.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
@@ -58,11 +59,16 @@ async function readTargetOwner(deviceId: string) {
   };
 }
 
-function isStatusRequest(value: unknown): value is { deviceId: string } {
+function isStatusRequest(
+  value: unknown,
+): value is { deviceId: string; inventoryRevision?: string } {
   const target = asOptionalObjectRecord(value);
   return Boolean(
     target &&
-    Object.keys(target).length === 1 &&
+    Object.keys(target).every((key) => key === "deviceId" || key === "inventoryRevision") &&
+    (!Object.hasOwn(target, "inventoryRevision") ||
+      (typeof target.inventoryRevision === "string" &&
+        /^[a-f0-9]{64}$/u.test(target.inventoryRevision))) &&
     Object.hasOwn(target, "deviceId") &&
     typeof target.deviceId === "string" &&
     /^[a-f0-9]{64}$/u.test(target.deviceId),
@@ -72,7 +78,7 @@ function isStatusRequest(value: unknown): value is { deviceId: string } {
 export const personalNodeStatus = defineValidatedGatewayHandler(
   "device.pair.nodeStatus",
   isStatusRequest,
-  async ({ client, params: { deviceId }, context, respond }) => {
+  async ({ client, params: { deviceId, inventoryRevision }, context, respond }) => {
     const binding = readGatewayPairedDeviceProfileBinding(client);
     const current = () =>
       client?.isDeviceTokenAuth &&
@@ -111,7 +117,18 @@ export const personalNodeStatus = defineValidatedGatewayHandler(
         device.tokens?.operator?.scopes.includes("operator.talk") &&
         (device.approvedScopes ?? device.scopes)?.includes("operator.talk"),
       );
-      respond(true, { deviceId, paired: Boolean(node), connected, assigned, voice });
+      const inventoryDeviceId =
+        inventoryRevision && node && assigned
+          ? linkedInventoryDevice({ client, context }, deviceId, inventoryRevision)
+          : undefined;
+      respond(true, {
+        deviceId,
+        paired: Boolean(node),
+        connected,
+        assigned,
+        voice,
+        ...(inventoryDeviceId ? { inventoryDeviceId } : {}),
+      });
     });
   },
   () => errorShape(ErrorCodes.UNAVAILABLE, "Personal device status unavailable"),

@@ -152,3 +152,27 @@ it("pages offers once and aborts continuation when one disappears", () => {
   const revised = personalInventory(raw, "p", allowed, (d) => d.id !== "d89");
   expect(() => revised.page({ offset: 1, revision: first.revision })).toThrow();
 });
+
+it("only admits explicit node identity declarations on inventory providers", () => {
+  const kinds = { personalInventoryKinds: ["speaker"] };
+  for (const value of [false, null, 1, "true", {}, []]) {
+    expect(
+      normalizeManifestSetup({ ...kinds, personalInventoryNodeIdentity: value })
+        ?.personalInventoryNodeIdentity,
+    ).toBeUndefined();
+  }
+  expect(
+    normalizeManifestSetup({ personalInventoryNodeIdentity: true })?.personalInventoryNodeIdentity,
+  ).toBeUndefined();
+  const setup = normalizeManifestSetup({ ...kinds, personalInventoryNodeIdentity: true });
+  expect(setup?.personalInventoryNodeIdentity).toBe(true);
+  const active = createPluginRecord({
+    id: "speaker",
+    source: "/plugins/speaker/index.js",
+    origin: "config",
+    configSchema: true,
+    enabled: true,
+    ...setup,
+  });
+  expect(active.personalInventoryNodeIdentity).toBe(true);
+});

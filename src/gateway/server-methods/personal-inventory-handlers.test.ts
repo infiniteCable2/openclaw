@@ -1,7 +1,12 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { listPersonalInventory, updatePersonalInventory } from "./personal-inventory-handlers.js";
+import { personalNodeStatus } from "./personal-node-setup.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 const testState = vi.hoisted(() => ({
+  direct: true,
+  assigned: true,
+  paired: true,
+  authority: true,
   current: true,
   generation: 1,
   projectSource: vi.fn((config: unknown) => config),
@@ -19,6 +24,7 @@ vi.mock("../../plugins/runtime.js", () => ({
         status: "loaded",
         enabled: true,
         rootDir: "/plugins/screen",
+        personalInventoryNodeIdentity: testState.direct,
         personalInventoryKinds: ["television"],
       },
     ],
@@ -41,6 +47,28 @@ vi.mock("../paired-device-profile.js", () => ({
 vi.mock("./session-mutation-guards.js", () => ({
   readGatewayRequestMutationAuthority: () => ({ assertCurrent: testState.assertCurrent }),
 }));
+vi.mock("../../infra/device-pairing-store-readonly.js", () => ({
+  readCurrentPairedDevice: async (_id: string, read: (device: unknown) => void) =>
+    read(testState.paired ? {} : undefined),
+}));
+vi.mock("../../infra/device-pairing.js", () => ({
+  resolveNodePairingState: (device: unknown) =>
+    device ? { identity: { key: "test" } } : undefined,
+  hasEffectivePairedDeviceRole: () => false,
+}));
+vi.mock("../../state/user-channel-identity-operations.js", () => ({
+  prepareUserChannelIdentityAuthority: async (
+    _: unknown,
+    { onUnlinked }: { onUnlinked: (current: () => boolean) => void },
+  ) => {
+    if (testState.assigned) {
+      return { linked: { profileId: "p" }, isCurrent: () => testState.authority };
+    }
+    onUnlinked(() => true);
+    return undefined;
+  },
+}));
+vi.mock("../personal-node-handoff.js", () => ({ hasPersonalNodeReceipt: () => true }));
 function setup(offer = false) {
   let config = {
     plugins: {
@@ -59,7 +87,7 @@ function setup(offer = false) {
                 profileId: "p",
                 manage: true,
                 siteIds: [],
-                deviceIds: [],
+                deviceIds: [] as string[],
                 offeredDeviceIds: offer ? ["sample"] : [],
               },
             ],
@@ -101,7 +129,10 @@ function setup(offer = false) {
     const respond = vi.fn();
     await handler({
       client,
-      context: { getRuntimeConfig: () => config },
+      context: {
+        getRuntimeConfig: () => config,
+        nodeRegistry: { get: () => ({ pairingIdentity: "test" }) },
+      },
       params,
       respond,
     } as unknown as GatewayRequestHandlerOptions);
@@ -112,6 +143,10 @@ function setup(offer = false) {
 }
 beforeEach(() => {
   testState.projectSource.mockReset();
+  testState.direct = true;
+  testState.paired = true;
+  testState.assigned = true;
+  testState.authority = true;
   testState.current = true;
   testState.profile = "p";
   testState.agent = "one";
@@ -381,4 +416,134 @@ it("hides enrolled devices and disallows moves when the provider changes private
       )[0],
     ).toBe(false);
   }
+});
+
+const pairedId = "a".repeat(64);
+function nodeFixture() {
+  const f = setup(true);
+  const { screen, "device-management": management } = f.config.plugins.entries;
+  const target = screen.config.devices[0]!;
+  Object.assign(target, { nodeId: pairedId });
+  const status = (inventoryRevision?: string) =>
+    f.call(
+      { deviceId: pairedId, ...(inventoryRevision && { inventoryRevision }) },
+      personalNodeStatus,
+    );
+  return { ...f, target, stock: management.config, status };
+}
+it("correlates a paired device with one current offer and then its enrolled row without mutating", async () => {
+  const { status, call } = nodeFixture();
+  const plain = { deviceId: pairedId, paired: true, connected: true, assigned: true, voice: false };
+  expect((await status())[1]).toEqual(plain);
+  const page = (await call({}))[1];
+  expect(JSON.stringify(page)).not.toContain(pairedId);
+  expect((await status(page.revision))[1]).toEqual({ ...plain, inventoryDeviceId: "sample" });
+  expect(testState.write).not.toHaveBeenCalled();
+  expect(
+    (
+      await call(
+        { revision: page.revision, action: "device.accept", deviceId: "sample" },
+        updatePersonalInventory,
+      )
+    )[0],
+  ).toBe(true);
+  expect((await status(page.revision))[1]).toEqual(plain);
+  const enrolled = (await call({}))[1];
+  expect((await status(enrolled.revision))[1]).toEqual({ ...plain, inventoryDeviceId: "sample" });
+  expect(testState.write).toHaveBeenCalledTimes(1);
+});
+it.each([
+  "receipt",
+  "unpaired",
+  "relay",
+  "pending",
+  "wrong-key",
+  "foreign",
+  "no-profile",
+  "no-scope",
+  "hidden",
+  "duplicate",
+  "withdrawn",
+])("does not suggest an inventory device for %s", async (reason) => {
+  const { config, stock, status, call, client, target } = nodeFixture();
+  const owner = stock.inventoryProfiles[0]!;
+  if (reason === "receipt") {
+    testState.assigned = false;
+  }
+  if (reason === "unpaired") {
+    testState.paired = false;
+  }
+  if (reason === "relay") {
+    testState.direct = false;
+  }
+  if (reason === "pending") {
+    Object.assign(stock.devices[0]!, { placementPending: true });
+  }
+  if (reason === "wrong-key") {
+    Object.assign(target, { nodeId: "b".repeat(64) });
+  }
+  if (reason === "foreign") {
+    target.profileId = "other";
+  }
+  if (reason === "no-profile") {
+    Reflect.deleteProperty(target, "profileId");
+  }
+  if (reason === "no-scope") {
+    client.connect.scopes = ["operator.read"];
+  }
+  if (reason === "hidden") {
+    owner.offeredDeviceIds = [];
+  }
+  if (reason === "duplicate") {
+    stock.devices.push({ ...stock.devices[0]!, id: "second" });
+    owner.offeredDeviceIds.push("second");
+    config.plugins.entries.screen.config.devices.push({ ...target, id: "second" });
+  }
+  const page = (await call({}))[1];
+  if (reason === "withdrawn") {
+    testState.authority = false;
+  }
+  const [ok, result] = await status(page.revision);
+  expect(ok).toBe(reason !== "withdrawn");
+  if (ok) {
+    expect(result).not.toHaveProperty("inventoryDeviceId");
+  }
+  expect(testState.write).not.toHaveBeenCalled();
+});
+it("requires a fresh revision if an existing device changes its node without changing its name", async () => {
+  const { stock, status, call, target } = nodeFixture();
+  Object.assign(stock.inventoryProfiles[0]!, { deviceIds: ["sample"], offeredDeviceIds: [] });
+  Object.assign(target, { nodeId: "b".repeat(64) });
+  const old = (await call({}))[1];
+  Object.assign(target, { nodeId: pairedId });
+  const latest = (await call({}))[1];
+  expect(latest.revision).not.toBe(old.revision);
+  expect((await status(old.revision))[1]).not.toHaveProperty("inventoryDeviceId");
+  expect((await status(latest.revision))[1].inventoryDeviceId).toBe("sample");
+  expect((await status("not-a-revision"))[0]).toBe(false);
+  expect(
+    (
+      await call(
+        { deviceId: pairedId, inventoryRevision: latest.revision, profileId: "p" },
+        personalNodeStatus,
+      )
+    )[0],
+  ).toBe(false);
+});
+
+it("matches a direct offer beyond the first page without publishing the node key", async () => {
+  const { config, stock, status, call, target } = nodeFixture();
+  const owner = stock.inventoryProfiles[0]!;
+  for (let i = 0; i < 64; i++) {
+    const id = "extra" + i;
+    stock.devices.push({ ...stock.devices[0]!, id, name: "春".repeat(75) });
+    owner.deviceIds.push(id);
+    const extra = { ...target, id, nodeId: "b".repeat(64) };
+    config.plugins.entries.screen.config.devices.push(extra);
+  }
+  const first = (await call({}))[1];
+  expect(first.nextOffset).toBeGreaterThan(0);
+  expect(first.offers).toBeUndefined();
+  expect((await status(first.revision))[1].inventoryDeviceId).toBe("sample");
+  expect(testState.write).not.toHaveBeenCalled();
 });
