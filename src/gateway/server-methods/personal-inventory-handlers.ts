@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import type { z } from "zod";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
@@ -207,18 +208,19 @@ function captureInventory(
         // The native writer edits the source, which can still contain references.
         // Bind both the resolved target and the exact source the user reviewed.
         const published = projectConfigOntoRuntimeSourceSnapshot(original);
-        // A runtime-only publication includes native defaults. Use the same
-        // normalized view of this write attempt instead of comparing it with raw JSON.
-        const candidate = published === original ? normalized : config;
-        const source = config === original ? published : candidate;
+        const active = inventoryBindings(original, protectedTargets);
+        const source = inventoryBindings(
+          config === original ? published : config,
+          protectedTargets,
+        );
+        // Without a separate published source the gateway may own either the exact
+        // source or its defaulted view. Match whole bindings, never individual fields.
+        const reviewed =
+          published === original && config !== original && !isDeepStrictEqual(active, source)
+            ? inventoryBindings(normalized, protectedTargets)
+            : source;
         return createHmac("sha256", bindingKey)
-          .update(
-            stableStringify([
-              generation,
-              inventoryBindings(original, protectedTargets),
-              inventoryBindings(source, protectedTargets),
-            ]),
-          )
+          .update(stableStringify([generation, active, reviewed]))
           .digest("hex");
       },
       (d) => providerBinding(config, profileId, d),

@@ -125,6 +125,7 @@ function setup(offer = false) {
     managed: true,
     beforeWrite: () => {},
     beforeMutate: (_draft: typeof config) => {},
+    normalize: (draft: typeof config) => draft,
     publish: (claim: RuntimeConfigWriteApplicationClaim | null, apply: () => void) => {
       apply();
       claim?.settle("applied");
@@ -133,7 +134,7 @@ function setup(offer = false) {
   testState.write.mockImplementation(async (options) => {
     const copy = structuredClone(config);
     commit.beforeMutate(copy);
-    await options.mutate(copy, { snapshot: { runtimeConfig: copy } });
+    await options.mutate(copy, { snapshot: { runtimeConfig: commit.normalize(copy) } });
     commit.beforeWrite();
     options.writeOptions.assertConfigPathForWrite();
     const claim = commit.managed
@@ -428,6 +429,50 @@ it.each(["runtime", "draft"] as const)(
     expect((await call({}))[1].devices).toEqual([]);
   },
 );
+
+it.each(["source", "defaulted"] as const)(
+  "accepts a runtime-only %s publication when the writer adds provider defaults",
+  async (publication) => {
+    const { call, commit, config } = setup(true);
+    function defaults(data: typeof config) {
+      Object.assign(data.plugins.entries.screen.config, { requestTimeoutMs: 15000 });
+      return data;
+    }
+    if (publication === "defaulted") {
+      defaults(config);
+      commit.beforeMutate = (draft) => {
+        Reflect.deleteProperty(draft.plugins.entries.screen.config, "requestTimeoutMs");
+      };
+    }
+    commit.normalize = (draft) => defaults(structuredClone(draft));
+    const page = (await call({}))[1];
+    const accept = { action: "device.accept", deviceId: "sample", revision: page.revision };
+    expect((await call(accept, updatePersonalInventory))[0]).toBe(true);
+    expect((await call({}))[1].devices).toMatchObject([{ id: "sample" }]);
+  },
+);
+
+it("does not accept a replacement target just because the writer adds defaults", async () => {
+  const { call, commit } = setup(true);
+  commit.beforeMutate = (draft) => {
+    draft.plugins.entries.screen.config.devices[0]!.host = "replacement";
+  };
+  commit.normalize = (draft) => {
+    const normalized = structuredClone(draft);
+    Object.assign(normalized.plugins.entries.screen.config, { requestTimeoutMs: 15000 });
+    return normalized;
+  };
+  const page = (await call({}))[1];
+  expect(
+    (
+      await call(
+        { action: "device.accept", deviceId: "sample", revision: page.revision },
+        updatePersonalInventory,
+      )
+    )[0],
+  ).toBe(false);
+  expect((await call({}))[1].devices).toHaveLength(0);
+});
 
 it("accepts a source reference for a resolved binding only while the matching reference is unchanged", async () => {
   const { call, config, commit } = setup(true);
