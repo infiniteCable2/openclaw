@@ -582,3 +582,66 @@ it("binds offers and existing inventory to the stationary reader's current site"
   Object.assign(config.plugins.entries.screen.config, { hubs: [{ id: "hub", siteId: "other" }] });
   expect((await call({}))[1].devices[0].placementPending).toBe(true);
 });
+it.each(["runtime", "draft", "shared"] as const)(
+  "rejects a move if an enrolled non-node device changed in the %s",
+  async (change) => {
+    testState.direct = false;
+    const { call, config, commit } = setup(true);
+    const management = config.plugins.entries["device-management"].config;
+    Object.assign(management, { sites: [{ id: "home", name: "Home" }] });
+    Object.assign(management.inventoryProfiles[0]!, { deviceIds: ["sample"], siteIds: ["home"] });
+    const first = (await call({}))[1];
+    expect(first.devices).toHaveLength(1);
+    expect(first.offers).toBeUndefined();
+    const move = {
+      revision: first.revision,
+      action: "device.move",
+      deviceId: "sample",
+      siteId: "home",
+    };
+    const replace = (draft: typeof config) => {
+      const provider = draft.plugins.entries.screen.config;
+      if (change === "shared") {
+        Object.assign(provider, { baseUrl: "private-controller" });
+      } else {
+        provider.devices[0]!.host = "private-replacement";
+      }
+    };
+    if (change === "draft") {
+      commit.beforeMutate = replace;
+    } else {
+      replace(config);
+    }
+    const [ok, , error] = await call(move, updatePersonalInventory);
+    expect(ok).toBe(false);
+    expect(error.code).toBe("INVALID_REQUEST");
+    const fresh = (await call({}))[1];
+    expect(fresh.devices).toEqual(first.devices);
+    expect(JSON.stringify([first, fresh, error])).not.toContain("private");
+    if (change === "draft") {
+      commit.beforeMutate = () => {};
+    } else {
+      expect(fresh.revision).not.toEqual(first.revision);
+    }
+    expect((await call({ ...move, revision: fresh.revision }, updatePersonalInventory))[0]).toBe(
+      true,
+    );
+    expect((await call({}))[1].devices[0]).toMatchObject({
+      siteId: "home",
+      placementPending: true,
+    });
+  },
+);
+
+it("does not invalidate an enrolled device when a hidden sibling is changed", async () => {
+  testState.direct = false;
+  const { call, config } = setup(true);
+  config.plugins.entries["device-management"].config.inventoryProfiles[0]!.deviceIds = ["sample"];
+  const first = (await call({}))[1];
+  config.plugins.entries.screen.config.devices.push({
+    id: "hidden",
+    profileId: "q",
+    host: "private-sibling",
+  });
+  expect((await call({}))[1]).toEqual(first);
+});

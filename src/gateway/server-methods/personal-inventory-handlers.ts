@@ -20,7 +20,7 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 
 // The same public ID can be retargeted while a confirmation is on screen.
 // Keep the private binding out of the response, even for guessable addresses.
-const offerKey = randomBytes(32);
+const bindingKey = randomBytes(32);
 
 function targetsFor(config: OpenClawConfig, provider: string, id: string) {
   const targets = config.plugins?.entries?.[provider]?.config?.devices;
@@ -33,16 +33,16 @@ function targetFor(config: OpenClawConfig, provider: string, id: string) {
 
 // A target can inherit its endpoint from the provider (for example a hub or broker).
 // Include shared settings once per provider, without exposing changes to sibling devices.
-function offerBindings(
+function inventoryBindings(
   config: OpenClawConfig,
-  offers: readonly { id: string; provider: string }[],
+  targets: readonly { id: string; provider: string }[],
 ) {
-  const providers = new Set(offers.map((offer) => offer.provider));
+  const providers = new Set(targets.map((d) => d.provider));
   const shared = Array.from(providers, (provider) => {
     const { devices: _devices, ...settings } = config.plugins?.entries?.[provider]?.config ?? {};
     return settings;
   });
-  return [shared, offers.map((d) => targetFor(config, d.provider, d.id))];
+  return [shared, targets.map((d) => targetFor(config, d.provider, d.id))];
 }
 
 // A managed location is not authority to redirect a locally bound device.
@@ -188,10 +188,8 @@ function captureInventory(
         (!role || role.agents === "*" || role.agents.includes(agent)),
       canAccept ? (d) => configuredDeviceOffer(config, plugins, binding.profileId, d) : undefined,
       (offers, devices) => {
-        const protectedTargets = [
-          ...offers,
-          ...devices.filter((d) => nodeProviders.has(d.provider)),
-        ];
+        // Both accepting an offer and moving an enrolled device rely on its current binding.
+        const protectedTargets = [...offers, ...devices];
         if (!protectedTargets.length) {
           return "";
         }
@@ -202,12 +200,12 @@ function captureInventory(
         // normalized view of this write attempt instead of comparing it with raw JSON.
         const candidate = published === original ? normalized : config;
         const source = config === original ? published : candidate;
-        return createHmac("sha256", offerKey)
+        return createHmac("sha256", bindingKey)
           .update(
             stableStringify([
               generation,
-              offerBindings(original, protectedTargets),
-              offerBindings(source, protectedTargets),
+              inventoryBindings(original, protectedTargets),
+              inventoryBindings(source, protectedTargets),
             ]),
           )
           .digest("hex");
