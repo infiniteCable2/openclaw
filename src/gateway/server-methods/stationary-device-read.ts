@@ -3,9 +3,17 @@ import { NODE_NETWORK_DEVICE_READ_V2_COMMAND } from "../../infra/node-commands.j
 import type { NodeSession } from "../node-session.types.js";
 
 function rows(config: OpenClawConfig, plugin: string) {
-  const entry = config.plugins?.entries?.[plugin];
+  const plugins = config.plugins;
+  if (
+    plugins?.enabled === false ||
+    plugins?.deny?.includes(plugin) ||
+    (plugins?.allow?.length && !plugins.allow.includes(plugin))
+  ) {
+    return [];
+  }
+  const entry = plugins?.entries?.[plugin];
   const value = entry?.config?.devices;
-  return config.plugins?.enabled !== false && entry?.enabled !== false && Array.isArray(value)
+  return entry?.enabled !== false && Array.isArray(value)
     ? (value as Record<string, unknown>[])
     : [];
 }

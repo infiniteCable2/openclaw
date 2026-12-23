@@ -437,22 +437,37 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         const stationaryCaller = stationaryRead
           ? captureGoECallerAuthority(client, sessionMutationCommitGuard)
           : undefined;
-        const stationaryCurrent = () =>
-          Boolean(
+        const commandDecision = (
+          session: NonNullable<typeof nodeSession>,
+          authorizationCfg: typeof cfg,
+        ) =>
+          isNodeCommandAllowed({
+            command,
+            declaredCommands: session.commands,
+            allowlist: resolveNodeCommandAllowlist(authorizationCfg, {
+              ...session,
+              approvedCommands: session.commands,
+            }),
+          });
+        const stationaryCurrent = () => {
+          const currentCfg = context.getRuntimeConfig();
+          const active = context.nodeRegistry.getForPairingGeneration(nodeId, generation.key);
+          return Boolean(
             identity &&
             sessionKey &&
             identity.sessionKey === sessionKey &&
             stationaryCaller?.() &&
             context.validateAgentRuntimeApprovalAuthority?.(identity) === true &&
-            context.nodeRegistry.getForPairingGeneration(nodeId, generation.key)?.connId ===
-              nodeSession.connId &&
-            !nodeSession.client.invalidated &&
-            !nodeSession.client.connectionSignal?.aborted &&
-            nodeSession.client.connect.role === "node" &&
-            nodeSession.client.connect.device?.id === nodeId &&
+            active &&
+            active.connId === nodeSession.connId &&
+            !active.client.invalidated &&
+            !active.client.connectionSignal?.aborted &&
+            active.client.connect.role === "node" &&
+            active.client.connect.device?.id === nodeId &&
+            commandDecision(active, currentCfg).ok &&
             stationaryReadAllowed({
-              config: context.getRuntimeConfig(),
-              node: nodeSession,
+              config: currentCfg,
+              node: active,
               agentId: identity.agentId,
               params: p.params,
               isPrivateProfile: (profile) =>
@@ -461,6 +476,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
                 )?.participants?.isPrivateRequesterProfile(profile) === true,
             }),
           );
+        };
         if (
           nodeInvokePolicy.rejectUnsupportedTransport(
             command,
@@ -515,15 +531,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           session: NonNullable<typeof nodeSession>,
           authorizationCfg: typeof cfg,
         ): boolean => {
-          const allowlist = resolveNodeCommandAllowlist(authorizationCfg, {
-            ...session,
-            approvedCommands: session.commands,
-          });
-          const allowed = isNodeCommandAllowed({
-            command,
-            declaredCommands: session.commands,
-            allowlist,
-          });
+          const allowed = commandDecision(session, authorizationCfg);
           if (!allowed.ok) {
             const hint = buildNodeCommandRejectionHint(
               allowed.reason,
