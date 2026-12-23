@@ -154,10 +154,14 @@ test("requires manual operator pairing and a matching personal profile before na
               },
               async sendFrame(json) {
                 const frame = JSON.parse(json);
-                if (frame.payload?.status === "approved") {
+                if (
+                  frame.payload?.status === "approved" ||
+                  frame.error?.code === "NOT_PAIRED" ||
+                  frame.error?.details?.code === "AUTH_BOOTSTRAP_TOKEN_INVALID"
+                ) {
                   await Promise.resolve();
                   if (closed) {
-                    throw new Error("Approval link closed before queued delivery");
+                    throw new Error("Pairing link closed before queued delivery");
                   }
                 }
                 if (frame.event === "connect.challenge" && frame.payload.matrixOperatorV1) {
@@ -240,6 +244,15 @@ test("requires manual operator pairing and a matching personal profile before na
           /approved pairing scope/,
         );
         await expect(issueMatrixOperatorCode(key, "different")).rejects.toThrow(/fingerprint/);
+        expect(
+          await open().connect({ bootstrapToken: "invalid-synthetic-bootstrap" }),
+        ).toMatchObject({
+          ok: false,
+          error: { code: "INVALID_REQUEST", details: { code: "AUTH_BOOTSTRAP_TOKEN_INVALID" } },
+        });
+        expect((await listDevicePairing()).pending.some((row) => row.deviceId === operatorId)).toBe(
+          false,
+        );
         const { bootstrapToken } = await issueMatrixOperatorCode(key, operatorId);
         expect(await open().connect({ bootstrapToken })).toMatchObject({
           ok: false,

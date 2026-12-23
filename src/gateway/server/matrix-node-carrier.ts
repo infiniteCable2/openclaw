@@ -183,7 +183,7 @@ function attachMatrixCarrier(
   class Transport extends EventEmitter implements GatewayConnectionTransport {
     readyState = 1;
     bufferedAmount = 0;
-    private approvalWrite?: Promise<void>;
+    private terminalWrite?: { code: 1008 | 4001; done: Promise<void> };
 
     send(
       frame: string | Buffer | SerializedGatewayFrame,
@@ -332,16 +332,30 @@ function attachMatrixCarrier(
         this.bufferedAmount -= bytes;
         throw new Error("Matrix node carrier delivery failed");
       }
-      if (
-        !binding &&
-        payload?.status === "approved" &&
-        typeof payload.deviceToken === "string" &&
-        typeof payload.requestId === "string" &&
-        this.bufferedAmount === bytes
-      ) {
-        this.approvalWrite = Promise.resolve(delivery);
+      // Native close invalidates the socket immediately. Give only the last, uncontended
+      // pairing reply time to leave the asynchronous Matrix queue before retiring its link.
+      this.terminalWrite = undefined;
+      const done = Promise.resolve(delivery);
+      if (!binding && this.bufferedAmount === bytes) {
+        const error =
+          message?.type === "res" && message.ok === false
+            ? asOptionalObjectRecord(message.error)
+            : undefined;
+        if (
+          payload?.status === "approved" &&
+          typeof payload.deviceToken === "string" &&
+          typeof payload.requestId === "string"
+        ) {
+          this.terminalWrite = { code: 4001, done };
+        } else if (
+          error?.code === "NOT_PAIRED" ||
+          (error?.code === "INVALID_REQUEST" &&
+            asOptionalObjectRecord(error.details)?.code === "AUTH_BOOTSTRAP_TOKEN_INVALID")
+        ) {
+          this.terminalWrite = { code: 1008, done };
+        }
       }
-      void Promise.resolve(delivery).then(
+      void done.then(
         () => {
           this.bufferedAmount -= bytes;
           settled?.();
@@ -368,8 +382,8 @@ function attachMatrixCarrier(
           // Owner cleanup must not interrupt native teardown or reject async delivery.
         }
       };
-      if (code === 4001 && this.approvalWrite && this.bufferedAmount > 0) {
-        void raceWithTimeout(this.approvalWrite, 5_000, () => undefined, { ref: false }).then(
+      if (this.terminalWrite?.code === code && this.bufferedAmount > 0) {
+        void raceWithTimeout(this.terminalWrite.done, 5_000, () => undefined, { ref: false }).then(
           retire,
           retire,
         );
