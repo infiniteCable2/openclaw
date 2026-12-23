@@ -11,11 +11,13 @@ import {
 import {
   attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
+  type RuntimeConfigWriteApplicationStatus,
 } from "../../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginRecord } from "../../plugins/registry-types.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../../plugins/runtime.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
+import { getOrCreateWeakOwnerMap } from "../../shared/weak-owner-map.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
 import { readGatewayPairedDeviceProfileBinding } from "../paired-device-profile.js";
 import { personalInventory, pageParams, editParams, InventoryError } from "./personal-inventory.js";
@@ -140,12 +142,21 @@ export function configuredDeviceOffer(
   const target = targetFor(config, provider, id);
   return Boolean(target && (target.profileId === undefined || target.profileId === profileId));
 }
+const pendingInventoryChanges = new WeakMap<
+  OpenClawConfig,
+  Map<string, Promise<RuntimeConfigWriteApplicationStatus>>
+>();
+
 function captureInventory(
   options: Pick<GatewayRequestHandlerOptions, "context" | "client">,
   write: boolean,
 ) {
   const { client, context } = options;
   const binding = readGatewayPairedDeviceProfileBinding(client);
+  if (!binding) {
+    throw new InventoryError("unavailable");
+  }
+  const { profileId } = binding;
   const original = context.getRuntimeConfig();
   const canAccept =
     client?.connect.scopes?.includes("operator.pairing") &&
@@ -159,7 +170,7 @@ function captureInventory(
   );
   const assertCurrent = () => {
     if (
-      !binding?.isCurrent() ||
+      !binding.isCurrent() ||
       !client?.isDeviceTokenAuth ||
       client.connect.role !== "operator" ||
       !client.connect.device?.id ||
@@ -176,22 +187,17 @@ function captureInventory(
   assertCurrent();
   function open(config: OpenClawConfig, normalized = config) {
     const plugin = config.plugins?.entries?.["device-management"];
-    if (
-      !binding ||
-      !pluginAllowed(config, "device-management") ||
-      plugin?.enabled !== true ||
-      !plugin.config
-    ) {
+    if (!pluginAllowed(config, "device-management") || plugin?.enabled !== true || !plugin.config) {
       throw new InventoryError("unavailable");
     }
     const role = resolveOperatorRolePolicy(client, config);
     return personalInventory(
       plugin.config,
-      binding.profileId,
+      profileId,
       (agent) =>
         listAgentIds(config).includes(agent) &&
         (!role || role.agents === "*" || role.agents.includes(agent)),
-      canAccept ? (d) => configuredDeviceOffer(config, plugins, binding.profileId, d) : undefined,
+      canAccept ? (d) => configuredDeviceOffer(config, plugins, profileId, d) : undefined,
       (offers, devices) => {
         // Both accepting an offer and moving an enrolled device rely on its current binding.
         const protectedTargets = [...offers, ...devices];
@@ -215,27 +221,27 @@ function captureInventory(
           )
           .digest("hex");
       },
-      (d) => providerBinding(config, binding.profileId, d),
+      (d) => providerBinding(config, profileId, d),
     );
   }
   function linkedDevice(nodeId: string, revision: string) {
-    if (!binding || !canAccept || !nodeProviders.size) {
+    if (!canAccept || !nodeProviders.size) {
       return;
     }
     const match = open(original).findSetupDevice(revision, (d) => {
       if (
         !nodeProviders.has(d.provider) ||
-        !configuredDeviceOffer(original, plugins, binding.profileId, d)
+        !configuredDeviceOffer(original, plugins, profileId, d)
       ) {
         return false;
       }
       const target = targetFor(original, d.provider, d.id);
-      return target?.profileId === binding.profileId && target.nodeId === nodeId;
+      return target?.profileId === profileId && target.nodeId === nodeId;
     });
     assertCurrent();
     return match;
   }
-  return { open, original, assertCurrent, linkedDevice };
+  return { open, original, assertCurrent, linkedDevice, profileId };
 }
 // A matching node is only a navigation hint. Never let a missing inventory
 // or an obsolete revision interfere with the independent pairing status.
@@ -261,8 +267,17 @@ function inventoryError(error: unknown) {
 export const listPersonalInventory = defineValidatedGatewayHandler(
   "device.inventory.list",
   (p): p is z.infer<typeof pageParams> => pageParams.safeParse(p).success,
-  (options) => {
-    const access = captureInventory(options, false);
+  async (options) => {
+    let access = captureInventory(options, false);
+    const pending = pendingInventoryChanges.get(access.original)?.get(access.profileId);
+    if (pending) {
+      await pending;
+      const refreshed = captureInventory(options, false);
+      if (refreshed.profileId !== access.profileId) {
+        throw new InventoryError("unavailable");
+      }
+      access = refreshed;
+    }
     const result = access.open(access.original).page(options.params);
     access.assertCurrent();
     options.respond(true, result);
@@ -298,7 +313,14 @@ export const updatePersonalInventory = defineValidatedGatewayHandler(
         access.open(draft, snapshot.runtimeConfig).edit(options.params);
       },
     });
-    if (!application.claimed || (await application.result) !== "applied") {
+    const changes = getOrCreateWeakOwnerMap(pendingInventoryChanges, access.original);
+    const result = application.claimed ? application.result : Promise.resolve("unclaimed" as const);
+    changes.set(access.profileId, result);
+    const status = await result;
+    if (changes.get(access.profileId) === result) {
+      changes.delete(access.profileId);
+    }
+    if (status !== "applied") {
       options.respond(
         false,
         undefined,

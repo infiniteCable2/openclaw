@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   getRuntimeConfigWriteApplication,
@@ -205,17 +206,67 @@ it("confirms a save only once the next list can read the applied inventory", asy
     updatePersonalInventory,
   ).then(answered);
   const publish = await pending.promise;
-  await new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
+  await setImmediate();
   expect(answered).not.toHaveBeenCalled();
-  expect((await call({}))[1].sites).toEqual([]);
+  const reread = vi.fn();
+  const reading = call({}).then(reread);
+  await setImmediate();
+  expect(reread).not.toHaveBeenCalled();
   publish();
+  await reading;
+  expect(reread.mock.calls[0]?.[0][1].sites).toMatchObject([{ name: "Office" }]);
   await update;
   expect(answered.mock.calls[0]?.[0].slice(0, 2)).toEqual([true, { ok: true }]);
   expect((await call({}))[1].sites).toMatchObject([{ name: "Office" }]);
   expect(testState.write).toHaveBeenCalledTimes(1);
 });
+
+it.each(["revoked", "rebound", "failed"] as const)(
+  "rechecks the reader after a pending save is %s",
+  async (scenario) => {
+    const { call, config, commit } = setup();
+    const profiles = config.plugins.entries["device-management"].config.inventoryProfiles;
+    profiles.push({ ...profiles[0]!, profileId: "other" });
+    const [, page] = await call({});
+    const pending = Promise.withResolvers<() => void>();
+    commit.publish = (claim, apply) =>
+      pending.resolve(() => {
+        if (scenario !== "failed") {
+          apply();
+        }
+        claim?.settle(scenario === "failed" ? "failed" : "applied");
+      });
+    const update = call(
+      { revision: page.revision, action: "site.create", name: "Office" },
+      updatePersonalInventory,
+    );
+    const settle = await pending.promise;
+    await setImmediate();
+    testState.profile = "other";
+    const other = await call({});
+    expect(other[0]).toBe(true);
+    expect(other[1].sites).toEqual([]);
+    testState.profile = "p";
+    const reading = call({});
+    if (scenario === "revoked") {
+      testState.current = false;
+    }
+    if (scenario === "rebound") {
+      testState.profile = "other";
+    }
+    settle();
+    const [ok, body] = await reading;
+    expect((await update)[0]).toBe(scenario !== "failed");
+    if (scenario === "failed") {
+      expect(ok).toBe(true);
+      expect(body.sites).toEqual([]);
+      expect((await call({}))[1].sites).toEqual([]);
+    } else {
+      expect(ok).toBe(false);
+      expect(body).toBeUndefined();
+    }
+  },
+);
 
 it.each([
   "failed",
