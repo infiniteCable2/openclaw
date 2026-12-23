@@ -91,6 +91,7 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
     assertCurrent?: () => void;
     admit?: (facts: DevicePairingAdmissionFacts) => void;
     onTokensReplaced?: (deviceId: string, roles: readonly string[]) => void;
+    onApprovalCommitted?: (device: PairedDevice) => void;
     onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;
     onNodeApproved?: (approval: NonNullable<DevicePairingCommitReceipt["nodeApproval"]>) => void;
     onAuthorityRefused?: () => DevicePairingWorkerOperations[Key]["output"];
@@ -148,6 +149,18 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
           });
         }
         published = true;
+        if (captured.type === "devicePairing.approve" && options.onApprovalCommitted) {
+          const [change] = receipt.changed;
+          if (receipt.changed.length === 1 && change?.device) {
+            try {
+              options.onApprovalCommitted(structuredClone(change.device));
+            } catch {
+              pairingLog.warn(
+                "Live approval handoff unavailable. Reconnect using device recovery.",
+              );
+            }
+          }
+        }
         mutation.publish(receipt);
         if (receipt.retiredTokens?.length) {
           options.onTokensRetired?.(receipt.retiredTokens);

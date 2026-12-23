@@ -465,6 +465,10 @@ export async function approveManualDevicePairing({
   }
   const approved = await approveDevicePairing(requestId, {
     callerScopes: authz.callerScopes,
+    ...(context.scopeUpgradeCoordinator && {
+      onApprovalCommitted: (device: PairedDevice) =>
+        context.scopeUpgradeCoordinator?.handoff(requestId, device),
+    }),
     ...(assertCurrent
       ? {
           isApprovalCurrent: () => {

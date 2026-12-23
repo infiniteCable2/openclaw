@@ -58,6 +58,53 @@ function fixture(scheduler = createTestGatewayScheduler(), expiresAtMs = Date.no
 }
 
 describe("scope upgrade observations", () => {
+  it("only hands a committed replacement to its live owner once and with exact scopes", async () => {
+    await using f = fixture();
+    const { coordinator } = f;
+    const requester = { ...owner, connectionId: "personal" };
+    const scopes = ["operator.read", "operator.pairing"];
+    const requestId = "personal-upgrade";
+    coordinator.register({
+      owner: requester,
+      requestedScopes: scopes,
+      initialToken: "original",
+      requestId,
+      expiresAtMs: Date.now() + 60_000,
+    });
+    const delivery = vi.fn();
+    const other = { ...requester, connectionId: "other" };
+    expect(await coordinator.wait(requestId, other, delivery)).toBeNull();
+    const pending = f.track(coordinator.wait(requestId, requester, delivery).catch(rejection));
+    const operator = { token: "replacement", role: "operator", scopes, createdAtMs: 1 };
+    const device = { ...owner, createdAtMs: 1, approvedAtMs: 2, tokens: { operator } };
+    coordinator.handoff("another", device);
+    coordinator.handoff(requestId, { ...device, publicKey: "foreign" });
+    coordinator.handoff(requestId, { ...device, deviceId: "other" });
+    for (const invalid of [
+      { token: "original" },
+      { role: "node" },
+      { revokedAtMs: 3 },
+      { scopes: scopes.slice(0, 1) },
+      { scopes: [...scopes, "operator.admin"] },
+    ]) {
+      coordinator.handoff(requestId, {
+        ...device,
+        tokens: { operator: { ...operator, ...invalid } },
+      });
+    }
+    expect(delivery).not.toHaveBeenCalled();
+    coordinator.handoff(requestId, device);
+    coordinator.handoff(requestId, device);
+    expect(delivery).toHaveBeenCalledExactlyOnceWith({
+      status: "approved",
+      requestId,
+      scopes,
+      deviceToken: "replacement",
+    });
+    pairing.pending = false;
+    coordinator.notify(requestId, "approved");
+    await pending;
+  });
   it("cancels one observer without losing the shared upgrade result", async () => {
     vi.useFakeTimers();
     await using f = fixture();

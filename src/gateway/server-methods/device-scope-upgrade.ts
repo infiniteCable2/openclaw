@@ -1,6 +1,7 @@
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import {
   ErrorCodes,
+  type ScopeUpgradeResult,
   validateScopeUpgradeRequest,
   validateScopeUpgradeWait,
 } from "../../../packages/gateway-protocol/src/index.js";
@@ -21,11 +22,16 @@ const DEVICE_REQUIRED_MESSAGE =
 function readUpgradeOwner(client: GatewayClient | null): {
   deviceId: string;
   publicKey: string;
+  connectionId?: string;
 } | null {
   const deviceId = client?.connect.device?.id.trim();
   const publicKey = client?.connect.device?.publicKey.trim();
   return client?.connId && client.connect.role === "operator" && deviceId && publicKey
-    ? { deviceId, publicKey }
+    ? {
+        deviceId,
+        publicKey,
+        ...(client.isMatrixOperatorCurrent && { connectionId: client.connId }),
+      }
     : null;
 }
 
@@ -160,7 +166,49 @@ export const scopeUpgradeHandlers: GatewayRequestHandlers = {
         respondDeviceRequired(respond);
         return;
       }
-      const result = await context.scopeUpgradeCoordinator?.wait(params.requestId, owner);
+      let delivered = false;
+      const deliver = (result: ScopeUpgradeResult) => {
+        if (
+          delivered ||
+          client?.connectionSignal?.aborted ||
+          (client?.isMatrixOperatorCurrent && !client.isMatrixOperatorCurrent())
+        ) {
+          return;
+        }
+        delivered = true;
+        if (result.status === "approved") {
+          const rolePolicy = resolveOperatorRolePolicy(client, context.getRuntimeConfig());
+          if (
+            rolePolicy &&
+            !roleScopesAllow({
+              role: "operator",
+              requestedScopes: result.scopes,
+              allowedScopes: rolePolicy.scopes,
+            })
+          ) {
+            respondError(
+              respond,
+              ErrorCodes.INVALID_REQUEST,
+              "approved scopes exceed your assigned operator role; ask a gateway administrator to change your role",
+            );
+            return;
+          }
+        }
+
+        respond(true, result, undefined);
+      };
+      const coordinator = context.scopeUpgradeCoordinator;
+      const result = owner.connectionId
+        ? await coordinator?.wait(params.requestId, owner, deliver).catch((error: unknown) => {
+            if (delivered && client?.connectionSignal?.aborted) {
+              return null;
+            }
+            throw error;
+          })
+        : await coordinator?.wait(params.requestId, owner);
+      if (delivered) {
+        return;
+      }
       if (!result) {
         respondError(respond, ErrorCodes.INVALID_REQUEST, "scope upgrade expired or not found");
         return;
@@ -173,25 +221,7 @@ export const scopeUpgradeHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      if (result.status === "approved") {
-        const rolePolicy = resolveOperatorRolePolicy(client, context.getRuntimeConfig());
-        if (
-          rolePolicy &&
-          !roleScopesAllow({
-            role: "operator",
-            requestedScopes: result.scopes,
-            allowedScopes: rolePolicy.scopes,
-          })
-        ) {
-          respondError(
-            respond,
-            ErrorCodes.INVALID_REQUEST,
-            "approved scopes exceed your assigned operator role; ask a gateway administrator to change your role",
-          );
-          return;
-        }
-      }
-      respond(true, result, undefined);
+      deliver(result);
     },
   ),
 };

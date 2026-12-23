@@ -3,6 +3,7 @@ import { IncomingMessage } from "node:http";
 import { Socket } from "node:net";
 import { performance } from "node:perf_hooks";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { buildRateLimitIdentityKey } from "../auth-rate-limit.js";
 import type { GatewayAttributedIngress } from "../ingress-attribution.js";
 import type { SerializedGatewayFrame } from "../serialized-json.js";
@@ -182,6 +183,7 @@ function attachMatrixCarrier(
   class Transport extends EventEmitter implements GatewayConnectionTransport {
     readyState = 1;
     bufferedAmount = 0;
+    private approvalWrite?: Promise<void>;
 
     send(
       frame: string | Buffer | SerializedGatewayFrame,
@@ -330,6 +332,15 @@ function attachMatrixCarrier(
         this.bufferedAmount -= bytes;
         throw new Error("Matrix node carrier delivery failed");
       }
+      if (
+        !binding &&
+        payload?.status === "approved" &&
+        typeof payload.deviceToken === "string" &&
+        typeof payload.requestId === "string" &&
+        this.bufferedAmount === bytes
+      ) {
+        this.approvalWrite = Promise.resolve(delivery);
+      }
       void Promise.resolve(delivery).then(
         () => {
           this.bufferedAmount -= bytes;
@@ -350,10 +361,20 @@ function attachMatrixCarrier(
       }
       this.readyState = 3;
       this.emit("close", code, Buffer.from(reason));
-      try {
-        owner.onClose();
-      } catch {
-        // Owner cleanup must not interrupt native teardown or reject async delivery.
+      const retire = () => {
+        try {
+          owner.onClose();
+        } catch {
+          // Owner cleanup must not interrupt native teardown or reject async delivery.
+        }
+      };
+      if (code === 4001 && this.approvalWrite && this.bufferedAmount > 0) {
+        void raceWithTimeout(this.approvalWrite, 5_000, () => undefined, { ref: false }).then(
+          retire,
+          retire,
+        );
+      } else {
+        retire();
       }
     }
 

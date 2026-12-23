@@ -3,6 +3,7 @@ import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import { getPairedDevice, getPendingDevicePairing } from "../infra/device-pairing.js";
+import type { PairedDevice } from "../infra/device-pairing.types.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
 import { AsyncWorkScope, getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
@@ -14,13 +15,17 @@ const DURABLE_RECONCILE_INTERVAL_MS = 250;
 type UpgradeOwner = {
   deviceId: string;
   publicKey: string;
+  connectionId?: string;
 };
 
 type ScopeUpgradeWaitResult =
   | ScopeUpgradeResult
   | { status: "insufficient-scopes"; requestId: string };
 
+type ApprovalSink = (result: Extract<ScopeUpgradeResult, { status: "approved" }>) => void;
+
 type UpgradeEntry = {
+  onApproval?: ApprovalSink;
   requestId: string;
   owner: UpgradeOwner;
   requestedScopes: string[];
@@ -33,7 +38,11 @@ type UpgradeEntry = {
 };
 
 function sameOwner(left: UpgradeOwner, right: UpgradeOwner): boolean {
-  return left.deviceId === right.deviceId && left.publicKey === right.publicKey;
+  return (
+    left.deviceId === right.deviceId &&
+    left.publicKey === right.publicKey &&
+    left.connectionId === right.connectionId
+  );
 }
 
 export class ScopeUpgradeCoordinator {
@@ -149,7 +158,41 @@ export class ScopeUpgradeCoordinator {
     wake.resolve();
   }
 
-  async wait(requestId: string, owner: UpgradeOwner): Promise<ScopeUpgradeWaitResult | null> {
+  handoff(requestId: string, device: PairedDevice): void {
+    const entry = this.entries.get(requestId);
+    const token = device.tokens?.operator;
+    if (
+      !entry?.onApproval ||
+      this.work.isClosing ||
+      entry.resolutionHint ||
+      this.scheduler.now() >= entry.expiresAtMs ||
+      device.deviceId !== entry.owner.deviceId ||
+      device.publicKey !== entry.owner.publicKey ||
+      !token ||
+      token.role !== "operator" ||
+      token.revokedAtMs !== undefined ||
+      !entry.initialToken ||
+      token.token === entry.initialToken ||
+      token.scopes.length !== entry.requestedScopes.length ||
+      !entry.requestedScopes.every((scope) => token.scopes.includes(scope))
+    ) {
+      return;
+    }
+    const deliver = entry.onApproval;
+    entry.onApproval = undefined;
+    deliver({
+      status: "approved",
+      requestId,
+      scopes: token.scopes,
+      deviceToken: deviceAuthTokenForWire(token),
+    });
+  }
+
+  async wait(
+    requestId: string,
+    owner: UpgradeOwner,
+    onApproval?: ApprovalSink,
+  ): Promise<ScopeUpgradeWaitResult | null> {
     const entry = this.entries.get(requestId);
     if (!entry || !sameOwner(entry.owner, owner)) {
       return null;
@@ -164,10 +207,19 @@ export class ScopeUpgradeCoordinator {
       });
     }
     const observerSignal = getAsyncWorkSignal();
-    return await racePromiseWithAbortSignal(
-      entry.resultPromise,
-      observerSignal ? AbortSignal.any([observerSignal, this.work.signal]) : this.work.signal,
-    );
+    if (onApproval && owner.connectionId && !entry.onApproval) {
+      entry.onApproval = onApproval;
+    }
+    try {
+      return await racePromiseWithAbortSignal(
+        entry.resultPromise,
+        observerSignal ? AbortSignal.any([observerSignal, this.work.signal]) : this.work.signal,
+      );
+    } finally {
+      if (entry.onApproval === onApproval) {
+        entry.onApproval = undefined;
+      }
+    }
   }
 
   private async waitForResult(entry: UpgradeEntry): Promise<ScopeUpgradeWaitResult | null> {

@@ -13,6 +13,7 @@ import {
   DevicePairingAuthorityRefusedError,
   executeDevicePairingMutation,
 } from "./device-pairing-worker.js";
+import type { PairedDevice } from "./device-pairing.types.js";
 
 export function formatDevicePairingForbiddenMessage(result: DevicePairingForbiddenResult): string {
   switch (result.reason) {
@@ -72,23 +73,32 @@ function publishApproval(requestId: string, result: ApproveDevicePairingResult, 
   return result;
 }
 
+type LiveApprovalOptions = DevicePairingApprovalOptions & {
+  onApprovalCommitted?: (device: PairedDevice) => void;
+};
+
 export async function approveDevicePairing(
   requestId: string,
   baseDir?: string,
 ): Promise<ApproveDevicePairingResult>;
 export async function approveDevicePairing(
   requestId: string,
-  options: DevicePairingApprovalOptions,
+  options: LiveApprovalOptions,
   baseDir?: string,
 ): Promise<ApproveDevicePairingResult>;
 export async function approveDevicePairing(
   requestId: string,
-  optionsOrBaseDir?: DevicePairingApprovalOptions | string,
+  optionsOrBaseDir?: LiveApprovalOptions | string,
   maybeBaseDir?: string,
 ): Promise<ApproveDevicePairingResult> {
   const options = typeof optionsOrBaseDir === "object" ? optionsOrBaseDir : undefined;
   const baseDir = typeof optionsOrBaseDir === "string" ? optionsOrBaseDir : maybeBaseDir;
-  const { isApprovalCurrent: _isApprovalCurrent, onTokensRetired, ...wireOptions } = options ?? {};
+  const {
+    isApprovalCurrent: _isApprovalCurrent,
+    onTokensRetired,
+    onApprovalCommitted,
+    ...wireOptions
+  } = options ?? {};
   return await withDevicePairingLock(async () => {
     const admission = approvalAdmission(options);
     const result = await executeDevicePairingMutation(
@@ -99,6 +109,7 @@ export async function approveDevicePairing(
       {
         baseDir,
         onTokensRetired,
+        onApprovalCommitted,
         onAuthorityRefused: () => admission.refusedResult,
         admit: admission.admit,
       },

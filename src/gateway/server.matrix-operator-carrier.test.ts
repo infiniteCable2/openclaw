@@ -98,6 +98,7 @@ test("requires manual operator pairing and a matching personal profile before na
           }
           let nonce: string | undefined;
           let sequence = 0;
+          let closed = false;
           const replies = new Map<string, (frame: ResponseFrame) => void>();
           const ctx = options.buildRequestContext();
           const config = ctx.getRuntimeConfig();
@@ -148,9 +149,17 @@ test("requires manual operator pairing and a matching personal profile before na
               peerKey: "synthetic-operator",
               signal: new AbortController().signal,
               assertCurrent() {},
-              onClose() {},
-              sendFrame(json) {
+              onClose() {
+                closed = true;
+              },
+              async sendFrame(json) {
                 const frame = JSON.parse(json);
+                if (frame.payload?.status === "approved") {
+                  await Promise.resolve();
+                  if (closed) {
+                    throw new Error("Approval link closed before queued delivery");
+                  }
+                }
                 if (frame.event === "connect.challenge" && frame.payload.matrixOperatorV1) {
                   nonce = frame.payload.nonce;
                 }
@@ -360,6 +369,14 @@ test("requires manual operator pairing and a matching personal profile before na
           scopes: upgradedScopes,
         });
         expect(second.ok).toBe(true);
+        const approvedId = (second.payload as { requestId: string }).requestId;
+        const other = open();
+        expect((await other.connect({ deviceToken: token })).ok).toBe(true);
+        expect(
+          (await other.request("device.scopes.waitUpgrade", { requestId: approvedId })).ok,
+        ).toBe(false);
+        const approval = live.request("device.scopes.waitUpgrade", { requestId: approvedId });
+        expect((await live.request("question.list", {})).ok).toBe(true);
         expect(
           (
             await rpcReq(admin, "device.pair.approve", {
@@ -367,7 +384,23 @@ test("requires manual operator pairing and a matching personal profile before na
             })
           ).ok,
         ).toBe(true);
-        // Simulate a lost approval reply. Only the trusted host issues recovery for this key.
+        const result = await approval;
+        expect(result.ok).toBe(true);
+        const approved = result.payload as {
+          requestId: string;
+          status: string;
+          scopes: string[];
+          deviceToken: string;
+        };
+        expect(approved.requestId).toBe(approvedId);
+        expect(approved.status).toBe("approved");
+        expect(approved.scopes.toSorted()).toEqual(upgradedScopes.toSorted());
+        const reconnected = await open().connect(
+          { deviceToken: approved.deviceToken },
+          upgradedScopes,
+        );
+        expect(reconnected.ok).toBe(true);
+        expect(originalFormatProof).toThrow();
         const setup = await issueMatrixOperatorCode(key, operatorId, true);
         const recovered = await open().connect(
           { bootstrapToken: setup.bootstrapToken },
