@@ -194,6 +194,8 @@ export type PluginManifestNativeSessionCatalogSetup = {
 };
 
 export type PluginManifestSetup = {
+  /** Configured device kinds eligible for explicit personal inventory enrollment. */
+  personalInventoryKinds?: string[];
   providers?: PluginManifestSetupProvider[];
   cliBackends?: string[];
   configMigrations?: string[];

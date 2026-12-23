@@ -178,6 +178,7 @@ export type PluginSessionActionRegistryRegistration = PluginRegistrationOwner & 
 export type PluginRecord = {
   id: string;
   generationOverlap?: boolean;
+  personalInventoryKinds?: readonly string[];
   nativeSessionCatalog?: PluginManifestNativeSessionCatalogSetup;
   manifestModelDefaults?: PluginManifestRecord["manifestModelDefaults"];
   agentSkillsDir?: string;

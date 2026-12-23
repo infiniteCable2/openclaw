@@ -139,6 +139,15 @@ export function normalizeManifestSetup(value: unknown): PluginManifestSetup | un
   if (!isRecord(value)) {
     return undefined;
   }
+  const kinds = value.personalInventoryKinds;
+  const personalInventoryKinds =
+    Array.isArray(kinds) &&
+    kinds.length > 0 &&
+    kinds.length <= 32 &&
+    kinds.every((kind) => typeof kind === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/u.test(kind)) &&
+    new Set(kinds).size === kinds.length
+      ? [...kinds]
+      : undefined;
   const nativeSessionCatalog = isRecord(value.nativeSessionCatalog)
     ? omitUndefinedFields({
         label: normalizeOptionalString(value.nativeSessionCatalog.label) ?? "",
@@ -191,6 +200,7 @@ export function normalizeManifestSetup(value: unknown): PluginManifestSetup | un
     ),
     cliBackends: normalizeOptionalTrimmedStringList(value.cliBackends),
     configMigrations: normalizeOptionalTrimmedStringList(value.configMigrations),
+    personalInventoryKinds,
     nativeSessionCatalog: nativeSessionCatalog?.label ? nativeSessionCatalog : undefined,
     requiresRuntime: typeof value.requiresRuntime === "boolean" ? value.requiresRuntime : undefined,
   });

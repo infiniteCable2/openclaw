@@ -3,10 +3,25 @@ import { listPersonalInventory, updatePersonalInventory } from "./personal-inven
 import type { GatewayRequestHandlerOptions } from "./types.js";
 const testState = vi.hoisted(() => ({
   current: true,
+  generation: 1,
   write: vi.fn(),
   assertCurrent: vi.fn(),
   profile: "p",
   agent: "one",
+}));
+vi.mock("../../plugins/runtime.js", () => ({
+  getActivePluginRegistryVersion: () => testState.generation,
+  getActivePluginRegistry: () => ({
+    plugins: [
+      {
+        id: "screen",
+        status: "loaded",
+        enabled: true,
+        rootDir: "/plugins/screen",
+        personalInventoryKinds: ["television"],
+      },
+    ],
+  }),
 }));
 vi.mock("../../config/config.js", () => ({ mutateConfigFileWithRetry: testState.write }));
 vi.mock("../../agents/agent-scope-config.js", () => ({ listAgentIds: () => ["one", "two"] }));
@@ -22,17 +37,39 @@ vi.mock("../paired-device-profile.js", () => ({
 vi.mock("./session-mutation-guards.js", () => ({
   readGatewayRequestMutationAuthority: () => ({ assertCurrent: testState.assertCurrent }),
 }));
-function setup() {
+function setup(offer = false) {
   let config = {
     plugins: {
       entries: {
+        screen: {
+          enabled: true,
+          config: { devices: [{ id: "sample", profileId: "p", host: "private" }] },
+        },
         "device-management": {
           enabled: true,
           config: {
+            providers: { screen: "/plugins/screen" },
             inventoryProfiles: [
-              { agentId: "one", profileId: "p", manage: true, siteIds: [], deviceIds: [] },
+              {
+                agentId: "one",
+                profileId: "p",
+                manage: true,
+                siteIds: [],
+                deviceIds: [],
+                offeredDeviceIds: offer ? ["sample"] : [],
+              },
             ],
-            devices: [],
+            devices: offer
+              ? [
+                  {
+                    id: "sample",
+                    name: "Screen",
+                    kind: "television",
+                    provider: "screen",
+                    grants: { one: ["read"] },
+                  },
+                ]
+              : [],
           },
         },
       },
@@ -124,4 +161,31 @@ it("rejects foreign profile input and missing pairing scope before persistence",
     )[0],
   ).toBe(false);
   expect(testState.write).not.toHaveBeenCalled();
+});
+
+it("accepts only a personal offer and detects provider replacement before saving", async () => {
+  const { client, call, commit } = setup(true);
+  const [ok, page] = await call({});
+  expect(ok).toBe(true);
+  expect(page.devices).toEqual([]);
+  expect(page.offers).toEqual([
+    { id: "sample", name: "Screen", kind: "television", provider: "screen" },
+  ]);
+  expect(JSON.stringify(page)).not.toContain("private");
+  const accept = { action: "device.accept", deviceId: "sample", revision: page.revision };
+  client.connect.scopes = ["operator.read"];
+  expect((await call({}))[1].offers).toBeUndefined();
+  expect((await call(accept, updatePersonalInventory))[0]).toBe(false);
+  client.connect.scopes.push("operator.pairing");
+  commit.beforeWrite = () => {
+    testState.generation++;
+  };
+  expect((await call(accept, updatePersonalInventory))[0]).toBe(false);
+  expect((await call({}))[1].devices).toEqual([]);
+  commit.beforeWrite = () => {};
+  expect((await call(accept, updatePersonalInventory))[0]).toBe(true);
+  const updated = (await call({}))[1];
+  expect(updated.offers).toBeUndefined();
+  expect(updated.devices).toMatchObject([{ id: "sample", provider: "screen" }]);
+  expect((await call(accept, updatePersonalInventory))[0]).toBe(false);
 });

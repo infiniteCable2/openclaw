@@ -34,6 +34,7 @@ import type { PluginLogger } from "./types.js";
 export function createPluginRecord(params: {
   id: string;
   generationOverlap?: boolean;
+  personalInventoryKinds?: PluginRecord["personalInventoryKinds"];
   nativeSessionCatalog?: PluginRecord["nativeSessionCatalog"];
   manifestModelDefaults?: PluginRecord["manifestModelDefaults"];
   agentSkillsDir?: string;
@@ -70,6 +71,9 @@ export function createPluginRecord(params: {
   return {
     id: params.id,
     generationOverlap: params.generationOverlap,
+    ...(params.personalInventoryKinds
+      ? { personalInventoryKinds: params.personalInventoryKinds }
+      : {}),
     nativeSessionCatalog: params.nativeSessionCatalog,
     ...(params.manifestModelDefaults
       ? { manifestModelDefaults: params.manifestModelDefaults }

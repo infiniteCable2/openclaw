@@ -178,6 +178,7 @@ function createManifestPluginRecord(params: {
   const { candidate, manifestRecord } = params;
   const record = createPluginRecord({
     ...manifestRecord,
+    personalInventoryKinds: manifestRecord.setup?.personalInventoryKinds,
     nativeSessionCatalog:
       manifestRecord.setup?.nativeSessionCatalog ??
       shippedNativeSessionCatalogs.find(({ pluginId }) => pluginId === manifestRecord.id),

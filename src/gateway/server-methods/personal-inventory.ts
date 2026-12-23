@@ -21,6 +21,7 @@ const device = z.object({
   roomId: id.optional(),
   room: z.string().max(80).optional(),
   personalReadProfileId: id.optional(),
+  placementPending: z.boolean().optional(),
   grants: z.record(id, z.array(z.string())),
 });
 const schema = z.object({
@@ -35,6 +36,7 @@ const schema = z.object({
         manage: z.boolean(),
         siteIds: z.array(id).max(64),
         deviceIds: z.array(id).max(128),
+        offeredDeviceIds: z.array(id).max(128).optional(),
       }),
     )
     .max(64),
@@ -44,6 +46,7 @@ export const pageParams = z.union([
   z.strictObject({ offset: z.int().positive(), revision }),
 ]);
 export const editParams = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("device.accept"), revision, deviceId: id }),
   z.strictObject({ action: z.literal("site.create"), revision, name }),
   z.strictObject({ action: z.literal("site.rename"), revision, siteId: id, name }),
   z.strictObject({ action: z.literal("site.remove"), revision, siteId: id }),
@@ -73,6 +76,7 @@ export function personalInventory(
   raw: Record<string, unknown>,
   profileId: string,
   allowsAgent: (agent: string) => boolean,
+  acceptsProvider?: (candidate: { id: string; kind: string; provider: string }) => boolean,
 ) {
   const { sites, rooms, devices, inventoryProfiles } = schema.parse(raw);
   const owners = inventoryProfiles.filter((p) => p.profileId === profileId);
@@ -80,12 +84,12 @@ export function personalInventory(
   requireState(owners.length === 1 && owner && allowsAgent(owner.agentId));
   const visible = (siteId: string) => owner.siteIds.includes(siteId);
   const canManage = owner.manage;
-  const canRead = (d: z.infer<typeof device>) =>
-    owner.deviceIds.includes(d.id) &&
+  const eligible = (d: z.infer<typeof device>) =>
     (!d.siteId || visible(d.siteId)) &&
     (!d.personalReadProfileId || d.personalReadProfileId === profileId) &&
     Object.hasOwn(d.grants, owner.agentId) &&
     d.grants[owner.agentId]?.includes("read");
+  const canRead = (d: z.infer<typeof device>) => owner.deviceIds.includes(d.id) && eligible(d);
   const visibleDevices = devices.filter(canRead);
   const editable = (deviceId: string) =>
     canManage &&
@@ -101,9 +105,32 @@ export function personalInventory(
         (!d.roomId || visibleRooms.some((r) => r.id === d.roomId && r.siteId === d.siteId)),
     ),
   );
+  // An offer can only expose an explicitly selected, already authorized device.
+  // Never infer that two profiles sharing the same agent share every device.
+  const offers =
+    canManage && acceptsProvider
+      ? devices
+          .filter(
+            (d) =>
+              !d.placementPending &&
+              !owner.deviceIds.includes(d.id) &&
+              owner.offeredDeviceIds?.includes(d.id) &&
+              eligible(d) &&
+              (!d.siteId || siteExists(d.siteId)) &&
+              acceptsProvider(d),
+          )
+          .map((d) => ({
+            id: d.id,
+            name: d.name,
+            kind: d.kind,
+            provider: d.provider,
+            siteId: d.siteId,
+          }))
+      : [];
   const rows = {
     sites: visibleSites.map((s) => ({ id: s.id, name: s.name, editable: canManage })),
     rooms: visibleRooms,
+    offers,
     devices: visibleDevices.map((d) => ({
       id: d.id,
       name: d.name,
@@ -129,23 +156,28 @@ export function personalInventory(
       sites: [] as typeof rows.sites,
       rooms: [] as typeof rows.rooms,
       devices: [] as typeof rows.devices,
+      offers: [] as typeof rows.offers,
+    };
+    const response = () => {
+      const { offers: pageOffers, ...rest } = result;
+      return pageOffers.length ? { ...rest, offers: pageOffers } : rest;
     };
     let position = 0,
       bytes = 0;
-    for (const key of ["sites", "rooms", "devices"] as const) {
+    for (const key of ["sites", "rooms", "devices", "offers"] as const) {
       for (const row of rows[key]) {
         if (position++ < offset) {
           continue;
         }
         bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
         if (bytes > 6000) {
-          return { ...result, nextOffset: position - 1 };
+          return { ...response(), nextOffset: position - 1 };
         }
         (result[key] as unknown[]).push(row);
       }
     }
     requireState(!offset || offset < position, "changed");
-    return result;
+    return response();
   }
 
   function edit(request: Edit) {
@@ -159,6 +191,12 @@ export function personalInventory(
       a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
     const demandSite = (siteId: string) => requireState(siteExists(siteId));
     switch (request.action) {
+      case "device.accept": {
+        requireState(owner.deviceIds.length < 128 && offers.some((d) => d.id === request.deviceId));
+        owner.deviceIds.push(request.deviceId);
+        owner.offeredDeviceIds = owner.offeredDeviceIds?.filter((key) => key !== request.deviceId);
+        break;
+      }
       case "site.create": {
         requireState(sites.length < 64 && !visibleSites.some((s) => matches(s.name, request.name)));
         const key = randomUUID();
