@@ -29,6 +29,8 @@ const METHODS: ReadonlySet<string> = new Set([
   "models.list",
   "skills.status",
   "cron.list",
+  "device.inventory.list",
+  "device.inventory.update",
   "device.pair.setupNode",
   "device.pair.nodeStatus",
   "device.pair.list",

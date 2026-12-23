@@ -12,6 +12,7 @@ import {
   isBrowserProxyNodeInvokeCommand,
   isPrivateGoENodeCommand,
   isPrivateNodeInvokeCommand,
+  NODE_NETWORK_DEVICE_READ_V2_COMMAND,
   NODE_NETWORK_DEVICE_STOP_COMMAND,
 } from "../../infra/node-commands.js";
 import { awaitWithinDeadline, ABSOLUTE_DEADLINE_EXPIRED } from "../../utils/absolute-deadline.js";
@@ -53,6 +54,7 @@ import {
 import { wakeNodeForReconnect } from "./nodes.wake-reconnect.js";
 import { maybeSendNodeWakeNudge, maybeWakeNodeWithApns } from "./nodes.wake.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
+import { stationaryReadAllowed } from "./stationary-device-read.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -431,7 +433,42 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           );
         }
         const matrixBinding = nodeSession.client?.matrixNodeCarrier;
-        if (nodeInvokePolicy.rejectUnsupportedTransport(command, Boolean(matrixBinding), respond)) {
+        const stationaryRead = !matrixBinding && command === NODE_NETWORK_DEVICE_READ_V2_COMMAND;
+        const stationaryCaller = stationaryRead
+          ? captureGoECallerAuthority(client, sessionMutationCommitGuard)
+          : undefined;
+        const stationaryCurrent = () =>
+          Boolean(
+            identity &&
+            sessionKey &&
+            identity.sessionKey === sessionKey &&
+            stationaryCaller?.() &&
+            context.validateAgentRuntimeApprovalAuthority?.(identity) === true &&
+            context.nodeRegistry.getForPairingGeneration(nodeId, generation.key)?.connId ===
+              nodeSession.connId &&
+            !nodeSession.client.invalidated &&
+            !nodeSession.client.connectionSignal?.aborted &&
+            nodeSession.client.connect.role === "node" &&
+            nodeSession.client.connect.device?.id === nodeId &&
+            stationaryReadAllowed({
+              config: context.getRuntimeConfig(),
+              node: nodeSession,
+              agentId: identity.agentId,
+              params: p.params,
+              isPrivateProfile: (profile) =>
+                captureActiveEmbeddedRunPersonalToolParticipants(
+                  identity,
+                )?.participants?.isPrivateRequesterProfile(profile) === true,
+            }),
+          );
+        if (
+          nodeInvokePolicy.rejectUnsupportedTransport(
+            command,
+            Boolean(matrixBinding),
+            respond,
+            stationaryRead && stationaryCurrent(),
+          )
+        ) {
           return;
         }
         let isNativeDispatchCurrent = () => wakeDispatchCurrent() && isUploadAllowed();
@@ -542,6 +579,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           wakeDispatchCurrent() &&
           isUploadAllowed() &&
           (!localNetworkInvocation || localNetworkInvocation.isCurrent()) &&
+          (!stationaryRead || stationaryCurrent()) &&
           (nodeInvokeStream?.isRuntimeCurrent() ?? true);
         if (rejectDisabledUpload()) {
           return;
@@ -588,7 +626,9 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             }),
           );
         const policyResult =
-          privateGoE || localNetworkInvocation ? undefined : await invokeWithPluginPolicy();
+          privateGoE || stationaryRead || localNetworkInvocation
+            ? undefined
+            : await invokeWithPluginPolicy();
         if (policyResult === ABSOLUTE_DEADLINE_EXPIRED) {
           respondIfInvokeExpired();
           return;
@@ -673,10 +713,14 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         } satisfies Parameters<typeof context.nodeRegistry.invoke>[0];
         // Do not send a second stop request if the first one was sent to the phone.
         const res =
-          target || command === NODE_NETWORK_DEVICE_STOP_COMMAND
+          target || stationaryRead || command === NODE_NETWORK_DEVICE_STOP_COMMAND
             ? await context.nodeRegistry.invoke(dispatchRequest)
             : await invokeNodeWithReadinessRetry(context.nodeRegistry, dispatchRequest);
         if (!(await continuePairingWork())) {
+          return;
+        }
+        if (stationaryRead && !stationaryCurrent()) {
+          respondError(respond, ErrorCodes.FORBIDDEN, "Stationary reader authority expired");
           return;
         }
         if (!res.ok) {

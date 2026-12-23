@@ -88,4 +88,12 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     "2026.12",
     { ...CONTROL_PLANE_WRITE, ...PROFILE_DEPENDENT },
   ],
+  ["device.inventory.list", "device-pair-setup", "operator.read", "2026.12", OBSERVATION],
+  [
+    "device.inventory.update",
+    "device-pair-setup",
+    "operator.pairing",
+    "2026.12",
+    CONTROL_PLANE_WRITE,
+  ],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

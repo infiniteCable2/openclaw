@@ -30,6 +30,7 @@ import {
 } from "../../shared/device-bootstrap-profile.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { VERSION } from "../../version.js";
+import { listPersonalInventory, updatePersonalInventory } from "./personal-inventory-handlers.js";
 import { setupPersonalNode, personalNodeStatus } from "./personal-node-setup.js";
 import { respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -66,6 +67,8 @@ async function resolveJoinPackage(): Promise<{ packageSpec: string; versionNote?
 }
 
 export const devicePairSetupHandlers: GatewayRequestHandlers = {
+  "device.inventory.list": listPersonalInventory,
+  "device.inventory.update": updatePersonalInventory,
   "device.pair.setupNode": setupPersonalNode,
   "device.pair.nodeStatus": personalNodeStatus,
   "device.pair.setupCode": defineValidatedGatewayHandler(

@@ -1,0 +1,268 @@
+import { createHash, randomUUID } from "node:crypto";
+import { z } from "zod";
+
+const id = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/u);
+const name = z
+  .string()
+  .min(1)
+  .max(48)
+  .regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u)
+  .refine((v) => v.trim() === v && !v.includes("${"));
+const revision = z.string().regex(/^[0-9a-f]{64}$/u);
+const site = z.strictObject({ id, name });
+const room = site.extend({ siteId: id });
+const unique = (rows: { id: string }[]) => new Set(rows.map((r) => r.id)).size === rows.length;
+const device = z.object({
+  id,
+  name: z.string().min(1).max(80),
+  kind: id,
+  provider: id,
+  siteId: id.optional(),
+  roomId: id.optional(),
+  room: z.string().max(80).optional(),
+  personalReadProfileId: id.optional(),
+  grants: z.record(id, z.array(z.string())),
+});
+const schema = z.object({
+  sites: z.array(site).max(64).refine(unique).default([]),
+  rooms: z.array(room).max(256).refine(unique).default([]),
+  devices: z.array(device).max(128).refine(unique),
+  inventoryProfiles: z
+    .array(
+      z.strictObject({
+        profileId: id,
+        agentId: id,
+        manage: z.boolean(),
+        siteIds: z.array(id).max(64),
+        deviceIds: z.array(id).max(128),
+      }),
+    )
+    .max(64),
+});
+export const pageParams = z.union([
+  z.strictObject({}),
+  z.strictObject({ offset: z.int().positive(), revision }),
+]);
+export const editParams = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("site.create"), revision, name }),
+  z.strictObject({ action: z.literal("site.rename"), revision, siteId: id, name }),
+  z.strictObject({ action: z.literal("site.remove"), revision, siteId: id }),
+  z.strictObject({ action: z.literal("room.create"), revision, siteId: id, name }),
+  z.strictObject({ action: z.literal("room.rename"), revision, roomId: id, name }),
+  z.strictObject({ action: z.literal("room.remove"), revision, roomId: id }),
+  z.strictObject({
+    action: z.literal("device.move"),
+    revision,
+    deviceId: id,
+    siteId: id.optional(),
+    roomId: id.optional(),
+  }),
+]);
+type Edit = z.infer<typeof editParams>;
+type Page = z.infer<typeof pageParams>;
+export class InventoryError extends Error {}
+function requireState(ok: unknown, reason = "unavailable"): asserts ok {
+  if (!ok) {
+    throw new InventoryError(reason);
+  }
+}
+
+// Project from the same config used by device-management. Profile and agent are
+// resolved by the authenticated connection and explicit enrollment, never by RPC input.
+export function personalInventory(
+  raw: Record<string, unknown>,
+  profileId: string,
+  allowsAgent: (agent: string) => boolean,
+) {
+  const { sites, rooms, devices, inventoryProfiles } = schema.parse(raw);
+  const owners = inventoryProfiles.filter((p) => p.profileId === profileId);
+  const owner = owners[0]!;
+  requireState(owners.length === 1 && owner && allowsAgent(owner.agentId));
+  const visible = (siteId: string) => owner.siteIds.includes(siteId);
+  const canManage = owner.manage;
+  const canRead = (d: z.infer<typeof device>) =>
+    owner.deviceIds.includes(d.id) &&
+    (!d.siteId || visible(d.siteId)) &&
+    (!d.personalReadProfileId || d.personalReadProfileId === profileId) &&
+    Object.hasOwn(d.grants, owner.agentId) &&
+    d.grants[owner.agentId]?.includes("read");
+  const visibleDevices = devices.filter(canRead);
+  const editable = (deviceId: string) =>
+    canManage &&
+    !inventoryProfiles.some((p) => p !== owner && p.deviceIds.includes(deviceId) && p.manage);
+  const visibleSites = sites.filter((s) => visible(s.id));
+  const visibleRooms = rooms.filter((r) => visible(r.siteId));
+  const siteExists = (key: string) => visibleSites.some((s) => s.id === key);
+  requireState(visibleRooms.every((r) => siteExists(r.siteId)));
+  requireState(
+    visibleDevices.every(
+      (d) =>
+        (!d.siteId || siteExists(d.siteId)) &&
+        (!d.roomId || visibleRooms.some((r) => r.id === d.roomId && r.siteId === d.siteId)),
+    ),
+  );
+  const rows = {
+    sites: visibleSites.map((s) => ({ id: s.id, name: s.name, editable: canManage })),
+    rooms: visibleRooms,
+    devices: visibleDevices.map((d) => ({
+      id: d.id,
+      name: d.name,
+      kind: d.kind,
+      provider: d.provider,
+      editable: editable(d.id),
+      siteId: d.siteId,
+      roomId: d.roomId,
+      room: d.room,
+    })),
+  };
+  const token = createHash("sha256")
+    .update(JSON.stringify([owner, rows]))
+    .digest("hex");
+  function page(request: Page) {
+    const offset = "offset" in request ? request.offset : 0;
+    if ("revision" in request) {
+      requireState(request.revision === token, "changed");
+    }
+    const result = {
+      revision: token,
+      canManage,
+      sites: [] as typeof rows.sites,
+      rooms: [] as typeof rows.rooms,
+      devices: [] as typeof rows.devices,
+    };
+    let position = 0,
+      bytes = 0;
+    for (const key of ["sites", "rooms", "devices"] as const) {
+      for (const row of rows[key]) {
+        if (position++ < offset) {
+          continue;
+        }
+        bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+        if (bytes > 6000) {
+          return { ...result, nextOffset: position - 1 };
+        }
+        (result[key] as unknown[]).push(row);
+      }
+    }
+    requireState(!offset || offset < position, "changed");
+    return result;
+  }
+
+  function edit(request: Edit) {
+    requireState(canManage);
+    requireState(request.revision === token, "changed");
+    // Mutate only this draft after all access checks. Keep provider metadata and
+    // unrelated configuration exactly as supplied by the config owner.
+    const original = raw.devices as Record<string, unknown>[];
+    const drafts = structuredClone(original);
+    const matches = (a: string, b: string) =>
+      a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
+    const demandSite = (siteId: string) => requireState(siteExists(siteId));
+    switch (request.action) {
+      case "site.create": {
+        requireState(sites.length < 64 && !visibleSites.some((s) => matches(s.name, request.name)));
+        const key = randomUUID();
+        sites.push({ id: key, name: request.name });
+        requireState(owner.siteIds.length < 64);
+        owner.siteIds.push(key);
+        break;
+      }
+      case "site.rename":
+      case "site.remove": {
+        demandSite(request.siteId);
+        if (request.action === "site.rename") {
+          requireState(
+            !visibleSites.some((s) => s.id !== request.siteId && matches(s.name, request.name)),
+          );
+          sites.find((s) => s.id === request.siteId)!.name = request.name;
+        } else {
+          requireState(
+            !devices.some((d) => d.siteId === request.siteId) &&
+              !rooms.some((r) => r.siteId === request.siteId) &&
+              !inventoryProfiles.some((p) => p !== owner && p.siteIds.includes(request.siteId)),
+          );
+          sites.splice(
+            sites.findIndex((s) => s.id === request.siteId),
+            1,
+          );
+          owner.siteIds = owner.siteIds.filter((s) => s !== request.siteId);
+        }
+        break;
+      }
+      case "room.create": {
+        demandSite(request.siteId);
+        requireState(
+          rooms.length < 256 &&
+            !rooms.some((r) => r.siteId === request.siteId && matches(r.name, request.name)),
+        );
+        rooms.push({ id: randomUUID(), siteId: request.siteId, name: request.name });
+        break;
+      }
+      case "room.rename":
+      case "room.remove": {
+        const target = visibleRooms.find((r) => r.id === request.roomId);
+        requireState(target);
+        const affected = devices.filter((d) => d.roomId === target.id);
+        const legacy = devices.some(
+          (d) => !d.roomId && d.siteId === target.siteId && d.room && matches(d.room, target.name),
+        );
+        requireState(!legacy && affected.every((d) => canRead(d) && d.siteId === target.siteId));
+        if (request.action === "room.rename") {
+          requireState(
+            !rooms.some(
+              (r) => r !== target && r.siteId === target.siteId && matches(r.name, request.name),
+            ),
+          );
+          target.name = request.name;
+          for (const d of drafts) {
+            if (d.roomId === target.id) {
+              d.room = request.name;
+            }
+          }
+        } else {
+          requireState(!affected.length);
+          rooms.splice(rooms.indexOf(target), 1);
+        }
+        break;
+      }
+      case "device.move": {
+        const source = visibleDevices.find((d) => d.id === request.deviceId);
+        requireState(source && editable(source.id));
+        // Changing placement may not expose an existing device to another profile.
+        for (const peer of inventoryProfiles) {
+          if (peer === owner || !peer.deviceIds.includes(source.id)) {
+            continue;
+          }
+          requireState(
+            (!source.siteId || peer.siteIds.includes(source.siteId)) ===
+              (!request.siteId || peer.siteIds.includes(request.siteId)),
+          );
+        }
+        if (request.siteId) {
+          demandSite(request.siteId);
+        }
+        const next = visibleRooms.find(
+          (r) => r.id === request.roomId && r.siteId === request.siteId,
+        );
+        requireState(!request.roomId || next);
+        const target = drafts.find((d) => d.id === source.id)!;
+        if (source.siteId !== request.siteId) {
+          target.placementPending = true;
+        }
+        delete target.siteId;
+        delete target.roomId;
+        delete target.room;
+        if (request.siteId) {
+          target.siteId = request.siteId;
+        }
+        if (next) {
+          target.roomId = next.id;
+          target.room = next.name;
+        }
+        break;
+      }
+    }
+    Object.assign(raw, { inventoryProfiles, sites, rooms, devices: drafts });
+  }
+  return { page, edit, agentId: owner.agentId };
+}

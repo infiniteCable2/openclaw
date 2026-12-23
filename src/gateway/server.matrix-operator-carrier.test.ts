@@ -87,7 +87,11 @@ test("requires manual operator pairing and a matching personal profile before na
             (await rpcReq(admin, "users.linkChannelIdentity", { profileId, identity: id })).ok,
           ).toBe(true);
         }
-        function open(binding = bind, grants?: GatewayNodePairingConfig["personalSetup"]) {
+        function open(
+          binding = bind,
+          grants?: GatewayNodePairingConfig["personalSetup"],
+          inventory = false,
+        ) {
           if (!options) {
             throw new Error("Native Gateway options unavailable");
           }
@@ -98,10 +102,42 @@ test("requires manual operator pairing and a matching personal profile before na
           const config = ctx.getRuntimeConfig();
           const configured = {
             ...config,
+            ...(inventory && {
+              plugins: {
+                ...config.plugins,
+                enabled: true,
+                entries: {
+                  ...config.plugins?.entries,
+                  "device-management": {
+                    enabled: true,
+                    config: {
+                      devices: [
+                        {
+                          id: "sample",
+                          name: "Lamp",
+                          kind: "light",
+                          provider: "govee",
+                          grants: { main: ["read"] },
+                        },
+                      ],
+                      inventoryProfiles: [
+                        {
+                          profileId,
+                          agentId: "main",
+                          manage: true,
+                          deviceIds: ["sample"],
+                          siteIds: [],
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
             gateway: { ...config.gateway, nodes: { pairing: { personalSetup: grants } } },
           };
           const transport = attachMatrixOperatorCarrier(
-            grants
+            grants || inventory
               ? {
                   ...options,
                   buildRequestContext: () => ({ ...ctx, getRuntimeConfig: () => configured }),
@@ -343,7 +379,7 @@ test("requires manual operator pairing and a matching personal profile before na
             auth: { scopes: expect.arrayContaining(upgradedScopes) },
           },
         });
-        const managed = open();
+        const managed = open(bind, undefined, true);
         const credential = (recovered.payload as { auth: { deviceToken: string } }).auth
           .deviceToken;
         expect(await managed.connect({ deviceToken: credential }, upgradedScopes)).toMatchObject({
@@ -351,6 +387,8 @@ test("requires manual operator pairing and a matching personal profile before na
           payload: {
             features: {
               methods: expect.arrayContaining([
+                "device.inventory.list",
+                "device.inventory.update",
                 "device.pair.rename",
                 "device.token.revoke",
                 method,
@@ -358,6 +396,30 @@ test("requires manual operator pairing and a matching personal profile before na
             },
           },
         });
+        const inventoryReply = await managed.request("device.inventory.list", {});
+        expect(inventoryReply).toMatchObject({
+          ok: true,
+          payload: {
+            sites: [],
+            rooms: [],
+            canManage: true,
+            devices: [
+              { id: "sample", name: "Lamp", kind: "light", provider: "govee", editable: true },
+            ],
+          },
+        });
+        expect((await managed.request("device.inventory.list", { profileId: "other" })).ok).toBe(
+          false,
+        );
+        expect(
+          (
+            await managed.request("device.inventory.update", {
+              action: "site.create",
+              name: "Test",
+              revision: "0".repeat(64),
+            })
+          ).ok,
+        ).toBe(false);
         expect(
           (await managed.request("device.pair.setupCode", { bootstrapProfile: "node" })).ok,
         ).toBe(false);

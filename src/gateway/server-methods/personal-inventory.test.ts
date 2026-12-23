@@ -1,0 +1,115 @@
+import { describe, expect, it } from "vitest";
+import { personalInventory, editParams, pageParams } from "./personal-inventory.js";
+function fixture() {
+  const raw = {
+    sites: [
+      { id: "a", name: "Home" },
+      { id: "b", name: "Office" },
+      { id: "c", name: "Private" },
+    ],
+    rooms: [{ id: "r", name: "Kitchen", siteId: "a" }],
+    devices: [
+      {
+        id: "lamp",
+        siteId: "a",
+        roomId: "r",
+        room: "Kitchen",
+        name: "Lamp",
+        provider: "light",
+        kind: "light",
+        grants: { agent: ["read"] },
+      },
+      {
+        id: "hidden",
+        siteId: "c",
+        name: "Secret",
+        kind: "light",
+        provider: "light",
+        grants: { agent: ["read"] },
+      },
+    ],
+    inventoryProfiles: [
+      { profileId: "p", agentId: "agent", manage: true, siteIds: ["a", "b"], deviceIds: ["lamp"] },
+    ],
+  };
+  const open = () => personalInventory(raw, "p", (a) => a === "agent");
+  const page = () => open().page({});
+  const edit = (change: object) =>
+    open().edit(editParams.parse({ revision: page().revision, ...change }));
+  return { raw, open, page, edit };
+}
+describe("personal inventory", () => {
+  it("limits the projection to enrolled devices, never publishes permissions or other sites", () => {
+    const { page, raw } = fixture();
+    expect(page().devices.map((d) => d.id)).toEqual(["lamp"]);
+    expect(JSON.stringify(page())).not.toMatch(/hidden|Secret|Private|grants|profileId/);
+    raw.devices[0]!.grants.agent = ["control"];
+    expect(page().devices).toHaveLength(0);
+    expect(() => personalInventory(raw, "p", () => false)).toThrow();
+    expect(() => personalInventory(raw, "q", () => true)).toThrow();
+  });
+  it("prevents view-only, foreign, stale or cross-site mutations", () => {
+    const { edit, raw, page } = fixture();
+    const before = structuredClone(raw);
+    for (const change of [
+      { action: "device.move", deviceId: "lamp", siteId: "b", roomId: "r" },
+      { action: "device.move", deviceId: "lamp", siteId: "c" },
+      { action: "device.move", deviceId: "hidden" },
+      { action: "site.remove", siteId: "a" },
+      { action: "room.remove", roomId: "r" },
+      { action: "site.rename", siteId: "a", name: "X", revision: "0".repeat(64) },
+      { action: "site.create", name: "X", profileId: "q" },
+      { action: "site.create", name: "\nX" },
+      { action: "site.create", name: "${EXAMPLE_PLACEHOLDER}" },
+    ]) {
+      expect(() => edit(change)).toThrow();
+    }
+    expect(raw).toEqual(before);
+    raw.inventoryProfiles[0]!.manage = false;
+    expect(page().devices[0]!.editable).toBe(false);
+    expect(() => edit({ action: "site.create", name: "X" })).toThrow();
+  });
+  it("preserves stable references, retires old placement and supports unassigned devices", () => {
+    const { raw, edit, page } = fixture();
+    const revision = page().revision;
+    edit({ action: "room.rename", roomId: "r", name: "Living" });
+    expect(page().devices[0]).toMatchObject({ roomId: "r", room: "Living" });
+    expect(() => edit({ action: "site.remove", siteId: "b", revision })).toThrow();
+    edit({ action: "device.move", deviceId: "lamp" });
+    expect(page().devices[0]!.siteId).toBeUndefined();
+    expect(raw.devices[0]).toMatchObject({ placementPending: true, grants: { agent: ["read"] } });
+    edit({ action: "room.remove", roomId: "r" });
+    edit({ action: "site.remove", siteId: "a" });
+    edit({ action: "site.create", name: "Mobile" });
+    const siteId = page().sites.at(-1)!.id;
+    edit({ action: "room.create", siteId, name: "Cabin" });
+    edit({ action: "site.rename", siteId, name: "Car" });
+    const roomId = page().rooms[0]!.id;
+    edit({ action: "device.move", deviceId: "lamp", siteId, roomId });
+    expect(page().devices[0]).toMatchObject({ room: "Cabin", siteId, roomId });
+    expect(raw.devices[0]).toHaveProperty("placementPending", true);
+  });
+  it("paginates by UTF-8 bytes and rejects mixed revisions", () => {
+    const { raw, open, page, edit } = fixture();
+    raw.devices = Array.from({ length: 128 }, (_, i) => ({
+      ...raw.devices[0]!,
+      id: "d" + i,
+      name: "ä".repeat(80),
+    }));
+    raw.inventoryProfiles[0]!.deviceIds = raw.devices.map((d) => d.id);
+    let response = page();
+    let count = 0;
+    while (true) {
+      expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThan(6400);
+      count += response.devices.length;
+      if (!("nextOffset" in response)) {
+        break;
+      }
+      response = open().page({ offset: response.nextOffset, revision: response.revision });
+    }
+    expect(count).toBe(128);
+    edit({ action: "site.rename", siteId: "a", name: "New" });
+    expect(() => open().page({ offset: 2, revision: response.revision })).toThrow();
+    expect(pageParams.safeParse({ offset: 1 }).success).toBe(false);
+  });
+});

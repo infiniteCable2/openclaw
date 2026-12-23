@@ -45,16 +45,28 @@ export const nodeInvokePolicy = {
     const scopes = client?.connect.scopes ?? [];
     return scopes.includes(ADMIN_SCOPE) || scopes.includes(PAIRING_SCOPE);
   },
-  rejectUnsupportedTransport(command: string, isMatrix: boolean, respond: RespondFn): boolean {
+  rejectUnsupportedTransport(
+    command: string,
+    isMatrix: boolean,
+    respond: RespondFn,
+    stationaryRead = false,
+  ): boolean {
     if (
       isMatrix ||
+      (stationaryRead && command === NODE_NETWORK_DEVICE_READ_V2_COMMAND) ||
       (command !== NODE_NETWORK_DEVICE_READ_COMMAND &&
         command !== NODE_NETWORK_DEVICE_READ_V2_COMMAND &&
         !isPrivateGoENodeCommand(command))
     ) {
       return false;
     }
-    respondError(respond, ErrorCodes.FORBIDDEN, `${command} requires a Matrix Node`);
+    respondError(
+      respond,
+      ErrorCodes.FORBIDDEN,
+      command === NODE_NETWORK_DEVICE_READ_V2_COMMAND
+        ? "No verified device reader"
+        : `${command} requires a Matrix Node`,
+    );
     return true;
   },
   rejectUnsupportedRequest(command: string, rawParams: unknown, respond: RespondFn): boolean {
