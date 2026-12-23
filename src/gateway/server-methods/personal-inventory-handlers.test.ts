@@ -4,6 +4,7 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 const testState = vi.hoisted(() => ({
   current: true,
   generation: 1,
+  projectSource: vi.fn((config: unknown) => config),
   write: vi.fn(),
   assertCurrent: vi.fn(),
   profile: "p",
@@ -23,7 +24,10 @@ vi.mock("../../plugins/runtime.js", () => ({
     ],
   }),
 }));
-vi.mock("../../config/config.js", () => ({ mutateConfigFileWithRetry: testState.write }));
+vi.mock("../../config/config.js", () => ({
+  mutateConfigFileWithRetry: testState.write,
+  projectConfigOntoRuntimeSourceSnapshot: testState.projectSource,
+}));
 vi.mock("../../agents/agent-scope-config.js", () => ({ listAgentIds: () => ["one", "two"] }));
 vi.mock("../operator-role-policy.js", () => ({
   resolveOperatorRolePolicy: () => ({ agents: [testState.agent] }),
@@ -88,7 +92,7 @@ function setup(offer = false) {
   testState.write.mockImplementation(async (options) => {
     const copy = structuredClone(config);
     commit.beforeMutate(copy);
-    await options.mutate(copy);
+    await options.mutate(copy, { snapshot: { runtimeConfig: copy } });
     commit.beforeWrite();
     options.writeOptions.assertConfigPathForWrite();
     config = copy;
@@ -107,6 +111,7 @@ function setup(offer = false) {
   return { call, client, commit, config };
 }
 beforeEach(() => {
+  testState.projectSource.mockReset();
   testState.current = true;
   testState.profile = "p";
   testState.agent = "one";
@@ -241,3 +246,65 @@ it.each([{ deny: ["device-management"] }, { allow: ["screen"] }])(
     expect(testState.write).not.toHaveBeenCalled();
   },
 );
+
+it.each(["runtime", "draft"] as const)(
+  "rechecks a shared provider endpoint in the %s even when the device identifier is unchanged",
+  async (phase) => {
+    const { call, config, commit } = setup(true);
+    const setBase = (data: typeof config, value: string) => {
+      Object.assign(data.plugins.entries.screen.config, { baseUrl: value });
+    };
+    setBase(config, "private-base");
+    const page = (await call({}))[1];
+    if (phase === "runtime") {
+      setBase(config, "other-private-base");
+    } else {
+      commit.beforeMutate = (draft) => setBase(draft, "other-private-base");
+    }
+    const reply = await call(
+      { action: "device.accept", deviceId: "sample", revision: page.revision },
+      updatePersonalInventory,
+    );
+    expect(reply[0]).toBe(false);
+    expect(JSON.stringify([page, reply])).not.toContain("private");
+    expect((await call({}))[1].devices).toEqual([]);
+  },
+);
+
+it("accepts a source reference for a resolved binding only while the matching reference is unchanged", async () => {
+  const { call, config, commit } = setup(true);
+  const source = structuredClone(config);
+  source.plugins.entries.screen.config.devices[0]!.host = "private-reference";
+  testState.projectSource.mockReturnValue(source);
+  const page = (await call({}))[1];
+  const accept = { action: "device.accept", deviceId: "sample", revision: page.revision };
+  const sourceHost = (draft: typeof config, host: string) => {
+    draft.plugins.entries.screen.config.devices[0]!.host = host;
+  };
+  commit.beforeMutate = (draft) => sourceHost(draft, "different-reference");
+  expect((await call(accept, updatePersonalInventory))[0]).toBe(false);
+  commit.beforeMutate = (draft) => sourceHost(draft, "private-reference");
+  expect((await call(accept, updatePersonalInventory))[0]).toBe(true);
+  expect(JSON.stringify(page)).not.toContain("private");
+});
+
+it("does not invalidate the current offer for a change to an unrelated sibling target", async () => {
+  const { call, config } = setup(true);
+  const page = (await call({}))[1];
+  config.plugins.entries.screen.config.devices.push({
+    id: "unrelated",
+    profileId: "other",
+    host: "private-sibling",
+  });
+  const next = (await call({}))[1];
+  expect(next).toEqual(page);
+  expect(JSON.stringify(next)).not.toContain("private");
+  expect(
+    (
+      await call(
+        { action: "device.accept", deviceId: "sample", revision: page.revision },
+        updatePersonalInventory,
+      )
+    )[0],
+  ).toBe(true);
+});

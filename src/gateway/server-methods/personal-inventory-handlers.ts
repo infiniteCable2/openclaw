@@ -4,7 +4,10 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import type { z } from "zod";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { listAgentIds } from "../../agents/agent-scope-config.js";
-import { mutateConfigFileWithRetry } from "../../config/config.js";
+import {
+  mutateConfigFileWithRetry,
+  projectConfigOntoRuntimeSourceSnapshot,
+} from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginRecord } from "../../plugins/registry-types.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../../plugins/runtime.js";
@@ -23,6 +26,20 @@ function targetFor(config: OpenClawConfig, provider: string, id: string) {
   const targets = config.plugins?.entries?.[provider]?.config?.devices;
   const matches = Array.isArray(targets) ? targets.filter((t) => t?.id === id) : [];
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+// A target can inherit its endpoint from the provider (for example a hub or broker).
+// Include shared settings once per provider, without exposing changes to sibling devices.
+function offerBindings(
+  config: OpenClawConfig,
+  offers: readonly { id: string; provider: string }[],
+) {
+  const providers = new Set(offers.map((offer) => offer.provider));
+  const shared = Array.from(providers, (provider) => {
+    const { devices: _devices, ...settings } = config.plugins?.entries?.[provider]?.config ?? {};
+    return settings;
+  });
+  return [shared, offers.map((d) => targetFor(config, d.provider, d.id))];
 }
 
 function pluginAllowed(config: OpenClawConfig, id: string) {
@@ -108,7 +125,7 @@ function captureInventory(
     }
   };
   assertCurrent();
-  function open(config: OpenClawConfig) {
+  function open(config: OpenClawConfig, normalized = config) {
     const plugin = config.plugins?.entries?.["device-management"];
     if (
       !binding ||
@@ -126,12 +143,24 @@ function captureInventory(
         listAgentIds(config).includes(agent) &&
         (!role || role.agents === "*" || role.agents.includes(agent)),
       canAccept ? (d) => configuredDeviceOffer(config, plugins, binding.profileId, d) : undefined,
-      (offers) =>
-        createHmac("sha256", offerKey)
+      (offers) => {
+        // The native writer edits the source, which can still contain references.
+        // Bind both the resolved target and the exact source the user reviewed.
+        const published = projectConfigOntoRuntimeSourceSnapshot(original);
+        // A runtime-only publication includes native defaults. Use the same
+        // normalized view of this write attempt instead of comparing it with raw JSON.
+        const candidate = published === original ? normalized : config;
+        const source = config === original ? published : candidate;
+        return createHmac("sha256", offerKey)
           .update(
-            stableStringify([generation, offers.map((d) => targetFor(config, d.provider, d.id))]),
+            stableStringify([
+              generation,
+              offerBindings(original, offers),
+              offerBindings(source, offers),
+            ]),
           )
-          .digest("hex"),
+          .digest("hex");
+      },
     );
   }
   return { open, original, assertCurrent };
@@ -173,9 +202,9 @@ export const updatePersonalInventory = defineValidatedGatewayHandler(
     await mutateConfigFileWithRetry({
       afterWrite: { mode: "auto" },
       writeOptions: { assertConfigPathForWrite: assertCurrent },
-      mutate: (draft) => {
+      mutate: (draft, { snapshot }) => {
         assertCurrent();
-        access.open(draft).edit(options.params);
+        access.open(draft, snapshot.runtimeConfig).edit(options.params);
       },
     });
     options.respond(true, { ok: true });
