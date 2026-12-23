@@ -92,8 +92,9 @@ export function captureNodeInvokeMatrixDispatch(params: {
   });
 }
 
-/** Bind the live go-e instance and the session source guard to a single invocation. */
-export function captureGoECallerAuthority(
+/** Bind the live device provider and the session source guard to a single invocation. */
+export function captureDeviceCallerAuthority(
+  provider: "goe" | "google-tv",
   client: GatewayClient | null,
   sessionMutationCommitGuard: GatewayRequestHandlerOptions["sessionMutationCommitGuard"],
 ): () => boolean {
@@ -103,7 +104,7 @@ export function captureGoECallerAuthority(
     if (
       !identity ||
       client?.internal?.syntheticClient !== true ||
-      pluginInvocation?.instance.pluginId !== "goe" ||
+      pluginInvocation?.instance.pluginId !== provider ||
       pluginInstanceInvocation.getStore() !== pluginInvocation ||
       !pluginInvocation.instance.hasActiveCall ||
       pluginInvocation.instance.lifecycle.signal.aborted ||

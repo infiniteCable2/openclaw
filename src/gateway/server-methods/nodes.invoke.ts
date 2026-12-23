@@ -37,7 +37,7 @@ import { handleNodeInvokeProgress } from "./nodes.handlers.invoke-progress.js";
 import { handleNodeInvokeResult } from "./nodes.handlers.invoke-result.js";
 import { respondUnavailableOnNodeInvokeErrorWithProvenance } from "./nodes.helpers.js";
 import {
-  captureGoECallerAuthority,
+  captureDeviceCallerAuthority,
   captureNodeInvokeLocalNetwork,
   captureNodeInvokeMatrixDispatch,
   captureNodeSystemRunEventSource,
@@ -54,7 +54,11 @@ import {
 import { wakeNodeForReconnect } from "./nodes.wake-reconnect.js";
 import { maybeSendNodeWakeNudge, maybeWakeNodeWithApns } from "./nodes.wake.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
-import { stationaryReadAllowed } from "./stationary-device-read.js";
+import {
+  addressedDeviceRead,
+  projectTvPower,
+  stationaryReadAllowed,
+} from "./stationary-device-read.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -146,10 +150,13 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
     if (nodeInvokePolicy.rejectUnsupportedRequest(command, p.params, respond)) {
       return;
     }
+    const read =
+      command === NODE_NETWORK_DEVICE_READ_V2_COMMAND ? addressedDeviceRead(p.params) : undefined;
+    const tvRead = read?.reader.provider === "google-tv";
     const privateGoE = isPrivateGoENodeCommand(command);
     const identity = client?.internal?.agentRuntimeIdentity;
     const isGoECallerCurrent = privateGoE
-      ? captureGoECallerAuthority(client, sessionMutationCommitGuard)
+      ? captureDeviceCallerAuthority("goe", client, sessionMutationCommitGuard)
       : undefined;
     if (isGoECallerCurrent?.() === false) {
       respondError(
@@ -271,6 +278,14 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         );
         const wakeEntry = context.nodeRegistry.getWakeTarget?.(nodeId, generation.key);
         const target = wakeEntry?.target;
+        // A TV is reachable only through its already connected, dedicated reader.
+        if (
+          tvRead &&
+          (!nodeSession || nodeSession.client?.matrixNodeCarrier || nodeSession.wake || target)
+        ) {
+          respondError(respond, ErrorCodes.FORBIDDEN, "No connected stationary TV reader");
+          return;
+        }
         const readSession = () =>
           resolveDispatchableNodeSession(
             context.nodeRegistry.getForPairingGeneration(nodeId, generation.key),
@@ -434,9 +449,10 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         }
         const matrixBinding = nodeSession.client?.matrixNodeCarrier;
         const stationaryRead = !matrixBinding && command === NODE_NETWORK_DEVICE_READ_V2_COMMAND;
-        const stationaryCaller = stationaryRead
-          ? captureGoECallerAuthority(client, sessionMutationCommitGuard)
-          : undefined;
+        const stationaryCaller =
+          stationaryRead && read
+            ? captureDeviceCallerAuthority(read.reader.provider, client, sessionMutationCommitGuard)
+            : undefined;
         const commandDecision = (
           session: NonNullable<typeof nodeSession>,
           authorizationCfg: typeof cfg,
@@ -457,6 +473,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             sessionKey &&
             identity.sessionKey === sessionKey &&
             stationaryCaller?.() &&
+            addressedDeviceRead(p.params)?.deviceKey === read?.deviceKey &&
             context.validateAgentRuntimeApprovalAuthority?.(identity) === true &&
             active &&
             active.connId === nodeSession.connId &&
@@ -820,7 +837,9 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         }
         await invocationResult.success(res, {
           matrix: matrixResultContext,
-          projectLocalNetworkResult: localNetworkInvocation?.projectResult,
+          projectLocalNetworkResult: tvRead
+            ? projectTvPower
+            : localNetworkInvocation?.projectResult,
         });
       } finally {
         releaseApprovalHandoff?.();

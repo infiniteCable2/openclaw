@@ -10,6 +10,7 @@ import {
 import { ADMIN_SCOPE, PAIRING_SCOPE } from "../operator-scopes.js";
 import { respondError } from "./response.js";
 import type { GatewayClient, RespondFn } from "./shared-types.js";
+import { addressedDeviceRead } from "./stationary-device-read.js";
 
 function isValidGoEHistoryQuery(args: Record<string, unknown>): boolean {
   const { limit, from, to, offset } = args;
@@ -79,9 +80,13 @@ export const nodeInvokePolicy = {
       return false;
     }
     if (command === NODE_NETWORK_DEVICE_READ_V2_COMMAND || isPrivateGoENodeCommand(command)) {
+      if (command === NODE_NETWORK_DEVICE_READ_V2_COMMAND && addressedDeviceRead(rawParams)) {
+        return false;
+      }
       const history = command === NODE_NETWORK_DEVICE_HISTORY_COMMAND;
       const args = asOptionalObjectRecord(rawParams);
       if (
+        command !== NODE_NETWORK_DEVICE_READ_V2_COMMAND &&
         args &&
         !Array.isArray(args) &&
         Object.hasOwn(args, "plugin") &&

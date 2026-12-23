@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { NODE_NETWORK_DEVICE_READ_V2_COMMAND as command } from "../../infra/node-commands.js";
 import { buildNodeInvokeRequest } from "../node-invoke-request.js";
 import { nodeInvokePolicy } from "./nodes-policy.js";
-import { stationaryReadAllowed } from "./stationary-device-read.js";
+import { projectTvPower, stationaryReadAllowed } from "./stationary-device-read.js";
 function fixture() {
   const nodeId = "a".repeat(64),
     deviceKey = "012345";
@@ -108,5 +108,100 @@ describe("stationary network-device policy", () => {
     const f = fixture();
     cases[key]!(f);
     expect(stationaryReadAllowed(f)).toBe(false);
+  });
+});
+
+describe("stationary TV reads", () => {
+  function television() {
+    const f = fixture();
+    const deviceKey = "c".repeat(64);
+    const node = { ...f.node, platform: "linux", deviceFamily: "Linux" };
+    const params = { plugin: "google-tv", deviceKey };
+    const binding = { ...f.binding, deviceKey };
+    const device = { ...f.device, provider: "google-tv", kind: "television" };
+    const config = {
+      plugins: {
+        entries: {
+          "google-tv": { enabled: true, config: { devices: [binding] } },
+          "device-management": { enabled: true, config: { devices: [device] } },
+        },
+      },
+    };
+    return { ...f, node, params, binding, device, config };
+  }
+  it("accepts only a status command and the verified local pairing reference", () => {
+    const f = television();
+    expect(stationaryReadAllowed(f)).toBe(true);
+    expect(nodeInvokePolicy.rejectUnsupportedRequest(command, f.params, () => {})).toBe(false);
+    for (const cmd of [
+      "network.device.history.v1",
+      "network.device.stop.v1",
+      "network.device.read",
+    ]) {
+      expect(nodeInvokePolicy.rejectUnsupportedRequest(cmd, f.params, () => {})).toBe(true);
+    }
+    for (const params of [
+      { ...f.params, host: "example.invalid" },
+      { ...f.params, plugin: "go-e" },
+      { ...f.params, deviceKey: "012345" },
+      { ...f.params, deviceKey: "A".repeat(64) },
+    ]) {
+      expect(nodeInvokePolicy.rejectUnsupportedRequest(command, params, () => {})).toBe(true);
+    }
+  });
+  const cases: Record<string, (f: ReturnType<typeof television>) => void> = {
+    profile: (f) => {
+      f.binding.profileId = "other";
+    },
+    node: (f) => {
+      f.node.platform = "esp32";
+    },
+    family: (f) => {
+      f.node.deviceFamily = "network-node";
+    },
+    key: (f) => {
+      f.params.deviceKey = "d".repeat(64);
+    },
+    host: (f) => {
+      Object.assign(f.binding, { host: "example.invalid" });
+    },
+    control: (f) => {
+      f.binding.commands.push("other");
+    },
+    kind: (f) => {
+      f.device.kind = "ev_charger";
+    },
+    move: (f) => {
+      f.device.placementPending = true;
+    },
+    disabled: (f) => {
+      f.config.plugins.entries["google-tv"].enabled = false;
+    },
+    ambiguous: (f) => {
+      f.config.plugins.entries["google-tv"].config.devices.push({
+        ...f.binding,
+        deviceKey: "e".repeat(64),
+      });
+    },
+  };
+  it.each(Object.keys(cases))("rejects TV mismatch %s", (key) => {
+    const f = television();
+    cases[key]!(f);
+    expect(stationaryReadAllowed(f)).toBe(false);
+  });
+  it("filters unexpected and unconfirmed data", () => {
+    expect(projectTvPower({ ok: true, power: "off", host: "private" })).toEqual({
+      ok: true,
+      power: "off",
+    });
+    for (const value of [
+      null,
+      {},
+      [],
+      { ok: false, power: "on" },
+      { ok: true, power: "private" },
+    ]) {
+      expect(projectTvPower(value)).toBeUndefined();
+    }
   });
 });

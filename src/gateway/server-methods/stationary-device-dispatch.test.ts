@@ -39,20 +39,28 @@ type Scenario =
   | "other-plugin"
   | "no-source"
   | "wrong-serial";
-async function exercise(scenario: Scenario) {
+async function exercise(scenario: Scenario, tv = false) {
+  const provider = tv ? "google-tv" : "goe";
+  const key = tv ? "c".repeat(64) : deviceKey;
   const grants = { demo: ["read"] };
-  const device = { id: "charger", kind: "ev_charger", provider: "goe", siteId: "site", grants };
+  const device = {
+    id: tv ? "screen" : "charger",
+    kind: tv ? "television" : "ev_charger",
+    provider,
+    siteId: "site",
+    grants,
+  };
   const binding = {
     id: device.id,
     profileId: "person",
-    nodeId: "b".repeat(64),
+    ...(!tv && { nodeId: "b".repeat(64) }),
     stationaryNodeId: nodeId,
     stationarySiteId: "site",
-    deviceKey,
+    deviceKey: key,
     commands: [command],
   };
   const entries = {
-    goe: { enabled: true, config: { devices: [binding] } },
+    [provider]: { enabled: true, config: { devices: [binding] } },
     "device-management": { enabled: true, config: { devices: [device] } },
   };
   const config = {
@@ -81,8 +89,8 @@ async function exercise(scenario: Scenario) {
             id: "node-host",
             mode: "node",
             name: "test-reader",
-            platform: "esp32",
-            deviceFamily: "network-node",
+            platform: tv ? "linux" : "esp32",
+            deviceFamily: tv ? "Linux" : "network-node",
             version: "test",
           },
         },
@@ -104,10 +112,10 @@ async function exercise(scenario: Scenario) {
                 device.siteId = "other";
               }
               if (scenario === "disabled") {
-                config.plugins.deny = ["goe"];
+                config.plugins.deny = [provider];
               }
               if (scenario === "allow-list") {
-                config.plugins.allow = ["goe"];
+                config.plugins.allow = [provider];
               }
               if (scenario === "withdrawn") {
                 grants.demo = [];
@@ -121,7 +129,12 @@ async function exercise(scenario: Scenario) {
                 id: frame.payload.id,
                 ...(scenario === "not-ready"
                   ? { ok: false, error: { code: "NODE_NOT_READY", message: "warming" } }
-                  : { ok: true, payloadJSON: JSON.stringify(reply) }),
+                  : {
+                      ok: true,
+                      payloadJSON: JSON.stringify(
+                        tv ? { ok: true, power: "on", currentApp: "private" } : reply,
+                      ),
+                    }),
               });
             });
           },
@@ -149,7 +162,10 @@ async function exercise(scenario: Scenario) {
   const params = {
     nodeId,
     command,
-    params: { plugin: "go-e", deviceKey: scenario === "wrong-serial" ? "000001" : deviceKey },
+    params: {
+      plugin: tv ? "google-tv" : "go-e",
+      deviceKey: scenario === "wrong-serial" ? (tv ? "e".repeat(64) : "000001") : key,
+    },
     sessionKey,
     timeoutMs: 2000,
     idempotencyKey: "synthetic",
@@ -165,7 +181,7 @@ async function exercise(scenario: Scenario) {
       isWebchatConnect: () => false,
     } as unknown as GatewayRequestHandlerOptions);
   const instance = {
-    pluginId: scenario === "other-plugin" ? "different" : "goe",
+    pluginId: scenario === "other-plugin" ? (tv ? "goe" : "google-tv") : provider,
     hasActiveCall: true,
     lifecycle: new AbortController(),
   };
@@ -187,25 +203,41 @@ it("sends a single addressed status request and returns its response through the
   ]);
   expect(answer[1]).toMatchObject({ payload: reply });
 });
-it.each(["other-plugin", "no-source", "wrong-serial"] as const)(
-  "rejects %s before dispatch",
-  async (scenario) => {
-    const { frames, answer } = await exercise(scenario);
-    expect(frames).toHaveLength(0);
-    expect(answer[0]).toBe(false);
-  },
-);
-it.each([
-  "site",
-  "command",
-  "disabled",
-  "allow-list",
-  "replaced",
-  "not-ready",
-  "withdrawn",
-] as const)("does not return data or retry after %s", async (scenario) => {
-  const { frames, answer } = await exercise(scenario);
-  expect(frames).toHaveLength(1);
-  expect(answer[0]).toBe(false);
-  expect(JSON.stringify(answer)).not.toContain("chargingAllowed");
+it("returns only the power state of an addressed TV", async () => {
+  const { frames, answer } = await exercise("active", true);
+  expect(answer[0], JSON.stringify(answer[2])).toBe(true);
+  expect(frames).toMatchObject([
+    {
+      command,
+      sessionKey,
+      paramsJSON: JSON.stringify({ plugin: "google-tv", deviceKey: "c".repeat(64) }),
+    },
+  ]);
+  expect(answer[1]).toMatchObject({ payload: { ok: true, power: "on" }, payloadJSON: null });
+  expect(JSON.stringify(answer)).not.toContain("private");
 });
+for (const tv of [false, true]) {
+  const provider = tv ? "TV" : "charger";
+  it.each(["other-plugin", "no-source", "wrong-serial"] as const)(
+    `rejects %s before dispatch to ${provider}`,
+    async (scenario) => {
+      const { frames, answer } = await exercise(scenario, tv);
+      expect(frames).toHaveLength(0);
+      expect(answer[0]).toBe(false);
+    },
+  );
+  it.each([
+    "site",
+    "command",
+    "disabled",
+    "allow-list",
+    "replaced",
+    "not-ready",
+    "withdrawn",
+  ] as const)(`does not return data or retry after %s for ${provider}`, async (scenario) => {
+    const { frames, answer } = await exercise(scenario, tv);
+    expect(frames).toHaveLength(1);
+    expect(answer[0]).toBe(false);
+    expect(JSON.stringify(answer)).not.toContain(tv ? "power" : "chargingAllowed");
+  });
+}
