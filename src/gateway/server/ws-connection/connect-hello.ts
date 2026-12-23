@@ -22,6 +22,8 @@ import { formatErrorMessage as formatError } from "../../../infra/errors.js";
 import { gatewaySubsystems } from "../../../infra/gateway-subsystems.js";
 import { NODE_MCP_ELICITATION_CAPABILITY } from "../../../infra/node-commands.js";
 import { commitPresence } from "../../../infra/system-presence.js";
+import { loadVoiceWakeRoutingConfig } from "../../../infra/voicewake-routing.js";
+import { loadVoiceWakeConfig } from "../../../infra/voicewake.js";
 import { getGatewaySuspendAdmissionPhase } from "../../../process/gateway-work-admission.js";
 import { isOpenClawIdEnabled } from "../../../shared/openclaw-id-policy.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../../state/user-profile-list.js";
@@ -641,6 +643,33 @@ export async function sendGatewayHello(
     const nodeId = connectParams.device?.id ?? connectParams.client.id;
     const nodeSession = requestContext.nodeRegistry.get(nodeId);
     const pairingGeneration = nodeSession?.pairingGeneration;
+    const pairingIdentity = nodeSession?.pairingIdentity;
+    // A connect snapshot belongs to the socket that received hello, even on a fast reconnect.
+    if (nodeSession?.connId === connId && pairingIdentity) {
+      const sendConnectSnapshot = (event: string, payload: unknown) =>
+        requestContext.nodeRegistry.sendEventForPairingIdentity({
+          nodeId,
+          connId,
+          pairingIdentity,
+          event,
+          payload,
+        });
+      context.runDetachedConnectWork(
+        async () => {
+          const cfg = await loadVoiceWakeConfig();
+          await sendConnectSnapshot("voicewake.changed", { triggers: cfg.triggers });
+        },
+        (err) => logGateway.warn(`voicewake snapshot failed for ${nodeId}: ${formatForLog(err)}`),
+      );
+      context.runDetachedConnectWork(
+        async () => {
+          const routing = await loadVoiceWakeRoutingConfig();
+          await sendConnectSnapshot("voicewake.routing.changed", { config: routing });
+        },
+        (err) =>
+          logGateway.warn(`voicewake routing snapshot failed for ${nodeId}: ${formatForLog(err)}`),
+      );
+    }
     if (nodeSession?.connId === connId && pairingGeneration) {
       try {
         const connection = await recordPairedNodeConnection(

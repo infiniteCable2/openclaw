@@ -13,8 +13,6 @@ import {
   type AuthenticatedNodePairing,
 } from "../../../infra/device-pairing-node-state.js";
 import { compareOpenClawReleaseVersions } from "../../../infra/npm-registry-spec.js";
-import { loadVoiceWakeRoutingConfig } from "../../../infra/voicewake-routing.js";
-import { loadVoiceWakeConfig } from "../../../infra/voicewake.js";
 import { resolveLocalNodeId } from "../../../node-host/local-id.js";
 import {
   resolveMissingOperatorScope,
@@ -42,7 +40,7 @@ import {
   prepareGatewayLocalUserIngress,
 } from "../../local-user-ingress.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE } from "../../method-scopes.js";
-import { serializeEventPayload, type NodeSessionConnectParams } from "../../node-registry.js";
+import type { NodeSessionConnectParams } from "../../node-registry.js";
 import { wakeRouteDigest } from "../../node-wake-route.js";
 import { resolveOpenClawIdOwnerProfile } from "../../openclaw-id/owner-account.js";
 import {
@@ -811,44 +809,6 @@ export async function attachAuthenticatedGatewayConnect(
       },
       (err) =>
         logGateway.warn(`remote bin check failed for ${nodeSession.nodeId}: ${formatForLog(err)}`),
-    );
-    const sendConnectSnapshot = async (event: string, payload: unknown) => {
-      if (pairingGeneration) {
-        await requestContext.nodeRegistry.sendEventRawForPairingGeneration(
-          nodeSession.nodeId,
-          pairingGeneration,
-          event,
-          serializeEventPayload(payload),
-        );
-        return;
-      }
-      await requestContext.nodeRegistry.sendEventForPairingIdentity({
-        nodeId: nodeSession.nodeId,
-        connId: nodeSession.connId,
-        pairingIdentity: admittedNodePairing.identity.key,
-        event,
-        payload,
-      });
-    };
-    runDetachedConnectWork(
-      async () => {
-        const cfg = await loadVoiceWakeConfig();
-        await sendConnectSnapshot("voicewake.changed", { triggers: cfg.triggers });
-      },
-      (err) =>
-        logGateway.warn(
-          `voicewake snapshot failed for ${nodeSession.nodeId}: ${formatForLog(err)}`,
-        ),
-    );
-    runDetachedConnectWork(
-      async () => {
-        const routing = await loadVoiceWakeRoutingConfig();
-        await sendConnectSnapshot("voicewake.routing.changed", { config: routing });
-      },
-      (err) =>
-        logGateway.warn(
-          `voicewake routing snapshot failed for ${nodeSession.nodeId}: ${formatForLog(err)}`,
-        ),
     );
   }
 

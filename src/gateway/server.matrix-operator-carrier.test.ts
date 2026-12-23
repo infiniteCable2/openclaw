@@ -21,6 +21,7 @@ import {
 import {
   connectReq,
   installGatewayTestHooks,
+  onceMessage,
   openWs,
   rpcReq,
   withGatewayServer,
@@ -481,7 +482,11 @@ test("requires manual operator pairing and a matching personal profile before na
         ) => {
           const ws = await openWs(port, REMOTE_BOOTSTRAP_HEADERS);
           try {
-            return await connectReq(ws, {
+            const first = onceMessage<{ type: string; event?: string }>(
+              ws,
+              (frame) => frame.event !== "connect.challenge",
+            );
+            const reply = await connectReq(ws, {
               skipDefaultAuth: true,
               role: "node",
               scopes: [],
@@ -498,6 +503,8 @@ test("requires manual operator pairing and a matching personal profile before na
               deviceIdentityPath: path,
               ...auth,
             });
+            expect((await first).type).toBe("res");
+            return reply;
           } finally {
             ws.close();
           }
