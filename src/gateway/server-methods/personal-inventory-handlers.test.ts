@@ -547,3 +547,38 @@ it("matches a direct offer beyond the first page without publishing the node key
   expect((await status(first.revision))[1].inventoryDeviceId).toBe("sample");
   expect(testState.write).not.toHaveBeenCalled();
 });
+
+it("binds offers and existing inventory to the stationary reader's current site", async () => {
+  const { config, call } = setup(true);
+  const management = config.plugins.entries["device-management"].config;
+  const device = management.devices[0]!;
+  const target = config.plugins.entries.screen.config.devices[0]!;
+  const reader = "a".repeat(64);
+  Object.assign(management, { sites: [{ id: "home", name: "Home" }] });
+  Object.assign(management.inventoryProfiles[0]!, { siteIds: ["home"] });
+  Object.assign(target, { stationaryNodeId: reader, stationarySiteId: "home" });
+  expect((await call({}))[1].offers).toBeUndefined();
+  Object.assign(device, { siteId: "home" });
+  const page = (await call({}))[1];
+  expect(page.offers).toHaveLength(1);
+  expect(JSON.stringify(page)).not.toContain(reader);
+  Object.assign(target, { stationarySiteId: "other" });
+  expect((await call({}))[1].offers).toBeUndefined();
+  expect(
+    (
+      await call(
+        { action: "device.accept", deviceId: "sample", revision: page.revision },
+        updatePersonalInventory,
+      )
+    )[0],
+  ).toBe(false);
+  Object.assign(management.inventoryProfiles[0]!, { deviceIds: ["sample"] });
+  expect((await call({}))[1].devices[0].placementPending).toBe(true);
+  Object.assign(target, { stationarySiteId: "home", stationaryNodeId: undefined });
+  expect((await call({}))[1].devices[0].placementPending).toBe(true);
+  Object.assign(target, { stationaryNodeId: reader });
+  expect((await call({}))[1].devices[0].placementPending).toBeUndefined();
+  Object.assign(target, { hubId: "hub" });
+  Object.assign(config.plugins.entries.screen.config, { hubs: [{ id: "hub", siteId: "other" }] });
+  expect((await call({}))[1].devices[0].placementPending).toBe(true);
+});

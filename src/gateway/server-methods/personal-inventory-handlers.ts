@@ -58,6 +58,18 @@ function providerBinding(
   if (targets.length > 1 || (target?.profileId !== undefined && target.profileId !== profileId)) {
     return "foreign";
   }
+  const reader = target?.stationaryNodeId;
+  const site = target?.stationarySiteId;
+  if (reader !== undefined || site !== undefined) {
+    if (
+      !device.siteId ||
+      site !== device.siteId ||
+      typeof reader !== "string" ||
+      !/^[a-f0-9]{64}$/u.test(reader)
+    ) {
+      return "pending";
+    }
+  }
   const hubId = target?.hubId;
   if (hubs === undefined && hubId === undefined) {
     return "current";
