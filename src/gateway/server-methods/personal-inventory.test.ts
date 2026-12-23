@@ -39,14 +39,40 @@ function fixture() {
   return { raw, open, page, edit };
 }
 describe("personal inventory", () => {
-  it("limits the projection to enrolled devices, never publishes permissions or other sites", () => {
+  it("limits the projection to enrolled devices, keeps other agents and sites private", () => {
     const { page, raw } = fixture();
     expect(page().devices.map((d) => d.id)).toEqual(["lamp"]);
-    expect(JSON.stringify(page())).not.toMatch(/hidden|Secret|Private|grants|profileId/);
+    Object.assign(raw.devices[0]!.grants, { other: ["read", "guide"] });
+    raw.devices[0]!.grants.agent = ["control", "read", "control", "unknown"];
+    expect(page().devices[0]).toMatchObject({ agentGrants: ["read", "control"] });
+    expect(JSON.stringify(page())).not.toMatch(
+      /hidden|Secret|Private|grants|profileId|other|guide|unknown/,
+    );
     raw.devices[0]!.grants.agent = ["control"];
     expect(page().devices).toHaveLength(0);
     expect(() => personalInventory(raw, "p", () => false)).toThrow();
     expect(() => personalInventory(raw, "q", () => true)).toThrow();
+  });
+  it("keeps configured rights separate from editing, placement and effective availability", () => {
+    const { raw, page, edit } = fixture();
+    const previous = page();
+    raw.devices[0]!.grants.agent.push("guide", "control", "observe");
+    expect(page().revision).not.toBe(previous.revision);
+    expect(() =>
+      edit({ action: "device.move", deviceId: "lamp", revision: previous.revision }),
+    ).toThrow();
+    expect(() =>
+      edit({ action: "device.move", deviceId: "lamp", agentGrants: ["read"] }),
+    ).toThrow();
+    edit({ action: "device.move", deviceId: "lamp" });
+    raw.inventoryProfiles[0]!.manage = false;
+    expect(page().devices).toMatchObject([
+      {
+        editable: false,
+        placementPending: true,
+        agentGrants: ["read", "control", "observe", "guide"],
+      },
+    ]);
   });
   it("prevents view-only, foreign, stale or cross-site mutations", () => {
     const { edit, raw, page } = fixture();

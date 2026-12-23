@@ -175,7 +175,7 @@ it("accepts only a personal offer and detects provider replacement before saving
   expect(ok).toBe(true);
   expect(page.devices).toEqual([]);
   expect(page.offers).toEqual([
-    { id: "sample", name: "Screen", kind: "television", provider: "screen" },
+    { id: "sample", name: "Screen", kind: "television", provider: "screen", agentGrants: ["read"] },
   ]);
   expect(JSON.stringify(page)).not.toContain("private");
   const accept = { action: "device.accept", deviceId: "sample", revision: page.revision };
@@ -334,4 +334,51 @@ it("only offers devices on the bound hub's site and pauses a mismatched inventor
   expect((await call({}))[1].devices[0].placementPending).toBe(true);
   hubs.pop();
   expect((await call({}))[1].devices[0].placementPending).toBe(true);
+});
+
+it("binds the confirmed offer to the configured rights of the enrolled agent", async () => {
+  const { config, call, commit } = setup(true);
+  const grants = config.plugins.entries["device-management"].config.devices[0]!.grants;
+  Object.assign(grants, { two: ["read", "guide"] });
+  const first = (await call({}))[1];
+  expect(first.offers[0].agentGrants).toEqual(["read"]);
+  const action = { revision: first.revision, action: "device.accept", deviceId: "sample" };
+  expect(
+    (await call({ ...action, agentGrants: ["read", "control"] }, updatePersonalInventory))[0],
+  ).toBe(false);
+  expect(testState.write).not.toHaveBeenCalled();
+  commit.beforeMutate = (draft) => {
+    draft.plugins.entries["device-management"].config.devices[0]!.grants.one.push("control");
+  };
+  expect((await call(action, updatePersonalInventory))[0]).toBe(false);
+  commit.beforeMutate = () => {};
+  grants.one.push("observe");
+  const second = (await call({}))[1];
+  expect(second.revision).not.toBe(first.revision);
+  expect(second.offers[0].agentGrants).toEqual(["read", "observe"]);
+  expect((await call(action, updatePersonalInventory))[0]).toBe(false);
+  expect((await call({ ...action, revision: second.revision }, updatePersonalInventory))[0]).toBe(
+    true,
+  );
+  expect((await call({}))[1].devices[0].agentGrants).toEqual(["read", "observe"]);
+});
+
+it("hides enrolled devices and disallows moves when the provider changes private owner", async () => {
+  const { call, config } = setup(true);
+  Object.assign(config.plugins.entries["device-management"].config.inventoryProfiles[0]!, {
+    deviceIds: ["sample"],
+  });
+  const page = (await call({}))[1];
+  expect(page.devices).toHaveLength(1);
+  config.plugins.entries.screen.config.devices[0]!.profileId = "q";
+  const current = (await call({}))[1];
+  expect(current.devices).toEqual([]);
+  expect(current.offers).toBeUndefined();
+  for (const revision of [page.revision, current.revision]) {
+    expect(
+      (
+        await call({ revision, action: "device.move", deviceId: "sample" }, updatePersonalInventory)
+      )[0],
+    ).toBe(false);
+  }
 });

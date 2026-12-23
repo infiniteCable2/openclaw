@@ -22,9 +22,12 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 // Keep the private binding out of the response, even for guessable addresses.
 const offerKey = randomBytes(32);
 
-function targetFor(config: OpenClawConfig, provider: string, id: string) {
+function targetsFor(config: OpenClawConfig, provider: string, id: string) {
   const targets = config.plugins?.entries?.[provider]?.config?.devices;
-  const matches = Array.isArray(targets) ? targets.filter((t) => t?.id === id) : [];
+  return Array.isArray(targets) ? targets.filter((t) => t?.id === id) : [];
+}
+function targetFor(config: OpenClawConfig, provider: string, id: string) {
+  const matches = targetsFor(config, provider, id);
   return matches.length === 1 ? matches[0] : undefined;
 }
 
@@ -44,20 +47,26 @@ function offerBindings(
 
 // A managed location is not authority to redirect a locally bound device.
 // Leave an existing row visible and paused when the binding no longer agrees.
-function hubMismatch(
+function providerBinding(
   config: OpenClawConfig,
+  profileId: string,
   device: { provider: string; id: string; siteId?: string },
 ) {
   const hubs = config.plugins?.entries?.[device.provider]?.config?.hubs;
-  const hubId = targetFor(config, device.provider, device.id)?.hubId;
+  const targets = targetsFor(config, device.provider, device.id);
+  const target = targets[0];
+  if (targets.length > 1 || (target?.profileId !== undefined && target.profileId !== profileId)) {
+    return "foreign";
+  }
+  const hubId = target?.hubId;
   if (hubs === undefined && hubId === undefined) {
-    return false;
+    return "current";
   }
   if (!device.siteId || typeof hubId !== "string" || !hubId || !Array.isArray(hubs)) {
-    return true;
+    return "pending";
   }
   const matched = hubs.filter((hub) => hub?.id === hubId);
-  return matched.length !== 1 || matched[0].siteId !== device.siteId;
+  return matched.length === 1 && matched[0].siteId === device.siteId ? "current" : "pending";
 }
 
 function pluginAllowed(config: OpenClawConfig, id: string) {
@@ -179,7 +188,7 @@ function captureInventory(
           )
           .digest("hex");
       },
-      (d) => hubMismatch(config, d),
+      (d) => providerBinding(config, binding.profileId, d),
     );
   }
   return { open, original, assertCurrent };

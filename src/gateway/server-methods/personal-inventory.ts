@@ -12,6 +12,8 @@ const revision = z.string().regex(/^[0-9a-f]{64}$/u);
 const site = z.strictObject({ id, name });
 const room = site.extend({ siteId: id });
 const unique = (rows: { id: string }[]) => new Set(rows.map((r) => r.id)).size === rows.length;
+// Public vocabulary of device-management. Never forward the grants map or arbitrary strings.
+const grantNames = ["read", "control", "observe", "guide"] as const;
 const device = z.object({
   id,
   name: z.string().min(1).max(80),
@@ -78,7 +80,11 @@ export function personalInventory(
   allowsAgent: (agent: string) => boolean,
   acceptsProvider?: (candidate: { id: string; kind: string; provider: string }) => boolean,
   offerRevision?: (offers: readonly { id: string; provider: string }[]) => string,
-  hubMismatch?: (device: { id: string; provider: string; siteId?: string }) => boolean,
+  providerBinding?: (device: {
+    id: string;
+    provider: string;
+    siteId?: string;
+  }) => "foreign" | "pending" | "current",
 ) {
   const { sites, rooms, devices, inventoryProfiles } = schema.parse(raw);
   const owners = inventoryProfiles.filter((p) => p.profileId === profileId);
@@ -86,12 +92,17 @@ export function personalInventory(
   requireState(owners.length === 1 && owner && allowsAgent(owner.agentId));
   const visible = (siteId: string) => owner.siteIds.includes(siteId);
   const canManage = owner.manage;
+  const bindings = new Map(devices.map((d) => [d.id, providerBinding?.(d)]));
+  const agentGrants = (d: z.infer<typeof device>) =>
+    grantNames.filter((permission) => d.grants[owner.agentId]?.includes(permission));
   const eligible = (d: z.infer<typeof device>) =>
+    bindings.get(d.id) !== "foreign" &&
     (!d.siteId || visible(d.siteId)) &&
     (!d.personalReadProfileId || d.personalReadProfileId === profileId) &&
     Object.hasOwn(d.grants, owner.agentId) &&
     d.grants[owner.agentId]?.includes("read");
-  const pending = (d: z.infer<typeof device>) => d.placementPending || hubMismatch?.(d);
+  const pending = (d: z.infer<typeof device>) =>
+    d.placementPending || bindings.get(d.id) === "pending";
   const canRead = (d: z.infer<typeof device>) => owner.deviceIds.includes(d.id) && eligible(d);
   const visibleDevices = devices.filter(canRead);
   const editable = (deviceId: string) =>
@@ -127,6 +138,7 @@ export function personalInventory(
             name: d.name,
             kind: d.kind,
             provider: d.provider,
+            agentGrants: agentGrants(d),
             siteId: d.siteId,
           }))
       : [];
@@ -139,6 +151,7 @@ export function personalInventory(
       name: d.name,
       kind: d.kind,
       provider: d.provider,
+      agentGrants: agentGrants(d),
       editable: editable(d.id),
       ...(pending(d) && { placementPending: true }),
       siteId: d.siteId,
