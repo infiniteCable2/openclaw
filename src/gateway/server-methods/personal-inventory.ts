@@ -64,6 +64,7 @@ export const editParams = z.discriminatedUnion("action", [
   }),
 ]);
 type Edit = z.infer<typeof editParams>;
+type StatusPath = "stationary" | "mobile" | "unavailable";
 type Page = z.infer<typeof pageParams>;
 export class InventoryError extends Error {}
 function requireState(ok: unknown, reason = "unavailable"): asserts ok {
@@ -170,7 +171,13 @@ export function personalInventory(
     hash.update(bindingRevision(offers, rows.devices));
   }
   const token = hash.digest("hex");
-  function page(request: Page) {
+  function page(
+    request: Page,
+    describe?: (
+      device: { id: string; kind: string; provider: string },
+      agentId: string,
+    ) => StatusPath | undefined,
+  ) {
     const offset = "offset" in request ? request.offset : 0;
     if ("revision" in request) {
       requireState(request.revision === token, "changed");
@@ -180,7 +187,7 @@ export function personalInventory(
       canManage,
       sites: [] as typeof rows.sites,
       rooms: [] as typeof rows.rooms,
-      devices: [] as typeof rows.devices,
+      devices: [] as ((typeof rows.devices)[number] & { statusPath?: StatusPath })[],
       offers: [] as typeof rows.offers,
     };
     const response = () => {
@@ -194,11 +201,17 @@ export function personalInventory(
         if (position++ < offset) {
           continue;
         }
-        bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+        // Connection state affects the response size, never the revision of an edit.
+        const statusPath =
+          "provider" in row && "editable" in row && !row.placementPending
+            ? describe?.(row, owner.agentId)
+            : undefined;
+        const item = statusPath ? { ...row, statusPath } : row;
+        bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
         if (bytes > 6000) {
           return { ...response(), nextOffset: position - 1 };
         }
-        (result[key] as unknown[]).push(row);
+        (result[key] as unknown[]).push(item);
       }
     }
     requireState(!offset || offset < position, "changed");

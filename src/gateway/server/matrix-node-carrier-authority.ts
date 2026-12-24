@@ -34,6 +34,32 @@ type PublishedActionCatalog = Pick<
   "commands" | "declaredNodePluginTools" | "nodePluginTools" | "nodePluginToolsPublished"
 >;
 
+export function matchesCarrierCatalog(
+  binding: MatrixNodeCarrierBinding,
+  command: string,
+  getPublishedActions?: () => PublishedActionCatalog | undefined,
+) {
+  if (!binding.profileActions) {
+    return true;
+  }
+  const catalog = getPublishedActions?.();
+  if (!catalog?.commands.includes(command)) {
+    return false;
+  }
+  // The built-in mobile_ui tool uses paired commands, not plugin tool descriptors.
+  if (isMatrixNodeCarrierNativeUiCommand(command)) {
+    return true;
+  }
+  if (catalog.nodePluginToolsPublished !== true) {
+    return false;
+  }
+  // Managed go-e calls already pass the private device policy and stay off the agent tool surface.
+  const actions = isManagedGoENodeCommand(command)
+    ? catalog.declaredNodePluginTools
+    : catalog.nodePluginTools;
+  return actions.some((action) => action.command === command);
+}
+
 export function captureMatrixNodeCarrierRunScope(params: {
   binding: MatrixNodeCarrierBinding;
   identity?: Pick<AgentRuntimeIdentity, "agentId" | "sessionKey" | "operationalRunInstance">;
@@ -124,25 +150,7 @@ export function captureMatrixNodeCarrierDispatch(params: {
       if (!params.isRequestCurrent() || validate?.(identity) !== true || !scope()) {
         return false;
       }
-      if (!binding.profileActions) {
-        return true;
-      }
-      const catalog = params.getPublishedActions?.();
-      if (!catalog?.commands.includes(command)) {
-        return false;
-      }
-      // The built-in mobile_ui tool uses paired commands, not plugin tool descriptors.
-      if (isMatrixNodeCarrierNativeUiCommand(command)) {
-        return true;
-      }
-      if (catalog.nodePluginToolsPublished !== true) {
-        return false;
-      }
-      // Managed go-e calls already pass the private device policy and stay off the agent tool surface.
-      const actions = isManagedGoENodeCommand(command)
-        ? catalog.declaredNodePluginTools
-        : catalog.nodePluginTools;
-      return actions.some((action) => action.command === command);
+      return matchesCarrierCatalog(binding, command, params.getPublishedActions);
     } catch {
       return false;
     }

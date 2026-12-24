@@ -24,6 +24,7 @@ import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
 import { readGatewayPairedDeviceProfileBinding } from "../paired-device-profile.js";
 import { personalInventory, pageParams, editParams, InventoryError } from "./personal-inventory.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
+import { describeReadPath } from "./stationary-device-read.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
@@ -284,6 +285,18 @@ function captureInventory(
       (d) => providerBinding(config, profileId, d),
     );
   }
+  function describeStatus(device: { provider: string; kind: string; id: string }, agentId: string) {
+    if (!configuredDeviceOffer(original, plugins, profileId, device)) {
+      return;
+    }
+    return describeReadPath({
+      config: original,
+      device,
+      profileId,
+      agentId,
+      getNode: (id) => context.nodeRegistry.get(id),
+    });
+  }
   function linkedDevice(nodeId: string, revision: string) {
     if (!canAccept || !nodeProviders.size) {
       return;
@@ -301,7 +314,7 @@ function captureInventory(
     assertCurrent();
     return match;
   }
-  return { open, original, assertCurrent, linkedDevice, profileId };
+  return { open, original, assertCurrent, linkedDevice, profileId, describeStatus };
 }
 // A matching node is only a navigation hint. Never let a missing inventory
 // or an obsolete revision interfere with the independent pairing status.
@@ -338,7 +351,7 @@ export const listPersonalInventory = defineValidatedGatewayHandler(
       }
       access = refreshed;
     }
-    const result = access.open(access.original).page(options.params);
+    const result = access.open(access.original).page(options.params, access.describeStatus);
     access.assertCurrent();
     options.respond(true, result);
   },

@@ -5,6 +5,7 @@ import {
   type RuntimeConfigWriteApplicationClaim,
 } from "../../config/runtime-write-application.js";
 import { listPersonalInventory, updatePersonalInventory } from "./personal-inventory-handlers.js";
+import { personalInventory } from "./personal-inventory.js";
 import { personalNodeStatus } from "./personal-node-setup.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 const testState = vi.hoisted(() => ({
@@ -26,6 +27,16 @@ vi.mock("../../plugins/runtime.js", () => ({
   getActivePluginRegistryVersion: () => testState.generation,
   getActivePluginRegistry: () => ({
     plugins: [
+      ...[
+        ["goe", "ev_charger"],
+        ["google-tv", "television"],
+      ].map(([id, kind]) => ({
+        id,
+        status: "loaded",
+        enabled: true,
+        rootDir: "/plugins/" + id,
+        personalInventoryKinds: [kind],
+      })),
       {
         id: "screen",
         status: "loaded",
@@ -152,13 +163,14 @@ function setup(offer = false) {
       config = copy;
     });
   });
+  const nodeRegistry = { get: (_id: string): unknown => ({ pairingIdentity: "test" }) };
   async function call(params: object, handler = listPersonalInventory) {
     const respond = vi.fn();
     await handler({
       client,
       context: {
         getRuntimeConfig: () => config,
-        nodeRegistry: { get: () => ({ pairingIdentity: "test" }) },
+        nodeRegistry,
       },
       params,
       respond,
@@ -166,7 +178,7 @@ function setup(offer = false) {
     expect(respond).toHaveBeenCalledTimes(1);
     return respond.mock.calls[0]!;
   }
-  return { call, client, commit, config };
+  return { call, client, commit, config, nodeRegistry };
 }
 beforeEach(() => {
   testState.projectSource.mockReset();
@@ -1119,3 +1131,194 @@ it.each(["timeout", "target", "reference"])(
     expect(testState.write).not.toHaveBeenCalled();
   },
 );
+
+function setupReadPath(tv = false) {
+  const { config, call, nodeRegistry, client } = setup(true);
+  const provider = tv ? "google-tv" : "goe";
+  const command = "network.device.read.v2";
+  const commands = [command];
+  const station = "a".repeat(64),
+    mobile = "b".repeat(64);
+  const entries = config.plugins.entries;
+  const management = entries["device-management"].config;
+  const profile = management.inventoryProfiles[0]!;
+  profile.deviceIds = ["sample"];
+  profile.siteIds = ["home"];
+  Object.assign(management, { sites: [{ id: "home", name: "Home" }] });
+  Object.assign(management.providers, { [provider]: "/plugins/" + provider });
+  const device = management.devices[0]!;
+  Object.assign(device, { provider, kind: tv ? "television" : "ev_charger", siteId: "home" });
+  const target = {
+    id: "sample",
+    profileId: "p",
+    stationarySiteId: "home",
+    stationaryNodeId: station,
+    deviceKey: tv ? "c".repeat(64) : "012345",
+    commands,
+    ...(!tv && { nodeId: mobile }),
+  };
+  const targets = [target];
+  Object.assign(entries, { [provider]: { enabled: true, config: { devices: targets } } });
+  const policy = { allow: commands, deny: [] as string[] };
+  Object.assign(config, { gateway: { nodes: { commands: policy } } });
+  const carrier = {
+    agentId: "one",
+    expectedNodeId: mobile,
+    allowCrossChannelAccess: true,
+    profileActions: true,
+    privateRequester: { profileId: "p", isCurrent: () => true },
+    isCurrent: () => true,
+  };
+  const makeNode = (id: string) => ({
+    nodeId: id,
+    pairingIdentity: "bound",
+    platform: tv ? "linux" : "esp32",
+    deviceFamily: tv ? "Linux" : "network-node",
+    commands,
+    caps: ["network.transport.v1"],
+    client: {
+      connect: { role: "node", device: { id } },
+      invalidated: false,
+      ...(id === mobile && { matrixNodeCarrier: carrier }),
+    },
+    nodePluginToolsPublished: true,
+    declaredNodePluginTools: [{ command }],
+    nodePluginTools: [],
+  });
+  const fixed = makeNode(station),
+    phone = makeNode(mobile);
+  const live = new Map([
+    [station, fixed],
+    [mobile, phone],
+  ]);
+  const lookup = vi.fn((id: string) => live.get(id));
+  nodeRegistry.get = lookup;
+  const list = async () => {
+    const [ok, page] = await call({});
+    expect(ok).toBe(true);
+    return page;
+  };
+  return {
+    list,
+    device,
+    profile,
+    carrier,
+    lookup,
+    live,
+    fixed,
+    phone,
+    policy,
+    target,
+    targets,
+    client,
+    management,
+  };
+}
+
+it("reports only the current read connection without revising the inventory or exposing bindings", async () => {
+  const { list, live, fixed, phone, policy, target, client } = setupReadPath();
+  client.connect.scopes = ["operator.read"];
+  const first = await list();
+  expect(first.devices[0].statusPath).toBe("stationary");
+  for (const value of [fixed.nodeId, phone.nodeId, target.deviceKey, "network.device.read.v2"]) {
+    expect(JSON.stringify(first)).not.toContain(value);
+  }
+  live.delete(fixed.nodeId);
+  expect(await list()).toMatchObject({
+    revision: first.revision,
+    devices: [{ statusPath: "mobile" }],
+  });
+  live.delete(phone.nodeId);
+  expect(await list()).toMatchObject({
+    revision: first.revision,
+    devices: [{ statusPath: "unavailable" }],
+  });
+  live.set(fixed.nodeId, fixed);
+  policy.deny = fixed.commands;
+  expect((await list()).devices[0].statusPath).toBe("unavailable");
+  expect(testState.write).not.toHaveBeenCalled();
+});
+it("requires a current personal mobile carrier and a published addressed command", async () => {
+  const { list, carrier, live, fixed, phone, targets, target } = setupReadPath();
+  live.delete(fixed.nodeId);
+  const path = async () => (await list()).devices[0].statusPath;
+  expect(await path()).toBe("mobile");
+  for (const change of [
+    { agentId: "other" },
+    { expectedNodeId: fixed.nodeId },
+    { allowCrossChannelAccess: false },
+    { isCurrent: () => false },
+    { privateRequester: { profileId: "other", isCurrent: () => true } },
+    { privateRequester: { profileId: "p", isCurrent: () => false } },
+    {
+      isCurrent: () => {
+        throw new Error("closed");
+      },
+    },
+  ]) {
+    const previous = { ...carrier };
+    Object.assign(carrier, change);
+    expect(await path()).toBe("unavailable");
+    Object.assign(carrier, previous);
+  }
+  phone.nodePluginToolsPublished = false;
+  expect(await path()).toBe("unavailable");
+  phone.nodePluginToolsPublished = true;
+  phone.declaredNodePluginTools = [];
+  expect(await path()).toBe("unavailable");
+  phone.declaredNodePluginTools = [{ command: phone.commands[0]! }];
+  targets.push({ ...target, id: "ambiguous", stationaryNodeId: "d".repeat(64) });
+  expect(await path()).toBe("unavailable");
+});
+it("keeps a station-only TV separate and never probes paused, offered or foreign rows", async () => {
+  const { list, fixed, lookup, target, profile, live } = setupReadPath(true);
+  expect((await list()).devices[0].statusPath).toBe("stationary");
+  fixed.client.invalidated = true;
+  expect((await list()).devices[0].statusPath).toBe("unavailable");
+  fixed.client.invalidated = false;
+  fixed.caps = [];
+  expect((await list()).devices[0].statusPath).toBe("unavailable");
+  live.delete(fixed.nodeId);
+  expect((await list()).devices[0].statusPath).toBe("unavailable");
+  lookup.mockClear();
+  target.stationarySiteId = "away";
+  const paused = (await list()).devices[0];
+  expect(paused.placementPending).toBe(true);
+  expect(paused).not.toHaveProperty("statusPath");
+  target.stationarySiteId = "home";
+  profile.deviceIds = [];
+  expect((await list()).offers[0]).not.toHaveProperty("statusPath");
+  profile.deviceIds = ["sample"];
+  target.profileId = "other";
+  expect((await list()).devices).toEqual([]);
+  expect(lookup).not.toHaveBeenCalled();
+});
+
+it("counts read hints in the page budget and continues by position if the connection changes", () => {
+  const { management, profile, device } = setupReadPath();
+  for (let i = 0; i < 60; i++) {
+    const id = "extra" + i;
+    management.devices.push({ ...device, id, name: "春".repeat(75) });
+    profile.deviceIds.push(id);
+  }
+  const view = personalInventory(management, "p", (agent) => agent === "one");
+  const seen: string[] = [];
+  let page = view.page({}, () => "stationary");
+  expect("nextOffset" in page).toBe(true);
+  for (;;) {
+    const rows = [...page.sites, ...page.devices];
+    expect(
+      rows.reduce((sum, row) => sum + Buffer.byteLength(JSON.stringify(row)) + 1, 0),
+    ).toBeLessThanOrEqual(6000);
+    expect(page.devices.length).toBeGreaterThan(0);
+    expect(
+      page.devices.every((row) => row.statusPath === (seen.length ? "unavailable" : "stationary")),
+    ).toBe(true);
+    seen.push(...page.devices.map((row) => row.id));
+    if (!("nextOffset" in page)) {
+      break;
+    }
+    page = view.page({ offset: page.nextOffset, revision: page.revision }, () => "unavailable");
+  }
+  expect(seen).toEqual(profile.deviceIds);
+});

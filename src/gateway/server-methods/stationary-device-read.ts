@@ -1,7 +1,9 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { NODE_NETWORK_DEVICE_READ_V2_COMMAND } from "../../infra/node-commands.js";
+import { isNodeCommandAllowed, resolveNodeCommandAllowlist } from "../node-command-policy.js";
 import type { NodeSession } from "../node-session.types.js";
+import { matchesCarrierCatalog } from "../server/matrix-node-carrier-authority.js";
 
 function rows(config: OpenClawConfig, plugin: string) {
   const plugins = config.plugins;
@@ -138,4 +140,117 @@ export function stationaryReadAllowed(input: {
   }
   const permissions = (device.grants as Record<string, unknown>)[agentId];
   return Array.isArray(permissions) && permissions.includes("read");
+}
+
+/** A snapshot for a verified personal inventory. Never starts a wake or authorizes a dispatch. */
+export function describeReadPath(input: {
+  config: OpenClawConfig;
+  device: { id: string; provider: string; kind: string };
+  agentId: string;
+  profileId: string;
+  getNode: (id: string) => NodeSession | undefined;
+}): "stationary" | "mobile" | "unavailable" | undefined {
+  const { config, device, profileId, agentId } = input;
+  const plugin = Object.entries(readers).find(
+    ([, reader]) => reader.provider === device.provider && reader.kind === device.kind,
+  )?.[0];
+  if (!plugin) {
+    return;
+  }
+  const targets = rows(config, device.provider);
+  const matches = targets.filter((t) => t?.id === device.id);
+  const target = matches[0];
+  const command = NODE_NETWORK_DEVICE_READ_V2_COMMAND;
+  if (
+    matches.length !== 1 ||
+    !target ||
+    target.profileId !== profileId ||
+    !Array.isArray(target.commands) ||
+    !target.commands.includes(command)
+  ) {
+    return;
+  }
+  const params = { plugin, deviceKey: target.deviceKey };
+  if (!addressedDeviceRead(params)) {
+    return;
+  }
+  const station = target.stationaryNodeId;
+  const mobile = plugin === "go-e" && target.nodeId !== station ? target.nodeId : undefined;
+  if (!station && !mobile) {
+    return;
+  }
+  const connected = (id: unknown) => {
+    if (typeof id !== "string" || !/^[a-f0-9]{64}$/u.test(id)) {
+      return;
+    }
+    const node = input.getNode(id);
+    if (
+      !node ||
+      node.nodeId !== id ||
+      !node.pairingIdentity ||
+      node.client.invalidated ||
+      node.client.connectionSignal?.aborted ||
+      node.client.connect.role !== "node" ||
+      node.client.connect.device?.id !== id
+    ) {
+      return;
+    }
+    const allowlist = resolveNodeCommandAllowlist(config, {
+      ...node,
+      approvedCommands: node.commands,
+    });
+    return isNodeCommandAllowed({ command, declaredCommands: node.commands, allowlist }).ok
+      ? node
+      : undefined;
+  };
+  try {
+    if (
+      station &&
+      targets.some(
+        (t) => t !== target && t?.stationaryNodeId === station && t.deviceKey === target.deviceKey,
+      )
+    ) {
+      return "unavailable";
+    }
+    const fixed = connected(station);
+    if (fixed) {
+      return !fixed.client.matrixNodeCarrier &&
+        stationaryReadAllowed({
+          config,
+          node: fixed,
+          agentId,
+          params,
+          isPrivateProfile: (p) => p === profileId,
+        })
+        ? "stationary"
+        : "unavailable";
+    }
+    const phone = connected(mobile);
+    const binding = phone?.client.matrixNodeCarrier;
+    if (
+      !phone ||
+      !binding ||
+      binding.expectedNodeId !== mobile ||
+      binding.agentId !== agentId ||
+      !binding.allowCrossChannelAccess ||
+      binding.privateRequester?.profileId !== profileId ||
+      !binding.isCurrent() ||
+      !binding.privateRequester.isCurrent() ||
+      !matchesCarrierCatalog(binding, command, () => phone)
+    ) {
+      return "unavailable";
+    }
+    const peers = targets.filter((t) => t?.nodeId === mobile);
+    const keys = new Set(
+      peers.map((t) =>
+        Array.isArray(t.commands) && t.commands.includes(command)
+          ? addressedDeviceRead({ plugin, deviceKey: t.deviceKey })?.deviceKey
+          : undefined,
+      ),
+    );
+    return keys.has(undefined) || keys.size !== peers.length ? "unavailable" : "mobile";
+  } catch {
+    // A closing carrier must not break the rest of the inventory.
+    return "unavailable";
+  }
 }
