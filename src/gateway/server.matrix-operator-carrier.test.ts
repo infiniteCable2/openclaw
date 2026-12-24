@@ -714,17 +714,20 @@ test("requires manual operator pairing and a matching personal profile before na
             .spyOn(relay, "buildTalkTranscriptionConfig")
             .mockRejectedValue(new Error("synthetic transport boundary"));
           try {
-            const start = (sessionKey: string) =>
+            const start = (sessionKey?: string) =>
               rpcReq(echoOperator, "talk.session.create", {
                 mode: "stt-tts",
                 transport: "gateway-relay",
                 brain: "agent-consult",
-                sessionKey,
+                ...(sessionKey !== undefined && { sessionKey }),
               });
             expect((await start("agent:main:voice:other")).ok).toBe(false);
+            expect((await start("")).ok).toBe(false);
             expect(probe).not.toHaveBeenCalled();
             const authorized = await start("agent:main:voice:speaker");
             expect(probe, JSON.stringify(authorized.error)).toHaveBeenCalledTimes(1);
+            const bound = await start();
+            expect(probe, JSON.stringify(bound.error)).toHaveBeenCalledTimes(2);
           } finally {
             probe.mockRestore();
           }

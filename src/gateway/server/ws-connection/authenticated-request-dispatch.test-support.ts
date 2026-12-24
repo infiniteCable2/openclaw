@@ -78,13 +78,23 @@ export function createDispatchTestHarness(
     }
     return send(...args) ?? ({ kind: "sent" } as const);
   };
-  const close = vi.fn();
-  const setCloseCause = vi.fn();
-  const logGateway = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  const close = vi.fn<GatewayWsMessageHandlerParams["close"]>();
+  const setCloseCause = vi.fn<GatewayWsMessageHandlerParams["setCloseCause"]>();
+  const logGateway = {
+    debug: vi.fn<GatewayWsMessageHandlerParams["logGateway"]["debug"]>(),
+    info: vi.fn<GatewayWsMessageHandlerParams["logGateway"]["info"]>(),
+    warn: vi.fn<GatewayWsMessageHandlerParams["logGateway"]["warn"]>(),
+    error: vi.fn<GatewayWsMessageHandlerParams["logGateway"]["error"]>(),
+  };
   const config = {};
   const context = { broadcast: vi.fn(), getRuntimeConfig: () => config };
   const dispatcher = createGatewayAuthenticatedRequestDispatcher({
     handler: {
+      ingressAttribution: {
+        kind: "direct-local",
+        clientIp: "127.0.0.1",
+        rateLimit: { subject: { key: "127.0.0.1" }, resetOnSuccess: true },
+      },
       socket: { acceptsDeflatedSegments: false },
       clients,
       nodeLifecycleDispatch: new GatewayNodeLifecycleDispatchTracker(),

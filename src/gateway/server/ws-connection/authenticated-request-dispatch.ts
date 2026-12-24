@@ -159,7 +159,8 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       });
       return;
     }
-    if (client.internal?.setupVoice && !isPersonalVoiceMethod(parsed.method)) {
+    const voice = client.internal?.setupVoice;
+    if (voice && !isPersonalVoiceMethod(parsed.method)) {
       sendResponse({
         type: "res",
         id: parsed.id,
@@ -169,6 +170,12 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       return;
     }
     let req = parsed;
+    if (voice && req.method === "talk.session.create") {
+      const input = asOptionalRecord(req.params);
+      if (input && !Object.hasOwn(input, "sessionKey")) {
+        req = { ...req, params: { ...input, sessionKey: voice.sessionKey } };
+      }
+    }
     if (carrier.kind === "matrix-operator-carrier") {
       const personal =
         client.isDeviceTokenAuth &&
