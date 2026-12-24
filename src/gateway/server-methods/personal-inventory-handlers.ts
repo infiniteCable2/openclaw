@@ -119,6 +119,42 @@ function matchesUniquePeer(config: OpenClawConfig, provider: string, id: string,
   );
 }
 
+// Check the complete provider list, including devices outside this person's view.
+// A provider may expose several independently unique keys (e.g. serial and address).
+function uniqueProviderTarget(
+  config: OpenClawConfig,
+  provider: string,
+  id: string,
+  fields: readonly string[],
+) {
+  const rows = config.plugins?.entries?.[provider]?.config?.devices;
+  if (!fields.length || !Array.isArray(rows)) {
+    return false;
+  }
+  const target = targetFor(config, provider, id);
+  if (!target) {
+    return false;
+  }
+  return fields.every((field) => {
+    if (!Object.hasOwn(target, field)) {
+      return true;
+    }
+    const value: unknown = target[field];
+    return (
+      typeof value === "string" &&
+      value.length > 0 &&
+      !rows.some(
+        (row) =>
+          row &&
+          row !== target &&
+          (row.hubId ?? null) === (target.hubId ?? null) &&
+          Object.hasOwn(row, field) &&
+          row[field] === value,
+      )
+    );
+  });
+}
+
 // A managed location is not authority to redirect a locally bound device.
 // Leave an existing row visible and paused when the binding no longer agrees.
 function providerBinding(
@@ -126,12 +162,21 @@ function providerBinding(
   normalized: OpenClawConfig,
   profileId: string,
   device: { provider: string; id: string; siteId?: string },
+  uniqueBy: readonly string[] | undefined,
 ) {
   const hubs = config.plugins?.entries?.[device.provider]?.config?.hubs;
   const targets = targetsFor(config, device.provider, device.id);
   const target = targets[0];
   if (targets.length > 1 || (target?.profileId !== undefined && target.profileId !== profileId)) {
     return "foreign";
+  }
+  if (
+    uniqueBy &&
+    (!uniqueProviderTarget(config, device.provider, device.id, uniqueBy) ||
+      (normalized !== config &&
+        !uniqueProviderTarget(normalized, device.provider, device.id, uniqueBy)))
+  ) {
+    return "pending";
   }
   if (target?.remotePairing !== undefined) {
     const peer: unknown = target.remotePairing?.peerSha256;
@@ -258,6 +303,14 @@ async function captureInventory(
   const generation = getActivePluginRegistryVersion();
   const plugins = getActivePluginRegistry()?.plugins ?? [];
   const activeProviders = plugins.filter((p) => p.enabled && p.status === "loaded");
+  const identityKeys = new Map(activeProviders.map((p) => [p.id, p.personalInventoryUniqueBy]));
+  // A configuration error can itself be caused by duplicate identities. Keep
+  // enrolled rows paused until an active provider can verify them again.
+  for (const plugin of plugins) {
+    if (plugin.personalInventoryUniqueBy && !identityKeys.has(plugin.id)) {
+      identityKeys.set(plugin.id, []);
+    }
+  }
   const nodeProviders = new Set(
     activeProviders.filter((p) => p.personalInventoryNodeIdentity === true).map((p) => p.id),
   );
@@ -350,7 +403,7 @@ async function captureInventory(
             return "foreign";
           }
         }
-        return providerBinding(config, normalized, profileId, d);
+        return providerBinding(config, normalized, profileId, d, identityKeys.get(d.provider));
       },
     );
   }

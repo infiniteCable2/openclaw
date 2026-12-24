@@ -179,6 +179,7 @@ export type PluginRecord = {
   id: string;
   generationOverlap?: boolean;
   personalInventoryKinds?: readonly string[];
+  personalInventoryUniqueBy?: readonly string[];
   personalInventoryNodeIdentity?: true;
   nativeSessionCatalog?: PluginManifestNativeSessionCatalogSetup;
   manifestModelDefaults?: PluginManifestRecord["manifestModelDefaults"];

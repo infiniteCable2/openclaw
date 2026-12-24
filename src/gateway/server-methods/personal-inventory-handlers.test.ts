@@ -65,6 +65,7 @@ vi.mock("../../plugins/runtime.js", () => ({
           properties: { requestTimeoutMs: { type: "integer", default: 15000 } },
         },
         personalInventoryNodeIdentity: testState.direct,
+        personalInventoryUniqueBy: ["serial", "endpoint"],
         personalInventoryKinds: ["television"],
       },
     ],
@@ -1922,3 +1923,99 @@ it.each([true, false])(
     expect(lookup).not.toHaveBeenCalled();
   },
 );
+
+describe("provider identity keys", () => {
+  function catalog() {
+    const state = setup(true);
+    const devices = state.config.plugins.entries.screen.config.devices;
+    Object.assign(devices[0]!, { serial: "private-serial", endpoint: "private-endpoint" });
+    const other = {
+      id: "other",
+      profileId: "foreign",
+      host: "elsewhere",
+      serial: "different",
+      endpoint: "different",
+    };
+    devices.push(other);
+    return { ...state, other };
+  }
+
+  it.each(["serial", "endpoint"] as const)(
+    "checks each independent %s even on a hidden device",
+    async (key) => {
+      const { call, config, other } = catalog();
+      const before = (await call({}))[1];
+      expect(before.offers).toHaveLength(1);
+      other[key] = "unrelated";
+      expect((await call({}))[1]).toEqual(before);
+      other[key] = "private-" + key;
+      const blocked = (await call({}))[1];
+      expect(blocked.offers).toBeUndefined();
+      expect(blocked.revision).not.toBe(before.revision);
+      config.plugins.entries["device-management"].config.inventoryProfiles[0]!.deviceIds = [
+        "sample",
+      ];
+      const paused = (await call({}))[1];
+      expect(paused.devices).toMatchObject([{ id: "sample", placementPending: true }]);
+      expect(JSON.stringify([blocked, paused])).not.toMatch(/private-|foreign|elsewhere/);
+      other[key] = "fixed";
+      expect((await call({}))[1].devices[0].placementPending).toBeUndefined();
+    },
+  );
+
+  it.each(["draft", "resolved"] as const)(
+    "rejects an alias introduced in the %s configuration",
+    async (phase) => {
+      const { call, commit, config } = catalog();
+      const { revision } = (await call({}))[1];
+      function duplicate(data: typeof config) {
+        Object.assign(data.plugins.entries.screen.config.devices[1]!, { serial: "private-serial" });
+        return data;
+      }
+      if (phase === "draft") {
+        commit.beforeMutate = duplicate;
+      } else {
+        commit.normalize = (data) => duplicate(structuredClone(data));
+      }
+      expect(
+        (
+          await call(
+            { action: "device.accept", deviceId: "sample", revision },
+            updatePersonalInventory,
+          )
+        )[0],
+      ).toBe(false);
+      expect((await call({}))[1].devices).toEqual([]);
+    },
+  );
+
+  it("keeps an existing device paused while its identity provider fails to load", async () => {
+    const { call, config } = catalog();
+    config.plugins.entries["device-management"].config.inventoryProfiles[0]!.deviceIds = ["sample"];
+    expect((await call({}))[1].devices[0].placementPending).toBeUndefined();
+    testState.loaded = false;
+    expect((await call({}))[1].devices).toMatchObject([{ id: "sample", placementPending: true }]);
+    testState.loaded = true;
+    expect((await call({}))[1].devices[0].placementPending).toBeUndefined();
+  });
+
+  it("scopes the same local identity to one configured hub", async () => {
+    const { call, config, other } = catalog();
+    const screen = config.plugins.entries.screen.config;
+    Object.assign(screen, {
+      hubs: [
+        { id: "north", siteId: "home" },
+        { id: "south", siteId: "away" },
+      ],
+    });
+    Object.assign(screen.devices[0]!, { hubId: "north" });
+    Object.assign(other, { hubId: "south", serial: "private-serial" });
+    const managed = config.plugins.entries["device-management"].config;
+    Object.assign(managed.devices[0]!, { siteId: "home" });
+    Object.assign(managed, { sites: [{ id: "home", name: "Home" }] });
+    managed.inventoryProfiles[0]!.siteIds = ["home"];
+    expect((await call({}))[1].offers).toHaveLength(1);
+    Object.assign(other, { hubId: "north" });
+    expect((await call({}))[1].offers).toBeUndefined();
+  });
+});

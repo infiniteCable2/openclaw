@@ -179,6 +179,7 @@ function createManifestPluginRecord(params: {
   const record = createPluginRecord({
     ...manifestRecord,
     personalInventoryKinds: manifestRecord.setup?.personalInventoryKinds,
+    personalInventoryUniqueBy: manifestRecord.setup?.personalInventoryUniqueBy,
     personalInventoryNodeIdentity: manifestRecord.setup?.personalInventoryNodeIdentity,
     nativeSessionCatalog:
       manifestRecord.setup?.nativeSessionCatalog ??

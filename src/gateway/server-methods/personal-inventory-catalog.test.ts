@@ -176,3 +176,40 @@ it("only admits explicit node identity declarations on inventory providers", () 
   });
   expect(active.personalInventoryNodeIdentity).toBe(true);
 });
+
+it("passes unique inventory fields from the manifest to the active plugin record", () => {
+  function load(fields: unknown) {
+    return createPluginRecord({
+      id: "display",
+      source: "/plugins/display/index.js",
+      origin: "config",
+      configSchema: true,
+      enabled: true,
+      ...normalizeManifestSetup({
+        personalInventoryKinds: ["television"],
+        personalInventoryUniqueBy: fields,
+      }),
+    }).personalInventoryUniqueBy;
+  }
+  expect(load(undefined)).toBeUndefined();
+  expect(
+    normalizeManifestSetup({ personalInventoryUniqueBy: ["serial"] })?.personalInventoryUniqueBy,
+  ).toBeUndefined();
+  expect(load(["serial", "endpoint"])).toEqual(["serial", "endpoint"]);
+  for (const bad of [
+    false,
+    null,
+    1,
+    "serial",
+    {},
+    [],
+    [42],
+    [""],
+    ["serial", "serial"],
+    ["x.y"],
+    ["__proto__"],
+    Array.from({ length: 9 }, (_, i) => "f" + i),
+  ]) {
+    expect(load(bad)).toEqual([]);
+  }
+});

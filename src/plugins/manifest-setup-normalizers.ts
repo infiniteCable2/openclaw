@@ -148,6 +148,21 @@ export function normalizeManifestSetup(value: unknown): PluginManifestSetup | un
     new Set(kinds).size === kinds.length
       ? [...kinds]
       : undefined;
+  // Absence preserves providers without this contract. A malformed declaration
+  // must not silently disable the uniqueness check for an existing inventory.
+  const fields = value.personalInventoryUniqueBy;
+  const personalInventoryUniqueBy =
+    !personalInventoryKinds || fields === undefined
+      ? undefined
+      : Array.isArray(fields) &&
+          fields.length > 0 &&
+          fields.length <= 8 &&
+          fields.every(
+            (field) => typeof field === "string" && /^[a-z][a-zA-Z0-9_]{0,63}$/u.test(field),
+          ) &&
+          new Set(fields).size === fields.length
+        ? [...fields]
+        : [];
   const nativeSessionCatalog = isRecord(value.nativeSessionCatalog)
     ? omitUndefinedFields({
         label: normalizeOptionalString(value.nativeSessionCatalog.label) ?? "",
@@ -201,6 +216,7 @@ export function normalizeManifestSetup(value: unknown): PluginManifestSetup | un
     cliBackends: normalizeOptionalTrimmedStringList(value.cliBackends),
     configMigrations: normalizeOptionalTrimmedStringList(value.configMigrations),
     personalInventoryKinds,
+    personalInventoryUniqueBy,
     personalInventoryNodeIdentity:
       personalInventoryKinds && value.personalInventoryNodeIdentity === true
         ? (true as const)
