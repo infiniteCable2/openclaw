@@ -52,7 +52,10 @@ function inventoryBindings(
     const { devices: _devices, ...settings } = config.plugins?.entries?.[provider]?.config ?? {};
     return settings;
   });
-  return [shared, targets.map((d) => targetFor(config, d.provider, d.id))];
+  return [
+    shared,
+    targets.map(({ provider, id }) => [provider, id, targetFor(config, provider, id)]),
+  ];
 }
 
 // A reload can briefly expose the defaulted runtime followed by the same raw

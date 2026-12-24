@@ -19,6 +19,7 @@ const device = z.object({
   name: z.string().min(1).max(80),
   kind: id,
   provider: id,
+  additionalProviders: z.array(id).max(7).optional(),
   siteId: id.optional(),
   roomId: id.optional(),
   room: z.string().max(80).optional(),
@@ -96,17 +97,30 @@ export function personalInventory(
   requireState(owners.length === 1 && owner && allowsAgent(owner.agentId));
   const visible = (siteId: string) => owner.siteIds.includes(siteId);
   const canManage = owner.manage;
-  const bindings = new Map(devices.map((d) => [d.id, providerBinding?.(d)]));
+  const bindings = new Map(
+    devices.map((d) => {
+      const providers = [d.provider, ...(d.additionalProviders ?? [])];
+      const targets = providers.map((provider) => ({
+        id: d.id,
+        kind: d.kind,
+        siteId: d.siteId,
+        provider,
+      }));
+      const states = new Set(targets.map((target) => providerBinding?.(target)));
+      const foreign = new Set(providers).size !== providers.length || states.has("foreign");
+      return [d.id, { targets, foreign, pending: states.has("pending") }] as const;
+    }),
+  );
+  const sources = (row: { id: string }) => bindings.get(row.id)!.targets;
   const agentGrants = (d: z.infer<typeof device>) =>
     grantNames.filter((permission) => d.grants[owner.agentId]?.includes(permission));
   const eligible = (d: z.infer<typeof device>) =>
-    bindings.get(d.id) !== "foreign" &&
+    !bindings.get(d.id)?.foreign &&
     (!d.siteId || visible(d.siteId)) &&
     (!d.personalReadProfileId || d.personalReadProfileId === profileId) &&
     Object.hasOwn(d.grants, owner.agentId) &&
     d.grants[owner.agentId]?.includes("read");
-  const pending = (d: z.infer<typeof device>) =>
-    d.placementPending || bindings.get(d.id) === "pending";
+  const pending = (d: z.infer<typeof device>) => d.placementPending || bindings.get(d.id)?.pending;
   const canRead = (d: z.infer<typeof device>) => owner.deviceIds.includes(d.id) && eligible(d);
   const visibleDevices = devices.filter(canRead);
   const editable = (deviceId: string) =>
@@ -148,7 +162,7 @@ export function personalInventory(
               owner.offeredDeviceIds?.includes(d.id) &&
               eligible(d) &&
               canOfferPlacement(d) &&
-              acceptsProvider(d),
+              sources(d).every(acceptsProvider),
           )
           .map((d) => ({
             id: d.id,
@@ -180,7 +194,7 @@ export function personalInventory(
   };
   const hash = createHash("sha256").update(JSON.stringify([owner, rows]));
   if (bindingRevision) {
-    hash.update(bindingRevision(offers, rows.devices));
+    hash.update(bindingRevision(offers.flatMap(sources), rows.devices.flatMap(sources)));
   }
   const token = hash.digest("hex");
   function page(
@@ -365,7 +379,7 @@ export function personalInventory(
     if (
       links.length !== 1 ||
       !target ||
-      bindings.get(target.id) === "pending" ||
+      bindings.get(target.id)?.pending ||
       visibleDevices.some((d) => d.id === target.id && d.placementPending)
     ) {
       return;

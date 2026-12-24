@@ -30,6 +30,8 @@ vi.mock("../../plugins/runtime.js", () => ({
       ...[
         ["goe", "ev_charger"],
         ["google-tv", "television"],
+        ["volkswagen", "vehicle"],
+        ["smartcar", "vehicle"],
       ].map(([id, kind]) => ({
         id,
         status: "loaded",
@@ -810,6 +812,93 @@ it("binds offers and existing inventory to the stationary reader's current site"
   Object.assign(target, { hubId: "hub" });
   Object.assign(config.plugins.entries.screen.config, { hubs: [{ id: "hub", siteId: "other" }] });
   expect((await call({}))[1].devices[0].placementPending).toBe(true);
+});
+describe("personal devices with multiple providers", () => {
+  function vehicle(enrolled = false) {
+    const state = setup(true);
+    const entries = state.config.plugins.entries;
+    const management = entries["device-management"].config;
+    const target = { id: "sample", profileId: "p", vehicleId: "private-secondary" };
+    const secondary = { enabled: true, config: { devices: [target] } };
+    Object.assign(entries, { volkswagen: entries.screen, smartcar: secondary });
+    Object.assign(management.providers, {
+      volkswagen: "/plugins/volkswagen",
+      smartcar: "/plugins/smartcar",
+    });
+    Object.assign(management.devices[0]!, {
+      kind: "vehicle",
+      provider: "volkswagen",
+      additionalProviders: ["smartcar"],
+      personalReadProfileId: "p",
+    });
+    Object.assign(management, { sites: [{ id: "home", name: "Home" }] });
+    Object.assign(management.inventoryProfiles[0]!, {
+      siteIds: ["home"],
+      deviceIds: enrolled ? ["sample"] : [],
+    });
+    return { ...state, target, secondary, management };
+  }
+  it.each(["accept", "move", "draft"] as const)(
+    "rejects an old confirmation on secondary retarget during %s",
+    async (change) => {
+      const { call, commit, target, secondary } = vehicle(change === "move");
+      const page = (await call({}))[1];
+      const request = {
+        revision: page.revision,
+        deviceId: "sample",
+        ...(change === "move"
+          ? { action: "device.move", siteId: "home" }
+          : { action: "device.accept" }),
+      };
+      expect(page.offers ?? page.devices).toHaveLength(1);
+      expect(JSON.stringify(page)).not.toMatch(/smartcar|private/);
+      secondary.config.devices.push({ ...target, id: "unrelated" });
+      expect((await call({}))[1].revision).toBe(page.revision);
+      if (change === "draft") {
+        commit.beforeMutate = (draft) => {
+          Object.assign(draft.plugins.entries, {
+            smartcar: {
+              enabled: true,
+              config: { devices: [{ ...target, vehicleId: "private-new" }] },
+            },
+          });
+        };
+      } else {
+        target.vehicleId = "private-new";
+      }
+      const [ok, , error] = await call(request, updatePersonalInventory);
+      expect(ok).toBe(false);
+      expect(error.code).toBe("INVALID_REQUEST");
+      commit.beforeMutate = () => {};
+      const fresh = (await call({}))[1];
+      if (change !== "draft") {
+        expect(fresh.revision).not.toBe(page.revision);
+      }
+      expect(
+        (await call({ ...request, revision: fresh.revision }, updatePersonalInventory))[0],
+      ).toBe(true);
+      const enrolled = (await call({}))[1];
+      expect(enrolled.devices).toHaveLength(1);
+      expect(JSON.stringify(enrolled)).not.toMatch(/smartcar|private/);
+    },
+  );
+  it("requires every offered provider to be admitted, unique and bound", async () => {
+    const { call, secondary, management } = vehicle();
+    secondary.enabled = false;
+    expect((await call({}))[1].offers).toBeUndefined();
+    secondary.enabled = true;
+    secondary.config.devices.length = 0;
+    expect((await call({}))[1].offers).toBeUndefined();
+    Object.assign(management.devices[0]!, { additionalProviders: ["volkswagen"] });
+    expect((await call({}))[1].offers).toBeUndefined();
+  });
+  it("pauses mismatched second sites and hides foreign secondary targets", async () => {
+    const { call, target } = vehicle(true);
+    Object.assign(target, { stationaryNodeId: "a".repeat(64), stationarySiteId: "home" });
+    expect((await call({}))[1].devices).toMatchObject([{ placementPending: true }]);
+    target.profileId = "another";
+    expect((await call({}))[1].devices).toEqual([]);
+  });
 });
 it.each(["runtime", "draft", "shared"] as const)(
   "rejects a move if an enrolled non-node device changed in the %s",
