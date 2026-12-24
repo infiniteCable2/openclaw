@@ -1,6 +1,9 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { NODE_NETWORK_DEVICE_READ_V2_COMMAND } from "../../infra/node-commands.js";
+import {
+  NODE_NETWORK_DEVICE_READ_COMMAND,
+  NODE_NETWORK_DEVICE_READ_V2_COMMAND,
+} from "../../infra/node-commands.js";
 import { isNodeCommandAllowed, resolveNodeCommandAllowlist } from "../node-command-policy.js";
 import type { NodeSession } from "../node-session.types.js";
 import { matchesCarrierCatalog } from "../server/matrix-node-carrier-authority.js";
@@ -155,43 +158,103 @@ export function stationaryReadAllowed(input: {
   return Array.isArray(permissions) && permissions.includes("read");
 }
 
+type InventoryDevice = { id: string; provider: string; kind: string };
+
+// Resolve a configured target without inspecting live connections. Offers and
+// connection hints must agree on collisions, including hidden and offline peers.
+function inventoryReader(config: OpenClawConfig, device: InventoryDevice, profileId: string) {
+  const plugin = Object.entries(readers).find(
+    ([, reader]) => reader.provider === device.provider && reader.kind === device.kind,
+  )?.[0];
+  if (!plugin) {
+    return "none";
+  }
+  const targets = rows(config, device.provider);
+  const matches = targets.filter((t) => t?.id === device.id);
+  const target = matches[0];
+  if (matches.length !== 1 || !target) {
+    return "conflict";
+  }
+  const station = target.stationaryNodeId;
+  const mobile = plugin === "go-e" && target.nodeId !== station ? target.nodeId : undefined;
+  if (
+    plugin === "google-tv" &&
+    station === undefined &&
+    target.deviceKey === undefined &&
+    target.commands === undefined
+  ) {
+    return "none";
+  }
+  const command = NODE_NETWORK_DEVICE_READ_V2_COMMAND;
+  if (target.profileId !== profileId || !Array.isArray(target.commands) || (!station && !mobile)) {
+    return "conflict";
+  }
+  // An older phone can address exactly one charger without a key.
+  if (
+    !station &&
+    mobile &&
+    target.commands.length === 1 &&
+    target.commands[0] === NODE_NETWORK_DEVICE_READ_COMMAND &&
+    target.deviceKey === undefined
+  ) {
+    return targets.some((peer) => peer !== target && peer?.nodeId === mobile) ? "conflict" : "none";
+  }
+  const params = { plugin, deviceKey: target.deviceKey };
+  if (!target.commands.includes(command) || !addressedDeviceRead(params)) {
+    return "conflict";
+  }
+  const mobileKeys = new Set<string>();
+  for (const peer of targets) {
+    if (
+      peer !== target &&
+      peer?.deviceKey === target.deviceKey &&
+      (plugin === "google-tv" || (station && peer?.stationaryNodeId === station))
+    ) {
+      return "conflict";
+    }
+    if (!mobile || peer?.nodeId !== mobile) {
+      continue;
+    }
+    const key = addressedDeviceRead({ plugin, deviceKey: peer.deviceKey })?.deviceKey;
+    if (
+      !key ||
+      mobileKeys.has(key) ||
+      !Array.isArray(peer.commands) ||
+      !peer.commands.includes(command)
+    ) {
+      return "conflict";
+    }
+    mobileKeys.add(key);
+  }
+  return { station, mobile, params };
+}
+
+export function canOfferDeviceReader(
+  config: OpenClawConfig,
+  device: InventoryDevice,
+  profileId: string,
+) {
+  return inventoryReader(config, device, profileId) !== "conflict";
+}
+
 /** A snapshot for a verified personal inventory. Never starts a wake or authorizes a dispatch. */
 export function describeReadPath(input: {
   config: OpenClawConfig;
-  device: { id: string; provider: string; kind: string };
+  device: InventoryDevice;
   agentId: string;
   profileId: string;
   getNode: (id: string) => NodeSession | undefined;
 }): "stationary" | "mobile" | "unavailable" | undefined {
   const { config, device, profileId, agentId } = input;
-  const plugin = Object.entries(readers).find(
-    ([, reader]) => reader.provider === device.provider && reader.kind === device.kind,
-  )?.[0];
-  if (!plugin) {
+  const reader = inventoryReader(config, device, profileId);
+  if (reader === "none") {
     return;
   }
-  const targets = rows(config, device.provider);
-  const matches = targets.filter((t) => t?.id === device.id);
-  const target = matches[0];
+  if (reader === "conflict") {
+    return "unavailable";
+  }
+  const { station, mobile, params } = reader;
   const command = NODE_NETWORK_DEVICE_READ_V2_COMMAND;
-  if (
-    matches.length !== 1 ||
-    !target ||
-    target.profileId !== profileId ||
-    !Array.isArray(target.commands) ||
-    !target.commands.includes(command)
-  ) {
-    return;
-  }
-  const params = { plugin, deviceKey: target.deviceKey };
-  if (!addressedDeviceRead(params)) {
-    return;
-  }
-  const station = target.stationaryNodeId;
-  const mobile = plugin === "go-e" && target.nodeId !== station ? target.nodeId : undefined;
-  if (!station && !mobile) {
-    return;
-  }
   const connected = (id: unknown) => {
     if (typeof id !== "string" || !/^[a-f0-9]{64}$/u.test(id)) {
       return;
@@ -217,30 +280,6 @@ export function describeReadPath(input: {
       : undefined;
   };
   try {
-    const mobileKeys = new Set<string>();
-    for (const peer of targets) {
-      if (
-        station &&
-        peer !== target &&
-        peer?.stationaryNodeId === station &&
-        peer.deviceKey === target.deviceKey
-      ) {
-        return "unavailable";
-      }
-      if (!mobile || peer?.nodeId !== mobile) {
-        continue;
-      }
-      const key = addressedDeviceRead({ plugin, deviceKey: peer.deviceKey })?.deviceKey;
-      if (
-        !key ||
-        mobileKeys.has(key) ||
-        !Array.isArray(peer.commands) ||
-        !peer.commands.includes(command)
-      ) {
-        return "unavailable";
-      }
-      mobileKeys.add(key);
-    }
     const fixed = connected(station);
     if (fixed) {
       return !fixed.client.matrixNodeCarrier &&

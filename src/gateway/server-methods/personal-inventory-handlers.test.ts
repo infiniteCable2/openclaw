@@ -1684,7 +1684,7 @@ it.each(["timeout", "target", "reference"])(
 );
 
 function setupReadPath(tv = false) {
-  const { config, call, nodeRegistry, client } = setup(true);
+  const { config, call, nodeRegistry, client, commit } = setup(true);
   const provider = tv ? "google-tv" : "goe";
   const command = "network.device.read.v2";
   const commands = [command];
@@ -1751,6 +1751,8 @@ function setupReadPath(tv = false) {
   };
   return {
     list,
+    call,
+    commit,
     device,
     profile,
     carrier,
@@ -1766,6 +1768,132 @@ function setupReadPath(tv = false) {
     entries,
   };
 }
+
+describe("reader offers", () => {
+  it.each(["shared mobile", "shared station", "TV on two stations", "mixed mobile catalog"])(
+    "withholds a conflicting target even if the other profile is hidden (%s)",
+    async (scenario) => {
+      const { list, target, targets, profile, lookup, live } = setupReadPath(
+        scenario === "TV on two stations",
+      );
+      profile.deviceIds = [];
+      live.clear();
+      const before = await list();
+      expect(before.offers).toHaveLength(1);
+      const peer = { ...target, id: "hidden", profileId: "another" };
+      if (scenario !== "shared station") {
+        peer.stationaryNodeId = "e".repeat(64);
+      }
+      if (scenario === "shared station") {
+        peer.nodeId = "d".repeat(64);
+      }
+      if (scenario === "mixed mobile catalog") {
+        Object.assign(peer, {
+          commands: ["network.device.read"],
+          deviceKey: undefined,
+          stationaryNodeId: undefined,
+          stationarySiteId: undefined,
+        });
+      }
+      targets.push(peer);
+      const blocked = await list();
+      expect(blocked.offers).toBeUndefined();
+      expect(blocked.revision).not.toBe(before.revision);
+      expect(JSON.stringify(blocked)).not.toContain("hidden");
+      targets.pop();
+      expect(await list()).toEqual(before);
+      expect(lookup).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["draft", "resolved"])(
+    "rechecks a secondary reader in the %s before accepting",
+    async (phase) => {
+      const { call, list, target, profile, device, management, entries, commit, lookup } =
+        setupReadPath(true);
+      profile.deviceIds = [];
+      Object.assign(management.providers, { screen: "/plugins/screen" });
+      Object.assign(entries, {
+        screen: { enabled: true, config: { devices: [{ id: device.id, profileId: "p" }] } },
+      });
+      Object.assign(device, { provider: "screen", additionalProviders: ["google-tv"] });
+      const before = await list();
+      expect(before.offers).toHaveLength(1);
+      function conflict(data: Parameters<typeof commit.normalize>[0]) {
+        const config = Reflect.get(data.plugins.entries, "google-tv").config;
+        config.devices.push({
+          ...target,
+          id: "hidden",
+          profileId: "other",
+          stationaryNodeId: "d".repeat(64),
+        });
+        return data;
+      }
+      if (phase === "draft") {
+        commit.beforeMutate = conflict;
+      } else {
+        commit.normalize = (draft) => conflict(structuredClone(draft));
+      }
+      expect(
+        (
+          await call(
+            { action: "device.accept", deviceId: "sample", revision: before.revision },
+            updatePersonalInventory,
+          )
+        )[0],
+      ).toBe(false);
+      expect(await list()).toEqual(before);
+      expect(lookup).not.toHaveBeenCalled();
+    },
+  );
+  it("keeps a legacy phone offer only while its sole charger is unambiguous", async () => {
+    const { list, target, targets, profile, lookup } = setupReadPath();
+    profile.deviceIds = [];
+    const sibling = { ...target, id: "hidden", stationaryNodeId: "d".repeat(64) };
+    for (const field of ["deviceKey", "stationaryNodeId", "stationarySiteId"]) {
+      Reflect.deleteProperty(target, field);
+    }
+    target.commands = ["network.device.read"];
+    expect((await list()).offers).toHaveLength(1);
+    targets.push(sibling);
+    expect((await list()).offers).toBeUndefined();
+    expect(lookup).not.toHaveBeenCalled();
+  });
+  it.each([true, false])(
+    "distinguishes a missing key from temporary disconnection, TV=%s",
+    async (tv) => {
+      const { list, target, profile, lookup, live } = setupReadPath(tv);
+      profile.deviceIds = [];
+      live.clear();
+      expect((await list()).offers).toHaveLength(1);
+      Reflect.deleteProperty(target, "deviceKey");
+      expect((await list()).offers).toBeUndefined();
+      expect(lookup).not.toHaveBeenCalled();
+    },
+  );
+  it("allows an offline station and independent chargers with the same local key", async () => {
+    const { list, call, live, lookup, target, targets, profile } = setupReadPath();
+    live.clear();
+    profile.deviceIds = [];
+    targets.push({
+      ...target,
+      id: "elsewhere",
+      nodeId: "d".repeat(64),
+      stationaryNodeId: "e".repeat(64),
+    });
+    const before = await list();
+    expect(before.offers).toHaveLength(1);
+    expect(
+      (
+        await call(
+          { action: "device.accept", deviceId: "sample", revision: before.revision },
+          updatePersonalInventory,
+        )
+      )[0],
+    ).toBe(true);
+    expect(lookup).not.toHaveBeenCalled();
+    expect((await list()).devices).toMatchObject([{ id: "sample", statusPath: "unavailable" }]);
+  });
+});
 
 it("reports only the current read connection without revising the inventory or exposing bindings", async () => {
   const { list, live, fixed, phone, policy, target, client } = setupReadPath();

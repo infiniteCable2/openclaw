@@ -26,7 +26,7 @@ import { readGatewayPairedDeviceProfileBinding } from "../paired-device-profile.
 import { profileForPersonalNode } from "../personal-node-owner.js";
 import { personalInventory, pageParams, editParams, InventoryError } from "./personal-inventory.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import { describeReadPath } from "./stationary-device-read.js";
+import { canOfferDeviceReader, describeReadPath } from "./stationary-device-read.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
@@ -436,7 +436,12 @@ async function captureInventory(
       (agent) =>
         listAgentIds(config).includes(agent) &&
         (!role || role.agents === "*" || role.agents.includes(agent)),
-      canAccept ? (d) => configuredDeviceOffer(config, plugins, profileId, d) : undefined,
+      canAccept
+        ? (d) =>
+            configuredDeviceOffer(config, plugins, profileId, d) &&
+            canOfferDeviceReader(config, d, profileId) &&
+            (normalized === config || canOfferDeviceReader(normalized, d, profileId))
+        : undefined,
       (offers, devices) => {
         // Both accepting an offer and moving an enrolled device rely on its current binding.
         const protectedTargets = [...offers, ...devices];
