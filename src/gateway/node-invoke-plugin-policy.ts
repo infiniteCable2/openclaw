@@ -560,6 +560,7 @@ export async function applyPluginNodeInvokePolicy(params: {
               : params.context.nodeRegistry.get(node.nodeId);
             if (
               !artifactLifetime ||
+              isOwnerCurrent?.() === false ||
               params.signal?.aborted ||
               !isPluginCurrent() ||
               params.context.validateAgentRuntimeApprovalAuthority?.(callerIdentity) !== true ||
@@ -592,13 +593,13 @@ export async function applyPluginNodeInvokePolicy(params: {
             },
             assertCurrent,
           });
-          revokeArtifactDownload = revoke;
           try {
             assertCurrent();
           } catch (error) {
             revoke();
             throw error;
           }
+          revokeArtifactDownload = revoke;
           return download;
         }
       : undefined;
