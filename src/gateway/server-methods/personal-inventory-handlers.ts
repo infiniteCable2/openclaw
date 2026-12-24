@@ -17,6 +17,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginRecord } from "../../plugins/registry-types.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../../plugins/runtime.js";
+import { validatePluginSchemaValue } from "../../plugins/schema-validator.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { getOrCreateWeakOwnerMap } from "../../shared/weak-owner-map.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
@@ -51,6 +52,43 @@ function inventoryBindings(
     return settings;
   });
   return [shared, targets.map((d) => targetFor(config, d.provider, d.id))];
+}
+
+// A reload can briefly expose the defaulted runtime followed by the same raw
+// source. Use the source representation only when the loaded provider's schema
+// reproduces the complete active configuration. Never normalize the write draft.
+function revisionConfig(
+  active: OpenClawConfig,
+  published: OpenClawConfig,
+  targets: readonly { provider: string }[],
+  plugins: readonly PluginRecord[],
+): OpenClawConfig {
+  if (active === published) {
+    return active;
+  }
+  const entries = { ...active.plugins?.entries };
+  for (const id of new Set(targets.map((target) => target.provider))) {
+    const source = published.plugins?.entries?.[id]?.config;
+    const current = entries[id]?.config;
+    if (!source || !current || isDeepStrictEqual(source, current)) {
+      continue;
+    }
+    const records = plugins.filter((p) => p.id === id && p.enabled && p.status === "loaded");
+    const provider = records[0];
+    if (records.length !== 1 || !provider?.configJsonSchema) {
+      continue;
+    }
+    const normalized = validatePluginSchemaValue({
+      origin: provider.origin,
+      schema: provider.configJsonSchema,
+      value: source,
+      applyDefaults: true,
+    });
+    if (normalized.ok && isDeepStrictEqual(normalized.value, current)) {
+      entries[id] = { config: source };
+    }
+  }
+  return { plugins: { entries } };
 }
 
 // A managed location is not authority to redirect a locally bound device.
@@ -225,7 +263,10 @@ function captureInventory(
         // The native writer edits the source, which can still contain references.
         // Bind both the resolved target and the exact source the user reviewed.
         const published = projectConfigOntoRuntimeSourceSnapshot(original);
-        const active = inventoryBindings(original, protectedTargets);
+        const active = inventoryBindings(
+          revisionConfig(original, published, protectedTargets, plugins),
+          protectedTargets,
+        );
         const source = inventoryBindings(
           config === original ? published : config,
           protectedTargets,

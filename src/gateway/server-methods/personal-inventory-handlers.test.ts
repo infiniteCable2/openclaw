@@ -29,6 +29,11 @@ vi.mock("../../plugins/runtime.js", () => ({
         status: "loaded",
         enabled: true,
         rootDir: "/plugins/screen",
+        origin: "workspace",
+        configJsonSchema: {
+          type: "object",
+          properties: { requestTimeoutMs: { type: "integer", default: 15000 } },
+        },
         personalInventoryNodeIdentity: testState.direct,
         personalInventoryKinds: ["television"],
       },
@@ -1005,3 +1010,68 @@ describe("room placement on personal offers", () => {
     expect(other.rooms).toHaveLength(1);
   });
 });
+
+it.each(["offer", "enrolled"] as const)(
+  "keeps the %s revision across native default expansion and a return to the same source",
+  async (mode) => {
+    const { call, config, commit } = setup(true);
+    if (mode === "enrolled") {
+      const owner = config.plugins.entries["device-management"].config.inventoryProfiles[0]!;
+      owner.offeredDeviceIds = [];
+      owner.deviceIds.push("sample");
+    }
+    const source = structuredClone(config);
+    testState.projectSource.mockReturnValue(source);
+    Object.assign(config.plugins.entries.screen.config, { requestTimeoutMs: 15000 });
+    const first = (await call({}))[1];
+    expect(mode === "offer" ? first.offers : first.devices).toHaveLength(1);
+    testState.projectSource.mockImplementation((current) => current);
+    Reflect.deleteProperty(config.plugins.entries.screen.config, "requestTimeoutMs");
+    const second = (await call({}))[1];
+    expect(second.revision).toBe(first.revision);
+    commit.normalize = (draft) => {
+      const normalized = structuredClone(draft);
+      Object.assign(normalized.plugins.entries.screen.config, { requestTimeoutMs: 15000 });
+      return normalized;
+    };
+    const action =
+      mode === "offer"
+        ? { action: "device.accept", deviceId: "sample" }
+        : { action: "site.create", name: "Office" };
+    expect((await call({ ...action, revision: first.revision }, updatePersonalInventory))[0]).toBe(
+      true,
+    );
+    expect(config.plugins.entries.screen.config).not.toHaveProperty("requestTimeoutMs");
+  },
+);
+
+it.each(["timeout", "target", "reference"])(
+  "keeps a changed %s protected across a defaulted publication",
+  async (change) => {
+    const { call, config } = setup(true);
+    const source = structuredClone(config);
+    testState.projectSource.mockReturnValue(source);
+    Object.assign(config.plugins.entries.screen.config, { requestTimeoutMs: 15000 });
+    const first = (await call({}))[1];
+    if (change === "timeout") {
+      Object.assign(config.plugins.entries.screen.config, { requestTimeoutMs: 16000 });
+    }
+    if (change === "reference") {
+      source.plugins.entries.screen.config.devices[0]!.host = "another-reference";
+    }
+    if (change === "target") {
+      config.plugins.entries.screen.config.devices[0]!.host = "different-endpoint";
+    }
+    const updated = (await call({}))[1];
+    expect(updated.revision).not.toBe(first.revision);
+    expect(
+      (
+        await call(
+          { action: "device.accept", deviceId: "sample", revision: first.revision },
+          updatePersonalInventory,
+        )
+      )[0],
+    ).toBe(false);
+    expect(testState.write).not.toHaveBeenCalled();
+  },
+);
