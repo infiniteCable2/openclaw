@@ -119,6 +119,8 @@ export function roleChangeLosesAccess(
 }
 
 type GatewaySessionAgentAuthorization = {
+  /** Optional role ceiling for the target session. Device grants are checked separately. */
+  requiredRoleScopes?: readonly string[];
   cfg: OpenClawConfig;
   agentId: string;
 } & (
@@ -526,6 +528,19 @@ export function authorizeGatewaySessionCreation(
       : "client" in params
         ? resolveOperatorRolePolicy(params.client ?? null, params.cfg)
         : resolveOperatorRolePolicyForProfile(profileId, params.cfg);
+  // Admitted runs carry their scopes separately from the captured role.
+  const allowedScopes = role && "scopes" in role ? role.scopes : params.authority?.scopes;
+  if (
+    allowedScopes &&
+    params.requiredRoleScopes &&
+    !roleScopesAllow({
+      role: "operator",
+      requestedScopes: params.requiredRoleScopes,
+      allowedScopes,
+    })
+  ) {
+    return errorShape(ErrorCodes.FORBIDDEN, operatorRefusalText("role-denies"));
+  }
   if (!role || role.agents === "*" || role.agents.includes(params.agentId)) {
     return undefined;
   }

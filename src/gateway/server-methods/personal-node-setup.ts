@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { listAgentIds } from "../../agents/agent-scope-config.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   issuePersonalNodeBootstrap,
   revokeDeviceBootstrapToken,
@@ -13,13 +14,16 @@ import {
   hasEffectivePairedDeviceRole,
   resolveNodePairingState,
 } from "../../infra/device-pairing.js";
+import type { PairedDevice } from "../../infra/device-pairing.types.js";
 import {
   encodePairingSetupCode,
   normalizePairingGatewayUrl,
 } from "../../pairing/setup-code-payload.js";
 import { resolveConfiguredPairingPublicUrl } from "../../pairing/setup-code.js";
+import { VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } from "../../shared/device-bootstrap-profile.js";
+import { roleScopesAllow } from "../../shared/operator-scope-compat.js";
 import { prepareUserChannelIdentityAuthority } from "../../state/user-channel-identity-operations.js";
-import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
+import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { readGatewayPairedDeviceProfileBinding } from "../paired-device-profile.js";
 import { hasPersonalNodeReceipt, rememberPersonalNodeHandoff } from "../personal-node-handoff.js";
 import { linkedInventoryDevice } from "./personal-inventory-handlers.js";
@@ -75,6 +79,43 @@ function isStatusRequest(
   );
 }
 
+function hasCurrentVoiceAccess(
+  device: PairedDevice,
+  profileId: string,
+  config: OpenClawConfig,
+): boolean {
+  const operator = device.tokens?.operator;
+  const approved = device.approvedScopes ?? device.scopes;
+  if (
+    !operator?.scopes.includes("operator.talk") ||
+    !approved?.includes("operator.talk") ||
+    !hasEffectivePairedDeviceRole(device, "operator")
+  ) {
+    return false;
+  }
+  const route = operator.setupVoice;
+  if (!route) {
+    return true;
+  }
+  // An enrolled speaker keeps its route after the setup ticket expires. Check
+  // its current profile and agent, independently of the phone reading status.
+  if (route.profileId !== profileId || !listAgentIds(config).includes(route.agentId)) {
+    return false;
+  }
+  const requestedScopes = VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE.scopes;
+  return (
+    [operator.scopes, approved].every((allowedScopes) =>
+      roleScopesAllow({ role: "operator", requestedScopes, allowedScopes }),
+    ) &&
+    !authorizeGatewaySessionCreation({
+      cfg: config,
+      profileId,
+      agentId: route.agentId,
+      requiredRoleScopes: requestedScopes,
+    })
+  );
+}
+
 export const personalNodeStatus = defineValidatedGatewayHandler(
   "device.pair.nodeStatus",
   isStatusRequest,
@@ -111,11 +152,7 @@ export const personalNodeStatus = defineValidatedGatewayHandler(
         assigned &&
         node &&
         device &&
-        (!device.tokens?.operator?.setupVoice ||
-          device.tokens.operator.setupVoice.profileId === binding.profileId) &&
-        hasEffectivePairedDeviceRole(device, "operator") &&
-        device.tokens?.operator?.scopes.includes("operator.talk") &&
-        (device.approvedScopes ?? device.scopes)?.includes("operator.talk"),
+        hasCurrentVoiceAccess(device, binding.profileId, context.getRuntimeConfig()),
       );
       const inventoryDeviceId =
         inventoryRevision && node && assigned
@@ -157,13 +194,12 @@ export const setupPersonalNode = defineValidatedGatewayHandler(
     const config = context.getRuntimeConfig();
     const grants = config.gateway?.nodes?.pairing?.personalSetup;
     const grant = grants?.[params.deviceId];
-    const role = resolveOperatorRolePolicy(client, config);
     if (
       grants &&
       (!grant ||
         grant.profileId !== binding.profileId ||
         !listAgentIds(config).includes(grant.agentId) ||
-        (role && role.agents !== "*" && !role.agents.includes(grant.agentId)))
+        authorizeGatewaySessionCreation({ cfg: config, client, agentId: grant.agentId }))
     ) {
       respondError(respond, ErrorCodes.FORBIDDEN, "No current personal setup grant");
       return;

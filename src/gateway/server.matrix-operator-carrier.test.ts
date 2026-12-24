@@ -91,7 +91,7 @@ test("requires manual operator pairing and a matching personal profile before na
         function open(
           binding = bind,
           grants?: GatewayNodePairingConfig["personalSetup"],
-          inventory = false,
+          fixture?: { inventory?: boolean; agentId?: string },
         ) {
           if (!options) {
             throw new Error("Native Gateway options unavailable");
@@ -104,7 +104,8 @@ test("requires manual operator pairing and a matching personal profile before na
           const config = ctx.getRuntimeConfig();
           const configured = {
             ...config,
-            ...(inventory && {
+            ...(fixture?.agentId && { agents: { entries: { [fixture.agentId]: {} } } }),
+            ...(fixture?.inventory && {
               plugins: {
                 ...config.plugins,
                 enabled: true,
@@ -139,7 +140,7 @@ test("requires manual operator pairing and a matching personal profile before na
             gateway: { ...config.gateway, nodes: { pairing: { personalSetup: grants } } },
           };
           const transport = attachMatrixOperatorCarrier(
-            grants || inventory
+            grants || fixture
               ? {
                   ...options,
                   buildRequestContext: () => ({ ...ctx, getRuntimeConfig: () => configured }),
@@ -426,7 +427,7 @@ test("requires manual operator pairing and a matching personal profile before na
             auth: { scopes: expect.arrayContaining(upgradedScopes) },
           },
         });
-        const managed = open(bind, undefined, true);
+        const managed = open(bind, undefined, { inventory: true });
         const credential = (recovered.payload as { auth: { deviceToken: string } }).auth
           .deviceToken;
         expect(await managed.connect({ deviceToken: credential }, upgradedScopes)).toMatchObject({
@@ -778,6 +779,21 @@ test("requires manual operator pairing and a matching personal profile before na
         expect(
           (await listDevicePairing()).paired.some((d) => d.deviceId === secondSpeaker.deviceId),
         ).toBe(false);
+        // The device still has its original credentials, but its bound agent is gone.
+        const removedAgent = open(bind, undefined, { agentId: "other" });
+        try {
+          expect((await removedAgent.connect({ deviceToken: credential }, upgradedScopes)).ok).toBe(
+            true,
+          );
+          expect(
+            await removedAgent.request("device.pair.nodeStatus", { deviceId: echo.deviceId }),
+          ).toMatchObject({
+            ok: true,
+            payload: { assigned: true, paired: true, voice: false },
+          });
+        } finally {
+          removedAgent.close();
+        }
         const echoStatus = () =>
           managed.request("device.pair.nodeStatus", { deviceId: echo.deviceId });
         expect(await echoStatus()).toMatchObject({

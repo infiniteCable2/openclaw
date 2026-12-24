@@ -11,6 +11,8 @@ const testState = vi.hoisted(() => ({
   direct: true,
   assigned: true,
   paired: true,
+  voiceDevice: undefined as object | undefined,
+  voicePolicy: vi.fn(),
   authority: true,
   current: true,
   generation: 1,
@@ -46,6 +48,7 @@ vi.mock("../../config/config.js", () => ({
 }));
 vi.mock("../../agents/agent-scope-config.js", () => ({ listAgentIds: () => ["one", "two"] }));
 vi.mock("../operator-role-policy.js", () => ({
+  authorizeGatewaySessionCreation: testState.voicePolicy,
   resolveOperatorRolePolicy: () => ({ agents: [testState.agent] }),
 }));
 vi.mock("../paired-device-profile.js", () => ({
@@ -59,12 +62,12 @@ vi.mock("./session-mutation-guards.js", () => ({
 }));
 vi.mock("../../infra/device-pairing-store-readonly.js", () => ({
   readCurrentPairedDevice: async (_id: string, read: (device: unknown) => void) =>
-    read(testState.paired ? {} : undefined),
+    read(testState.paired ? (testState.voiceDevice ?? {}) : undefined),
 }));
 vi.mock("../../infra/device-pairing.js", () => ({
   resolveNodePairingState: (device: unknown) =>
     device ? { identity: { key: "test" } } : undefined,
-  hasEffectivePairedDeviceRole: () => false,
+  hasEffectivePairedDeviceRole: () => Boolean(testState.voiceDevice),
 }));
 vi.mock("../../state/user-channel-identity-operations.js", () => ({
   prepareUserChannelIdentityAuthority: async (
@@ -169,6 +172,8 @@ beforeEach(() => {
   testState.projectSource.mockReset();
   testState.direct = true;
   testState.paired = true;
+  testState.voiceDevice = undefined;
+  testState.voicePolicy.mockReset();
   testState.assigned = true;
   testState.authority = true;
   testState.current = true;
@@ -604,6 +609,45 @@ function nodeFixture() {
     );
   return { ...f, target, stock: management.config, status };
 }
+it("checks the speaker's own profile and current agent independently of the phone's scopes", async () => {
+  const { status } = nodeFixture();
+  const setupVoice = { profileId: "p", agentId: "two", sessionKey: "agent:two:voice:speaker" };
+  const scopes = ["operator.read", "operator.talk"];
+  const operator = { scopes, setupVoice };
+  testState.voiceDevice = { tokens: { operator }, approvedScopes: scopes };
+  const check = async (voice: boolean) => {
+    expect((await status())[1]).toEqual({
+      deviceId: pairedId,
+      paired: true,
+      connected: true,
+      assigned: true,
+      voice,
+    });
+  };
+  await check(true);
+  expect(testState.voicePolicy).toHaveBeenCalledWith(
+    expect.objectContaining({
+      profileId: "p",
+      agentId: "two",
+      requiredRoleScopes: scopes,
+    }),
+  );
+  testState.voicePolicy.mockReturnValue({ code: "FORBIDDEN" });
+  await check(false);
+  testState.voicePolicy.mockReturnValue(undefined);
+  await check(true);
+  operator.scopes = ["operator.talk"];
+  await check(false);
+  operator.scopes = scopes;
+  setupVoice.profileId = "other";
+  await check(false);
+  setupVoice.profileId = "p";
+  testState.voiceDevice = { tokens: { operator }, approvedScopes: ["operator.talk"] };
+  await check(false);
+  testState.voiceDevice = { tokens: { operator: { scopes } }, approvedScopes: scopes };
+  await check(true);
+  expect(testState.write).not.toHaveBeenCalled();
+});
 it("correlates a paired device with one current offer and then its enrolled row without mutating", async () => {
   const { status, call } = nodeFixture();
   const plain = { deviceId: pairedId, paired: true, connected: true, assigned: true, voice: false };

@@ -692,6 +692,18 @@ describe("operator role policy", () => {
         input: WithoutConfig<Parameters<typeof authorizeGatewaySessionCreation>[0]>,
       ) => authorizeGatewaySessionCreation({ cfg, ...input });
       expect(create({ profileId: profile.id, agentId: "guest-agent" })).toBeUndefined();
+      const speaker = {
+        profileId: profile.id,
+        agentId: "guest-agent",
+        requiredRoleScopes: ["operator.read", "operator.talk"],
+      };
+      expect(create(speaker)).toBeUndefined();
+      expect(create({ ...speaker, agentId: "private-agent" })).toMatchObject({ code: "FORBIDDEN" });
+      const readOnly = roleConfig();
+      readOnly.gateway!.roles!.definitions.guest!.scopes = ["operator.read"];
+      expect(authorizeGatewaySessionCreation({ ...speaker, cfg: readOnly })).toMatchObject({
+        code: "FORBIDDEN",
+      });
       expect(create({ profileId: profile.id, agentId: "private-agent" })).toMatchObject({
         code: "FORBIDDEN",
         message: expect.stringContaining("private-agent"),
