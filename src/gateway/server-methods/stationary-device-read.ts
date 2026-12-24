@@ -217,13 +217,29 @@ export function describeReadPath(input: {
       : undefined;
   };
   try {
-    if (
-      station &&
-      targets.some(
-        (t) => t !== target && t?.stationaryNodeId === station && t.deviceKey === target.deviceKey,
-      )
-    ) {
-      return "unavailable";
+    const mobileKeys = new Set<string>();
+    for (const peer of targets) {
+      if (
+        station &&
+        peer !== target &&
+        peer?.stationaryNodeId === station &&
+        peer.deviceKey === target.deviceKey
+      ) {
+        return "unavailable";
+      }
+      if (!mobile || peer?.nodeId !== mobile) {
+        continue;
+      }
+      const key = addressedDeviceRead({ plugin, deviceKey: peer.deviceKey })?.deviceKey;
+      if (
+        !key ||
+        mobileKeys.has(key) ||
+        !Array.isArray(peer.commands) ||
+        !peer.commands.includes(command)
+      ) {
+        return "unavailable";
+      }
+      mobileKeys.add(key);
     }
     const fixed = connected(station);
     if (fixed) {
@@ -253,15 +269,7 @@ export function describeReadPath(input: {
     ) {
       return "unavailable";
     }
-    const peers = targets.filter((t) => t?.nodeId === mobile);
-    const keys = new Set(
-      peers.map((t) =>
-        Array.isArray(t.commands) && t.commands.includes(command)
-          ? addressedDeviceRead({ plugin, deviceKey: t.deviceKey })?.deviceKey
-          : undefined,
-      ),
-    );
-    return keys.has(undefined) || keys.size !== peers.length ? "unavailable" : "mobile";
+    return "mobile";
   } catch {
     // A closing carrier must not break the rest of the inventory.
     return "unavailable";

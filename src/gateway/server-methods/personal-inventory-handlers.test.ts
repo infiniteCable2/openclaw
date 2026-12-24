@@ -1616,6 +1616,26 @@ it("reports only the current read connection without revising the inventory or e
   expect((await list()).devices[0].statusPath).toBe("unavailable");
   expect(testState.write).not.toHaveBeenCalled();
 });
+it("reports an ambiguous mobile charger binding even with a connected station", async () => {
+  const { list, target, targets, fixed, live } = setupReadPath();
+  const peer = { ...target, id: "other", stationaryNodeId: "c".repeat(64) };
+  targets.push(peer);
+  const path = async () => (await list()).devices[0].statusPath;
+  expect(await path()).toBe("unavailable");
+  peer.deviceKey = "654321";
+  expect(await path()).toBe("stationary");
+  live.delete(fixed.nodeId);
+  expect(await path()).toBe("mobile");
+  live.set(fixed.nodeId, fixed);
+  peer.deviceKey = target.deviceKey;
+  peer.nodeId = "d".repeat(64);
+  expect(await path()).toBe("stationary");
+  peer.nodeId = target.nodeId;
+  Object.assign(peer, { commands: ["network.device.read"], deviceKey: undefined });
+  expect(await path()).toBe("unavailable");
+  expect(testState.write).not.toHaveBeenCalled();
+});
+
 it("requires a current personal mobile carrier and a published addressed command", async () => {
   const { list, carrier, live, fixed, phone, targets, target } = setupReadPath();
   live.delete(fixed.nodeId);
