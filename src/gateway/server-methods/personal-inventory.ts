@@ -373,8 +373,8 @@ export function personalInventory(
     if (!canManage || token !== expectedRevision) {
       return;
     }
-    // Match across the full personal inventory, even when it spans several pages.
-    const links = [...visibleDevices, ...offers].filter(matches);
+    // Count devices across all pages. Several providers can identify the same device.
+    const links = [...visibleDevices, ...offers].filter((row) => sources(row).some(matches));
     const target = links[0];
     if (
       links.length !== 1 ||

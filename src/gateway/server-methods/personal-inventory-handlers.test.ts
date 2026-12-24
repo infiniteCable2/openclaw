@@ -43,6 +43,14 @@ vi.mock("../../plugins/runtime.js", () => ({
         personalInventoryKinds: [kind],
       })),
       {
+        id: "panel",
+        status: "loaded",
+        enabled: true,
+        rootDir: "/plugins/panel",
+        personalInventoryNodeIdentity: true,
+        personalInventoryKinds: ["television"],
+      },
+      {
         id: "screen",
         status: testState.loaded ? "loaded" : "error",
         enabled: true,
@@ -719,6 +727,85 @@ function nodeFixture() {
     );
   return { ...f, target, stock: management.config, status };
 }
+describe("node setup across multiple inventory providers", () => {
+  function secondary(enrolled: boolean) {
+    const f = nodeFixture();
+    const { stock, config } = f;
+    Object.assign(stock.devices[0]!, { provider: "google-tv", additionalProviders: ["screen"] });
+    Object.assign(stock.providers, { "google-tv": "/plugins/google-tv" });
+    Object.assign(config.plugins.entries, {
+      "google-tv": { enabled: true, config: { devices: [{ id: "sample" }] } },
+    });
+    if (enrolled) {
+      Object.assign(stock.inventoryProfiles[0]!, { deviceIds: ["sample"], offeredDeviceIds: [] });
+    }
+    return f;
+  }
+
+  it.each([false, true])("matches a secondary direct node, enrolled=%s", async (enrolled) => {
+    const { call, status, target } = secondary(enrolled);
+    const page = (await call({}))[1];
+    const rows = enrolled ? page.devices : page.offers;
+    expect(rows).toMatchObject([{ id: "sample", provider: "google-tv" }]);
+    expect(JSON.stringify(page)).not.toContain(pairedId);
+    expect(rows[0]).not.toHaveProperty("additionalProviders");
+    expect((await status(page.revision))[1].inventoryDeviceId).toBe("sample");
+    Object.assign(target, { nodeId: "b".repeat(64) });
+    const updated = (await call({}))[1];
+    expect(updated.revision).not.toBe(page.revision);
+    for (const rev of [page.revision, updated.revision]) {
+      expect((await status(rev))[1]).not.toHaveProperty("inventoryDeviceId");
+    }
+    expect(testState.write).not.toHaveBeenCalled();
+  });
+
+  it.each(["pending", "relay", "revoked", "unloaded", "missing scope"])(
+    "suppresses a secondary node hint when %s",
+    async (change) => {
+      const { call, status, stock, client } = secondary(true);
+      if (change === "pending") {
+        Object.assign(stock.devices[0]!, { placementPending: true });
+      }
+      if (change === "relay") {
+        testState.direct = false;
+      }
+      if (change === "revoked") {
+        testState.nodeProfile = "other";
+      }
+      if (change === "unloaded") {
+        testState.loaded = false;
+      }
+      if (change === "missing scope") {
+        client.connect.scopes = ["operator.read"];
+      }
+      const page = (await call({}))[1];
+      expect((await status(page.revision))[1]).not.toHaveProperty("inventoryDeviceId");
+      expect(testState.write).not.toHaveBeenCalled();
+    },
+  );
+
+  it("counts devices, not providers, and refuses a second matching device", async () => {
+    const { call, status, stock, config, target } = secondary(true);
+    Object.assign(stock.providers, { panel: "/plugins/panel" });
+    const other = { ...target };
+    Object.assign(config.plugins.entries, {
+      panel: { enabled: true, config: { devices: [other] } },
+    });
+    Object.assign(stock.devices[0]!, { provider: "panel" });
+    const one = (await call({}))[1];
+    expect((await status(one.revision))[1].inventoryDeviceId).toBe("sample");
+    Object.assign(stock.devices[0]!, { provider: "google-tv" });
+    other.id = "second";
+    stock.devices.push({ ...stock.devices[0]!, id: "second", provider: "panel" });
+    Object.assign(stock.devices[1]!, { additionalProviders: [] });
+    stock.inventoryProfiles[0]!.offeredDeviceIds = ["second"];
+    const two = (await call({}))[1];
+    expect(two.devices).toHaveLength(1);
+    expect(two.offers).toHaveLength(1);
+    expect((await status(two.revision))[1]).not.toHaveProperty("inventoryDeviceId");
+    expect(testState.write).not.toHaveBeenCalled();
+  });
+});
 describe("personal node ownership", () => {
   it.each(["removed", "transferred"] as const)(
     "withdraws an offer after the link is %s",
