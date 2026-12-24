@@ -47,15 +47,26 @@ function inventoryBindings(
   config: OpenClawConfig,
   targets: readonly { id: string; provider: string }[],
 ) {
-  const providers = new Set(targets.map((d) => d.provider));
-  const shared = Array.from(providers, (provider) => {
+  const providers = new Map<string, Set<string | undefined>>();
+  const bindings = targets.map(({ provider, id }) => {
+    const target = targetFor(config, provider, id);
+    const hubId: unknown = target?.hubId;
+    const ids = providers.get(provider) ?? new Set<string | undefined>();
+    ids.add(typeof hubId === "string" && hubId ? hubId : undefined);
+    providers.set(provider, ids);
+    return [provider, id, target];
+  });
+  const shared = Array.from(providers, ([provider, ids]) => {
     const { devices: _devices, ...settings } = config.plugins?.entries?.[provider]?.config ?? {};
+    if (Array.isArray(settings.hubs) && !ids.has(undefined)) {
+      const selected = settings.hubs.filter((hub) => ids.has(hub?.id));
+      if (new Set(selected.map((hub) => hub.id)).size === ids.size) {
+        settings.hubs = selected;
+      }
+    }
     return settings;
   });
-  return [
-    shared,
-    targets.map(({ provider, id }) => [provider, id, targetFor(config, provider, id)]),
-  ];
+  return [shared, bindings];
 }
 
 // A reload can briefly expose the defaulted runtime followed by the same raw

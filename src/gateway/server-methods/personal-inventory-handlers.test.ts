@@ -536,6 +536,86 @@ it("does not invalidate the current offer for a change to an unrelated sibling t
   ).toBe(true);
 });
 
+describe("personal inventory revisions across hubs", () => {
+  function withHubs() {
+    const state = setup(true);
+    const entries = state.config.plugins.entries;
+    const management = entries["device-management"].config;
+    Object.assign(management, { sites: [{ id: "home", name: "Home" }] });
+    management.inventoryProfiles[0]!.siteIds = ["home"];
+    Object.assign(management.devices[0]!, { siteId: "home" });
+    Object.assign(entries.screen.config.devices[0]!, { hubId: "first" });
+    const first = { id: "first", siteId: "home", endpoint: "private-first" };
+    const other = { id: "second", siteId: "away", endpoint: "private-second" };
+    Object.assign(entries.screen.config, { hubs: [first, other] });
+    return { ...state, first, other, management };
+  }
+
+  it("keeps an offer valid when another site's hub changes during review", async () => {
+    const { call, other } = withHubs();
+    const [, page] = await call({});
+    expect(page.offers).toHaveLength(1);
+    other.endpoint = "private-replacement";
+    expect((await call({}))[1]).toEqual(page);
+    expect(JSON.stringify(page)).not.toContain("private");
+    const accept = { action: "device.accept", deviceId: "sample", revision: page.revision };
+    expect((await call(accept, updatePersonalInventory))[0]).toBe(true);
+    expect((await call({}))[1].devices).toHaveLength(1);
+  });
+
+  it("protects the enrolled device's hub even with another hub on the same site", async () => {
+    const { call, first, other, management } = withHubs();
+    management.inventoryProfiles[0]!.deviceIds = ["sample"];
+    other.siteId = "home";
+    const [, page] = await call({});
+    expect(page.devices).toHaveLength(1);
+    other.endpoint = "private-replacement";
+    expect((await call({}))[1]).toEqual(page);
+    first.endpoint = "changed";
+    expect((await call({}))[1].revision).not.toBe(page.revision);
+  });
+
+  it("binds every referenced hub and shared settings across offers and enrolled devices", async () => {
+    const { call, config, first, other, management } = withHubs();
+    other.siteId = "home";
+    management.inventoryProfiles[0]!.deviceIds = ["owned"];
+    management.devices.push({ ...management.devices[0]!, id: "owned" });
+    const settings = config.plugins.entries.screen.config;
+    settings.devices.push(
+      Object.assign({ ...settings.devices[0]!, id: "owned" }, { hubId: other.id }),
+    );
+    const [, page] = await call({});
+    expect(page.devices).toHaveLength(1);
+    expect(page.offers).toHaveLength(1);
+    for (const hub of [first, other]) {
+      const previous = hub.endpoint;
+      hub.endpoint = "replacement";
+      expect((await call({}))[1].revision).not.toBe(page.revision);
+      hub.endpoint = previous;
+    }
+    Object.assign(settings, { timeoutMs: 18000 });
+    expect((await call({}))[1].revision).not.toBe(page.revision);
+  });
+
+  it("checks the selected source hub during the write without binding a sibling hub", async () => {
+    const { call, commit, first, other } = withHubs();
+    const [, page] = await call({});
+    const accept = { action: "device.accept", deviceId: "sample", revision: page.revision };
+    commit.beforeMutate = (draft) => {
+      Object.assign(draft.plugins.entries.screen.config, {
+        hubs: [{ ...first, endpoint: "changed" }, other],
+      });
+    };
+    expect((await call(accept, updatePersonalInventory))[0]).toBe(false);
+    commit.beforeMutate = (draft) => {
+      Object.assign(draft.plugins.entries.screen.config, {
+        hubs: [{ ...other, endpoint: "changed" }, first],
+      });
+    };
+    expect((await call(accept, updatePersonalInventory))[0]).toBe(true);
+  });
+});
+
 it("only offers devices on the bound hub's site and pauses a mismatched inventory row", async () => {
   const { call, config } = setup(true);
   const management = config.plugins.entries["device-management"].config;
