@@ -647,6 +647,101 @@ describe("personal inventory revisions across hubs", () => {
   });
 });
 
+describe("confirmed peer in the personal inventory", () => {
+  const peer = "ab".repeat(32);
+  const distinct = "cd".repeat(32);
+  function catalog() {
+    const state = setup(true);
+    const devices = state.config.plugins.entries.screen.config.devices;
+    Object.assign(devices[0]!, { remotePairing: { peerSha256: peer } });
+    const sibling = {
+      id: "another",
+      host: "private-other",
+      profileId: "foreign",
+      remotePairing: { peerSha256: distinct },
+    };
+    devices.push(sibling);
+    return { ...state, sibling };
+  }
+
+  it("withdraws a conflicting offer and pauses an enrolled entry until the identity is unique", async () => {
+    const { call, config, sibling } = catalog();
+    const first = (await call({}))[1];
+    expect(first.offers).toHaveLength(1);
+    sibling.remotePairing.peerSha256 = "ef".repeat(32);
+    expect((await call({}))[1]).toEqual(first);
+    sibling.remotePairing.peerSha256 = peer;
+    const blocked = (await call({}))[1];
+    expect(blocked.offers).toBeUndefined();
+    expect(blocked.revision).not.toBe(first.revision);
+    config.plugins.entries["device-management"].config.inventoryProfiles[0]!.deviceIds = ["sample"];
+    const paused = (await call({}))[1];
+    expect(paused.devices).toMatchObject([{ id: "sample", placementPending: true }]);
+    for (const hidden of [peer, "private-other", "foreign", "another"]) {
+      expect(JSON.stringify([first, blocked, paused])).not.toContain(hidden);
+    }
+    sibling.remotePairing.peerSha256 = distinct;
+    expect((await call({}))[1].devices[0].placementPending).toBeUndefined();
+  });
+
+  it.each(["active", "draft", "resolved"] as const)(
+    "rejects an alias added in the %s config during approval",
+    async (phase) => {
+      const { call, config, commit } = catalog();
+      const { revision } = (await call({}))[1];
+      function conflict(data: typeof config) {
+        Object.assign(data.plugins.entries.screen.config.devices[1]!, {
+          remotePairing: { peerSha256: peer },
+        });
+        return data;
+      }
+      if (phase === "active") {
+        conflict(config);
+      } else if (phase === "draft") {
+        commit.beforeMutate = conflict;
+      } else {
+        commit.normalize = (data) => conflict(structuredClone(data));
+      }
+      const [accepted] = await call(
+        { action: "device.accept", deviceId: "sample", revision },
+        updatePersonalInventory,
+      );
+      expect(accepted).toBe(false);
+      expect((await call({}))[1].devices).toEqual([]);
+    },
+  );
+
+  it.each([null, {}, { peerSha256: "invalid" }])(
+    "leaves a malformed remote pairing pending",
+    async (remotePairing) => {
+      const { call, config } = catalog();
+      Object.assign(config.plugins.entries.screen.config.devices[0]!, { remotePairing });
+      expect((await call({}))[1].offers).toBeUndefined();
+      config.plugins.entries["device-management"].config.inventoryProfiles[0]!.deviceIds = [
+        "sample",
+      ];
+      expect((await call({}))[1].devices).toMatchObject([{ id: "sample", placementPending: true }]);
+    },
+  );
+
+  it("allows explicit acceptance once the conflicting entry is corrected", async () => {
+    const { call, sibling } = catalog();
+    sibling.remotePairing.peerSha256 = peer;
+    expect((await call({}))[1].offers).toBeUndefined();
+    sibling.remotePairing.peerSha256 = distinct;
+    const { revision } = (await call({}))[1];
+    expect(
+      (
+        await call(
+          { action: "device.accept", deviceId: "sample", revision },
+          updatePersonalInventory,
+        )
+      )[0],
+    ).toBe(true);
+    expect((await call({}))[1].devices).toMatchObject([{ id: "sample" }]);
+  });
+});
+
 it("only offers devices on the bound hub's site and pauses a mismatched inventory row", async () => {
   const { call, config } = setup(true);
   const management = config.plugins.entries["device-management"].config;
@@ -816,6 +911,23 @@ describe("node setup across multiple inventory providers", () => {
       expect((await status(rev))[1]).not.toHaveProperty("inventoryDeviceId");
     }
     expect(testState.write).not.toHaveBeenCalled();
+  });
+
+  it("drops the setup shortcut if a different source loses its unique peer", async () => {
+    const { call, status, config } = secondary(true);
+    const peerSha256 = "ef".repeat(32);
+    const devices = [{ id: "sample", remotePairing: { peerSha256 } }];
+    Object.assign(config.plugins.entries, {
+      "google-tv": { enabled: true, config: { devices } },
+    });
+    const original = (await call({}))[1];
+    expect((await status(original.revision))[1].inventoryDeviceId).toBe("sample");
+    devices.push({ id: "unrelated", remotePairing: { peerSha256 } });
+    const next = (await call({}))[1];
+    expect(next.devices[0].placementPending).toBe(true);
+    for (const revision of [original.revision, next.revision]) {
+      expect((await status(revision))[1]).not.toHaveProperty("inventoryDeviceId");
+    }
   });
 
   it.each(["pending", "relay", "revoked", "unloaded", "missing scope"])(

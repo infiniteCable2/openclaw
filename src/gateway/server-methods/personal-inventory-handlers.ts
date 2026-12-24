@@ -108,10 +108,22 @@ function revisionConfig(
   return { plugins: { entries } };
 }
 
+function matchesUniquePeer(config: OpenClawConfig, provider: string, id: string, peer: unknown) {
+  const rows = config.plugins?.entries?.[provider]?.config?.devices;
+  if (!Array.isArray(rows) || typeof peer !== "string" || !/^[a-f0-9]{64}$/u.test(peer)) {
+    return false;
+  }
+  const matches = rows.filter((row) => row?.id === id || row?.remotePairing?.peerSha256 === peer);
+  return (
+    matches.length === 1 && matches[0]?.id === id && matches[0]?.remotePairing?.peerSha256 === peer
+  );
+}
+
 // A managed location is not authority to redirect a locally bound device.
 // Leave an existing row visible and paused when the binding no longer agrees.
 function providerBinding(
   config: OpenClawConfig,
+  normalized: OpenClawConfig,
   profileId: string,
   device: { provider: string; id: string; siteId?: string },
 ) {
@@ -120,6 +132,15 @@ function providerBinding(
   const target = targets[0];
   if (targets.length > 1 || (target?.profileId !== undefined && target.profileId !== profileId)) {
     return "foreign";
+  }
+  if (target?.remotePairing !== undefined) {
+    const peer: unknown = target.remotePairing?.peerSha256;
+    if (
+      !matchesUniquePeer(config, device.provider, device.id, peer) ||
+      (normalized !== config && !matchesUniquePeer(normalized, device.provider, device.id, peer))
+    ) {
+      return "pending";
+    }
   }
   const reader = target?.stationaryNodeId;
   const site = target?.stationarySiteId;
@@ -329,7 +350,7 @@ async function captureInventory(
             return "foreign";
           }
         }
-        return providerBinding(config, profileId, d);
+        return providerBinding(config, normalized, profileId, d);
       },
     );
   }
