@@ -183,6 +183,7 @@ export function createAdmittedRunOperatorAuthority(
     invocation: source.invocation,
     signal: source.signal,
     retain: source.retain,
+    watchPrivateAudience: source.watchPrivateAudience,
     get modelPolicy() {
       return source.modelPolicy;
     },

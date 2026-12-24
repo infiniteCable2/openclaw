@@ -23,7 +23,7 @@ import {
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
-import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
+import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   claimConversationInputExecution,
@@ -31,6 +31,8 @@ import {
   prepareConversationReplyContext,
 } from "../talk/conversation-input-admission.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { decideTurnGrant } from "./operator-admission.js";
+import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import type { SessionMutationAuthorization } from "./server-methods/types.js";
@@ -220,6 +222,8 @@ it("retains the real Talk principal after normal input release and still observe
     });
     const context = createContext();
     context.getRuntimeConfig = () => cfg;
+    let committed = cfg;
+    context.getCommittedRuntimeConfig = () => committed;
     const client = createOperatorClient({ profileId: profile.id, scopes });
     const source = createGatewayTalkConversationInputSource({
       target: await prepareTalkSessionTarget(cfg, target.sessionKey, "settlement"),
@@ -267,17 +271,36 @@ it("retains the real Talk principal after normal input release and still observe
       } catch (error) {
         normalReleaseFailure = error;
       }
+      const other = ensureProfileForEmail("other-listener@example.test");
+      setUserProfileRole(other.id, "blocked");
+      setDisplayName(profile.id, "Listener");
+      for (const held of completed.retained) {
+        expect(held.signal?.aborted).toBe(false);
+        expect(() => held.audience.assertCurrent()).not.toThrow();
+      }
       // An independent still-live input distinguishes actual profile revocation
       // from the first principal's accidentally latched input-release failure.
       for (const held of active.retained) {
         expect(() => held.audience.assertCurrent()).not.toThrow();
       }
       setUserProfileRole(profile.id, "blocked");
-      for (const held of active.retained) {
+      setUserProfileRole(profile.id, null);
+      for (const held of [...active.retained, ...completed.retained]) {
         expect(held.signal?.aborted).toBe(true);
         expect(() => held.audience.assertCurrent()).toThrow();
       }
       expect(normalReleaseFailure).toBeUndefined();
+      const fresh = await admit("fresh-input");
+      publishOperatorRoleConfigChange(context);
+      for (const held of fresh.retained) {
+        expect(held.signal?.aborted).toBe(false);
+      }
+      committed = { ...cfg, gateway: { roles: { ...cfg.gateway.roles, default: "blocked" } } };
+      publishOperatorRoleConfigChange(context);
+      for (const held of fresh.retained) {
+        expect(held.signal?.aborted).toBe(true);
+        expect(() => held.audience.assertCurrent()).toThrow();
+      }
     } finally {
       await releaseSessionSourceAuthorities(cleanup);
     }
@@ -326,7 +349,8 @@ it.for(["continuous", "reset"] as const)(
         authorizations.defer(() => authorization.release?.());
         startups.push(authorization);
       }
-      let sourceReleased = false;
+      const sourceLifetime = new AbortController();
+      const scopes = ["operator.read", "operator.write", "operator.talk"] as const;
       const source = createGatewayTalkConversationInputSource({
         target: await prepareTalkSessionTarget(cfg, target.sessionKey, "settlement"),
         conversationId: "connected-audio",
@@ -336,18 +360,17 @@ it.for(["continuous", "reset"] as const)(
         captureOperatorAuthority: async (invocation) => ({
           authority: createAdmittedRunOperatorAuthority({
             profileId,
-            scopes: ["operator.read", "operator.write", "operator.talk"],
+            canonicalIdentity: { profileId },
+            scopes,
+            grant: decideTurnGrant(scopes),
             gatewayAccessGrant: null,
             rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents: ["main"] },
-            assertCurrent() {
-              invocation.assertCurrent();
-              if (sourceReleased) {
-                throw new Error("Original Talk operator released");
-              }
-            },
+            signal: invocation.signal
+              ? AbortSignal.any([sourceLifetime.signal, invocation.signal])
+              : sourceLifetime.signal,
           }),
           release() {
-            sourceReleased = true;
+            sourceLifetime.abort(new Error("Original Talk operator released"));
           },
         }),
         authority: { senderIsOwner: false },
@@ -531,7 +554,7 @@ it.for(["continuous", "reset"] as const)(
           input.release?.();
         }
       }
-      expect(sourceReleased).toBe(true);
+      expect(sourceLifetime.signal.aborted).toBe(true);
     });
   },
 );

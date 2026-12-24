@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isNativeAppUiClient } from "../../packages/gateway-protocol/src/client-info.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import {
@@ -20,6 +21,7 @@ import {
   resolveMissingOperatorScope,
   roleScopesAllow,
 } from "../shared/operator-scope-compat.js";
+import { onUserProfilesChanged } from "../state/user-profile-events.js";
 import { prepareUserProfileIdentity } from "../state/user-profile-list.js";
 import type {
   UserChannelAuthorizationReference,
@@ -45,6 +47,7 @@ import {
 } from "./operator-admission.js";
 import { operatorRoleSubject } from "./operator-role-enforcement.js";
 import {
+  onOperatorRolePolicyChanged,
   resolveGatewayOperatorRoleActor,
   resolveOperatorRolePolicyForAssignment,
 } from "./operator-role-policy.js";
@@ -521,10 +524,56 @@ export async function prepareGatewayOperatorRunAuthority(
       invocation: params.invocationAuthority,
       // A paired device's original credential lifetime also fences its private ambient data.
       signal: (() => {
-        const input = params.invocationAuthority?.signal;
-        const device = readGatewayPairedDeviceProfileBinding(client)?.authority.signal;
-        return device && input ? AbortSignal.any([device, input]) : (device ?? input);
+        const inputSignal = params.invocationAuthority?.signal;
+        const deviceSignal = readGatewayPairedDeviceProfileBinding(client)?.authority.signal;
+        return deviceSignal && inputSignal
+          ? AbortSignal.any([deviceSignal, inputSignal])
+          : (deviceSignal ?? inputSignal);
       })(),
+      watchPrivateAudience() {
+        const revoked = new AbortController();
+        const check = () => {
+          if (revoked.signal.aborted) {
+            return;
+          }
+          try {
+            const profile = assertProfileCurrent();
+            if (
+              isGatewayCurrent() &&
+              isDeepStrictEqual(profile, capturedProfile) &&
+              isDeepStrictEqual(
+                sourceRolePolicy(
+                  resolveAdmissionRole(
+                    profile.assignedRole,
+                    profile.githubLogin ?? null,
+                    getConfig(),
+                  ),
+                ),
+                capturedSourcePolicy,
+              )
+            ) {
+              return;
+            }
+          } catch {
+            // A missing or retired profile cannot retain a personal context.
+          }
+          revoked.abort(new Error("Private conversation authority changed"));
+        };
+        const releaseProfile = onUserProfilesChanged(check);
+        const releasePolicy = onOperatorRolePolicyChanged((change) => {
+          if (change.kind === "config" || change.profileId === profileId) {
+            check();
+          }
+        });
+        check();
+        return {
+          signal: revoked.signal,
+          release() {
+            releaseProfile();
+            releasePolicy();
+          },
+        };
+      },
       retain: () => {
         assertCurrent();
         references += 1;

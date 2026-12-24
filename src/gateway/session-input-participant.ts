@@ -101,6 +101,11 @@ export function captureGatewayPrivateConversationAudience(input: {
           retain() {
             check();
             const release = retainOperator();
+            const policy = operatorAuthority.watchPrivateAudience?.();
+            const signal =
+              policy && operatorAuthority.signal
+                ? AbortSignal.any([policy.signal, operatorAuthority.signal])
+                : (policy?.signal ?? operatorAuthority.signal);
             let active = true;
             let released = false;
             // Only native person/policy custody outlives this input. Every idle
@@ -111,20 +116,21 @@ export function captureGatewayPrivateConversationAudience(input: {
                 if (!active) {
                   throw new Error("Retained private audience has been released");
                 }
-                operatorAuthority.signal?.throwIfAborted();
+                signal?.throwIfAborted();
               },
             });
             return [
               Object.freeze({
                 source: input.retentionSource ?? operatorAuthority.source ?? operatorAuthority,
                 audience,
-                signal: operatorAuthority.signal,
+                signal,
                 sourceClosed: input.sourceClosed,
                 release() {
                   if (released) {
                     return;
                   }
                   active = false;
+                  policy?.release();
                   release();
                   released = true;
                 },

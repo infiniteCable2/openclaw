@@ -54,6 +54,8 @@ export type AdmittedRunOperatorAuthority = Readonly<{
   source?: object;
   invocation?: object;
   retain?: () => () => void;
+  /** A private context borrow is revocable independently of the already admitted turn. */
+  watchPrivateAudience?: () => { signal: AbortSignal; release(): void };
   readCurrentRoleFacts?: (this: void) => AdmittedRunOperatorRoleFacts;
   rolePolicy?: Readonly<{
     sessionAccessCap: GatewayOperatorRoleDefinition["sessions"]["others"];
