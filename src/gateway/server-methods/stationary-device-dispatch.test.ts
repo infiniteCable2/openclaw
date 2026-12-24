@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
+import { createOperationalRunInstanceRef } from "../../agents/operational-run-instance.js";
 import { NODE_NETWORK_DEVICE_READ_V2_COMMAND as command } from "../../infra/node-commands.js";
 import { pluginInstanceInvocation } from "../../plugins/plugin-instance-invocation.js";
 import { NodeRegistry } from "../node-registry.js";
@@ -39,7 +40,9 @@ type Scenario =
   | "other-plugin"
   | "no-source"
   | "wrong-serial";
-async function exercise(scenario: Scenario, tv = false) {
+async function exercise(scenario: Scenario, target: "tv" | "station" | "mobile" = "station") {
+  const tv = target === "tv";
+  const mobile = target === "mobile";
   const provider = tv ? "google-tv" : "goe";
   const key = tv ? "c".repeat(64) : deviceKey;
   const grants = { demo: ["read"] };
@@ -53,9 +56,8 @@ async function exercise(scenario: Scenario, tv = false) {
   const binding = {
     id: device.id,
     profileId: "person",
-    ...(!tv && { nodeId: "b".repeat(64) }),
-    stationaryNodeId: nodeId,
-    stationarySiteId: "site",
+    ...(!tv && { nodeId: mobile ? nodeId : "b".repeat(64) }),
+    ...(!mobile && { stationaryNodeId: nodeId, stationarySiteId: "site" }),
     deviceKey: key,
     commands: [command],
   };
@@ -80,17 +82,28 @@ async function exercise(scenario: Scenario, tv = false) {
       {
         connId: connection,
         usesSharedGatewayAuth: false,
+        ...(mobile && {
+          matrixNodeCarrier: {
+            agentId: "demo",
+            accountId: "account",
+            roomId: "!sample:example.invalid",
+            expectedNodeId: nodeId,
+            privateRequester: { profileId: "person", isCurrent: () => true },
+            allowCrossChannelAccess: true,
+            isCurrent: () => true,
+          },
+        }),
         connect: {
           role: "node",
           commands: [command],
-          caps: ["network.transport.v1"],
+          caps: mobile ? [] : ["network.transport.v1"],
           device: { id: nodeId },
           client: {
             id: "node-host",
             mode: "node",
             name: "test-reader",
-            platform: tv ? "linux" : "esp32",
-            deviceFamily: tv ? "Linux" : "network-node",
+            platform: mobile ? "android" : tv ? "linux" : "esp32",
+            deviceFamily: mobile ? "mobile" : tv ? "Linux" : "network-node",
             version: "test",
           },
         },
@@ -151,7 +164,14 @@ async function exercise(scenario: Scenario, tv = false) {
       scopes: ["operator.write"],
       client: { id: "operator-test", mode: "backend", version: "test", platform: "node" },
     },
-    internal: { syntheticClient: true, agentRuntimeIdentity: { agentId: "demo", sessionKey } },
+    internal: {
+      syntheticClient: true,
+      agentRuntimeIdentity: {
+        agentId: "demo",
+        sessionKey,
+        operationalRunInstance: createOperationalRunInstanceRef("demo"),
+      },
+    },
   };
   const context = {
     nodeRegistry: registry,
@@ -204,7 +224,7 @@ it("sends a single addressed status request and returns its response through the
   expect(answer[1]).toMatchObject({ payload: reply });
 });
 it("returns only the power state of an addressed TV", async () => {
-  const { frames, answer } = await exercise("active", true);
+  const { frames, answer } = await exercise("active", "tv");
   expect(answer[0], JSON.stringify(answer[2])).toBe(true);
   expect(frames).toMatchObject([
     {
@@ -221,7 +241,7 @@ for (const tv of [false, true]) {
   it.each(["other-plugin", "no-source", "wrong-serial"] as const)(
     `rejects %s before dispatch to ${provider}`,
     async (scenario) => {
-      const { frames, answer } = await exercise(scenario, tv);
+      const { frames, answer } = await exercise(scenario, tv ? "tv" : "station");
       expect(frames).toHaveLength(0);
       expect(answer[0]).toBe(false);
     },
@@ -235,9 +255,23 @@ for (const tv of [false, true]) {
     "not-ready",
     "withdrawn",
   ] as const)(`does not return data or retry after %s for ${provider}`, async (scenario) => {
-    const { frames, answer } = await exercise(scenario, tv);
+    const { frames, answer } = await exercise(scenario, tv ? "tv" : "station");
     expect(frames).toHaveLength(1);
     expect(answer[0]).toBe(false);
     expect(JSON.stringify(answer)).not.toContain(tv ? "power" : "chargingAllowed");
   });
 }
+
+it.each(["active", "command"] as const)(
+  "checks Matrix charger access through the final result (%s)",
+  async (scenario) => {
+    const { frames, answer } = await exercise(scenario, "mobile");
+    expect(frames, JSON.stringify(answer[2])).toHaveLength(1);
+    expect(answer[0]).toBe(scenario === "active");
+    if (scenario === "active") {
+      expect(answer[1]).toMatchObject({ payload: reply });
+    } else {
+      expect(JSON.stringify(answer)).not.toContain("chargingAllowed");
+    }
+  },
+);

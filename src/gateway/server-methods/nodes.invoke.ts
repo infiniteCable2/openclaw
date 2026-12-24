@@ -604,6 +604,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           wakeDispatchCurrent() &&
           isUploadAllowed() &&
           (!localNetworkInvocation || localNetworkInvocation.isCurrent()) &&
+          (!matrixBinding || commandDecision(nodeSession, context.getRuntimeConfig()).ok) &&
           (!stationaryRead || stationaryCurrent()) &&
           (nodeInvokeStream?.isRuntimeCurrent() ?? true);
         if (rejectDisabledUpload()) {
