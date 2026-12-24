@@ -25,6 +25,7 @@ import {
 import { createPluginNodeInvokeApprovalRuntime } from "./node-invoke-plugin-approval.js";
 import { invokeNodeWithReadinessRetry } from "./node-invoke-readiness.js";
 import type { NodeInvokeResult, NodeSession } from "./node-registry.js";
+import { profileForPersonalNode, readPersonalNodeOwner } from "./personal-node-owner.js";
 import type { GatewayNodeInvokeStream } from "./server-methods/shared-types.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { restrictMatrixNodeCarrierDispatch } from "./server/matrix-node-carrier-authority.js";
@@ -216,6 +217,27 @@ export async function applyPluginNodeInvokePolicy(params: {
   let nodeGateDecisionRecorded = false;
   const standingGrantAuthorization: NodeInvokePlacementGrantAuthorization = {};
   const pluginRecord = registry?.plugins.find((record) => record.id === entry.pluginId);
+  // Bind the owner for the entire call, including policy waits, retries and response delivery.
+  let isOwnerCurrent: (() => boolean) | undefined;
+  if (pluginRecord?.personalInventoryNodeIdentity) {
+    const nodeId = params.nodeSession.nodeId;
+    const profileId = profileForPersonalNode(entry.pluginConfig?.devices, nodeId);
+    const owner = await readPersonalNodeOwner(nodeId);
+    isOwnerCurrent = () => {
+      const current = params.context.getRuntimeConfig().plugins?.entries?.[entry.pluginId];
+      return (
+        profileId !== undefined &&
+        owner.profileId === profileId &&
+        owner.isCurrent() &&
+        current?.enabled !== false &&
+        profileForPersonalNode(current?.config?.devices, nodeId) === profileId
+      );
+    };
+  }
+  const ownerChanged = {
+    code: "PERSONAL_NODE_OWNER_CHANGED",
+    message: "personal node assignment is missing or changed",
+  };
   const policy = entry.policy;
   const isPluginCurrent = () =>
     getActivePluginGatewayNodePolicyRegistry() === registry &&
@@ -316,6 +338,9 @@ export async function applyPluginNodeInvokePolicy(params: {
         message: "private node invocation owner closed before dispatch",
       });
     }
+    if (isOwnerCurrent && !isOwnerCurrent()) {
+      return deny("personal_node_owner_changed", ownerChanged);
+    }
     if (!isPluginCurrent()) {
       return deny("node_plugin_replaced", {
         code: "PLUGIN_POLICY_CHANGED",
@@ -379,6 +404,7 @@ export async function applyPluginNodeInvokePolicy(params: {
         }
         const current =
           isPluginCurrent() &&
+          (isOwnerCurrent?.() ?? true) &&
           params.privateTransport?.isCurrent() !== false &&
           (params.nodeInvokeStream?.isRuntimeCurrent() ?? true) &&
           params.isApprovalAuthorityActive?.() !== false &&
@@ -422,6 +448,9 @@ export async function applyPluginNodeInvokePolicy(params: {
           ...request,
           deadlineAtMs,
         });
+    if (res.ok && isOwnerCurrent && (!isOwnerCurrent() || !isPluginCurrent())) {
+      return deny("personal_node_owner_changed", ownerChanged);
+    }
     if (!res.ok) {
       if (nodeCommandDispatched) {
         recordNodeDecision({
@@ -642,6 +671,10 @@ export async function applyPluginNodeInvokePolicy(params: {
   } finally {
     artifactLifetime = false;
     revokeArtifactDownload?.();
+  }
+  // A policy may process a response asynchronously after the transport returns.
+  if (result.ok && isOwnerCurrent && (!isOwnerCurrent() || !isPluginCurrent())) {
+    result = { ok: false, ...ownerChanged };
   }
   const policyDenied =
     !result.ok && !result.unavailable && !nodeCommandDispatched && !nodeGateDecisionRecorded;

@@ -22,10 +22,10 @@ import {
 import { resolveConfiguredPairingPublicUrl } from "../../pairing/setup-code.js";
 import { VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } from "../../shared/device-bootstrap-profile.js";
 import { roleScopesAllow } from "../../shared/operator-scope-compat.js";
-import { prepareUserChannelIdentityAuthority } from "../../state/user-channel-identity-operations.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { readGatewayPairedDeviceProfileBinding } from "../paired-device-profile.js";
 import { hasPersonalNodeReceipt, rememberPersonalNodeHandoff } from "../personal-node-handoff.js";
+import { readPersonalNodeOwner } from "../personal-node-owner.js";
 import { linkedInventoryDevice } from "./personal-inventory-handlers.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -45,22 +45,6 @@ function isTarget(value: unknown): value is { deviceId: string; publicKey: strin
     Buffer.from(target.publicKey, "base64url").toString("base64url") === target.publicKey &&
     deriveDeviceIdFromPublicKey(target.publicKey) === target.deviceId,
   );
-}
-
-async function readTargetOwner(deviceId: string) {
-  let unlinked: (() => boolean) | undefined;
-  const owner = await prepareUserChannelIdentityAuthority(
-    { channelId: "gateway", accountId: "paired-device", senderId: deviceId },
-    {
-      onUnlinked: (current) => {
-        unlinked = current;
-      },
-    },
-  );
-  return {
-    profileId: owner?.linked.profileId,
-    isCurrent: owner?.isCurrent ?? unlinked ?? (() => false),
-  };
 }
 
 function isStatusRequest(
@@ -135,7 +119,7 @@ export const personalNodeStatus = defineValidatedGatewayHandler(
     if (!binding || !current()) {
       return denied();
     }
-    const owner = await readTargetOwner(deviceId);
+    const owner = await readPersonalNodeOwner(deviceId);
     const assigned = owner.profileId === binding.profileId;
     if (owner.profileId ? !assigned : !hasPersonalNodeReceipt(deviceId, binding.profileId)) {
       return denied();
@@ -204,7 +188,7 @@ export const setupPersonalNode = defineValidatedGatewayHandler(
       respondError(respond, ErrorCodes.FORBIDDEN, "No current personal setup grant");
       return;
     }
-    const owner = await readTargetOwner(params.deviceId);
+    const owner = await readPersonalNodeOwner(params.deviceId);
     const voice = grant?.access === "voice";
     const grantCurrent = () =>
       context.getRuntimeConfig() === config &&

@@ -25,6 +25,7 @@ import {
   MAX_PLUGIN_APPROVAL_TIMEOUT_MS,
   type PluginApprovalRequestPayload,
 } from "../infra/plugin-approvals.js";
+import { getActivePluginGatewayNodePolicyRegistry } from "../plugins/runtime-state.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import {
@@ -49,6 +50,7 @@ import {
   setDangerousDemoCommandRegistry,
 } from "./node-invoke-plugin-policy.test-helpers.js";
 import { listPendingOperatorApprovals } from "./operator-approval-store.js";
+import * as personalOwner from "./personal-node-owner.js";
 import {
   createApprovalClient,
   createApprovalClientLookup,
@@ -108,6 +110,112 @@ describe("applyPluginNodeInvokePolicy", () => {
     await Promise.allSettled(authorityScenario ? [authorityScenario] : []);
     authorityScenario = undefined;
     resetPluginRuntimeStateForTest();
+  });
+
+  describe("direct personal node assignment", () => {
+    function fixture() {
+      const nodeId = createNodeSession().nodeId;
+      const devices = [{ nodeId, profileId: "member" }];
+      const policy = createDemoPolicy((ctx) => ctx.invokeNode());
+      policy.pluginConfig = { devices };
+      setDangerousDemoCommandRegistry([policy]);
+      const plugin = getActivePluginGatewayNodePolicyRegistry()!.plugins[0]!;
+      plugin.personalInventoryNodeIdentity = true;
+      const current = structuredClone(devices);
+      const { context, invoke } = createContext({
+        getRuntimeConfig: () => ({
+          ...nodeCommandsConfig({ allow: [DEMO_COMMAND] }),
+          plugins: {
+            entries: { [DEMO_PLUGIN_ID]: { enabled: true, config: { devices: current } } },
+          },
+        }),
+      });
+      const isCurrent = vi.fn(() => true);
+      const read = vi
+        .spyOn(personalOwner, "readPersonalNodeOwner")
+        .mockResolvedValue({ profileId: "member", isCurrent });
+      onTestFinished(() => {
+        read.mockRestore();
+      });
+      return { context, invoke, isCurrent, read, current, nodeId, plugin, policy };
+    }
+
+    it.each(["recipient", undefined])(
+      "denies a former profile when the node belongs to %s",
+      async (profileId) => {
+        const { context, invoke, isCurrent, read } = fixture();
+        read.mockResolvedValue({ profileId, isCurrent });
+        expect(await invokeDemoPolicy(context)).toMatchObject({
+          ok: false,
+          code: "PERSONAL_NODE_OWNER_CHANGED",
+          details: { nodeCommandDispatched: false },
+        });
+        expect(invoke).not.toHaveBeenCalled();
+      },
+    );
+
+    it("requires a unique current profile before dispatch and retry", async () => {
+      const { context, invoke, current, nodeId, read } = fixture();
+      expect(await invokeDemoPolicy(context)).toMatchObject({ ok: true });
+      expect(read).toHaveBeenCalledWith(nodeId);
+      const allowed = invoke.mock.calls[0]?.[0].isDispatchAuthorized;
+      expect(allowed?.()).toBe(true);
+      current.push({ nodeId, profileId: "other" });
+      expect(allowed?.()).toBe(false);
+      expect(await invokeDemoPolicy(context)).toMatchObject({
+        ok: false,
+        code: "PERSONAL_NODE_OWNER_CHANGED",
+      });
+      current.shift();
+      expect(await invokeDemoPolicy(context)).toMatchObject({
+        ok: false,
+        code: "PERSONAL_NODE_OWNER_CHANGED",
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+    });
+
+    it("discards a late reply if the personal assignment expires in flight", async () => {
+      const { context, invoke, isCurrent } = fixture();
+      invoke.mockImplementationOnce(async (params) => {
+        expect(params.isDispatchAuthorized?.()).toBe(true);
+        params.onDispatchReady?.("invoke-1");
+        isCurrent.mockReturnValue(false);
+        expect(params.isDispatchAuthorized?.()).toBe(false);
+        return { ok: true, payload: { value: 1 }, payloadJSON: null, error: null };
+      });
+      const result = await invokeDemoPolicy(context);
+      expect(result).toMatchObject({
+        ok: false,
+        code: "PERSONAL_NODE_OWNER_CHANGED",
+        details: { nodeCommandDispatched: true },
+      });
+      expect(result).not.toHaveProperty("payload");
+    });
+
+    it("rechecks the assignment when a policy finishes processing the reply", async () => {
+      const { context, policy, isCurrent, invoke } = fixture();
+      policy.policy.handle = async (ctx) => {
+        const result = await ctx.invokeNode();
+        expect(result.ok).toBe(true);
+        isCurrent.mockReturnValue(false);
+        return result;
+      };
+      const result = await invokeDemoPolicy(context);
+      expect(invoke).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({
+        ok: false,
+        code: "PERSONAL_NODE_OWNER_CHANGED",
+        details: { nodeCommandDispatched: true },
+      });
+      expect(result).not.toHaveProperty("payload");
+    });
+
+    it("does not require personal ownership of a transport to a separate device", async () => {
+      const { context, plugin, read } = fixture();
+      delete plugin.personalInventoryNodeIdentity;
+      expect(await invokeDemoPolicy(context)).toMatchObject({ ok: true });
+      expect(read).not.toHaveBeenCalled();
+    });
   });
 
   it("uses only the admitted runtime to link a node approval to the call", async (testContext) => {
