@@ -151,7 +151,7 @@ export function normalizeManifestSetup(value: unknown): PluginManifestSetup | un
   // Absence preserves providers without this contract. A malformed declaration
   // must not silently disable the uniqueness check for an existing inventory.
   const fields = value.personalInventoryUniqueBy;
-  const personalInventoryUniqueBy =
+  let personalInventoryUniqueBy =
     !personalInventoryKinds || fields === undefined
       ? undefined
       : Array.isArray(fields) &&
@@ -163,6 +163,25 @@ export function normalizeManifestSetup(value: unknown): PluginManifestSetup | un
           new Set(fields).size === fields.length
         ? [...fields]
         : [];
+  let personalInventoryHubKey: PluginManifestSetup["personalInventoryHubKey"];
+  const hubKey = value.personalInventoryHubKey;
+  if (personalInventoryKinds && hubKey !== undefined) {
+    if (
+      personalInventoryUniqueBy?.length &&
+      isRecord(hubKey) &&
+      Object.keys(hubKey).length > 0 &&
+      Object.keys(hubKey).length <= 8 &&
+      Object.entries(hubKey).every(
+        ([field, type]) =>
+          /^[a-z][a-zA-Z0-9_]{0,63}$/u.test(field) &&
+          (type === "origin" || type === "string" || type === "integer"),
+      )
+    ) {
+      personalInventoryHubKey = { ...hubKey } as PluginManifestSetup["personalInventoryHubKey"];
+    } else {
+      personalInventoryUniqueBy = [];
+    }
+  }
   const nativeSessionCatalog = isRecord(value.nativeSessionCatalog)
     ? omitUndefinedFields({
         label: normalizeOptionalString(value.nativeSessionCatalog.label) ?? "",
@@ -217,6 +236,7 @@ export function normalizeManifestSetup(value: unknown): PluginManifestSetup | un
     configMigrations: normalizeOptionalTrimmedStringList(value.configMigrations),
     personalInventoryKinds,
     personalInventoryUniqueBy,
+    personalInventoryHubKey,
     personalInventoryNodeIdentity:
       personalInventoryKinds && value.personalInventoryNodeIdentity === true
         ? (true as const)

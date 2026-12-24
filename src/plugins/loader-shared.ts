@@ -180,6 +180,7 @@ function createManifestPluginRecord(params: {
     ...manifestRecord,
     personalInventoryKinds: manifestRecord.setup?.personalInventoryKinds,
     personalInventoryUniqueBy: manifestRecord.setup?.personalInventoryUniqueBy,
+    personalInventoryHubKey: manifestRecord.setup?.personalInventoryHubKey,
     personalInventoryNodeIdentity: manifestRecord.setup?.personalInventoryNodeIdentity,
     nativeSessionCatalog:
       manifestRecord.setup?.nativeSessionCatalog ??

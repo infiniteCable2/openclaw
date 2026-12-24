@@ -198,6 +198,8 @@ export type PluginManifestSetup = {
   personalInventoryKinds?: string[];
   /** Independent, non-secret device fields unique within each provider hub. */
   personalInventoryUniqueBy?: string[];
+  /** One composite endpoint key for distinct, explicitly configured hubs. */
+  personalInventoryHubKey?: Readonly<Record<string, "origin" | "string" | "integer">>;
   /** Each inventory target is the paired node itself, never a device reached through it. */
   personalInventoryNodeIdentity?: true;
   providers?: PluginManifestSetupProvider[];

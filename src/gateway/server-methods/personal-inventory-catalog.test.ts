@@ -213,3 +213,40 @@ it("passes unique inventory fields from the manifest to the active plugin record
     expect(load(bad)).toEqual([]);
   }
 });
+
+it("keeps hub endpoint types on the provider and fails closed on malformed declarations", () => {
+  const load = (key: unknown, fields: unknown) =>
+    createPluginRecord({
+      id: "bridge",
+      source: "/plugins/bridge/index.js",
+      origin: "config",
+      configSchema: true,
+      enabled: true,
+      ...normalizeManifestSetup({
+        personalInventoryKinds: ["light"],
+        personalInventoryUniqueBy: fields,
+        personalInventoryHubKey: key,
+      }),
+    });
+  const key = { port: "integer", baseTopic: "string" };
+  expect(load(key, ["uid"]).personalInventoryHubKey).toEqual(key);
+  expect(load({ baseUrl: "origin" }, ["uid"]).personalInventoryHubKey).toEqual({
+    baseUrl: "origin",
+  });
+  expect(load(undefined, ["uid"]).personalInventoryHubKey).toBeUndefined();
+  expect(load(key, undefined).personalInventoryUniqueBy).toEqual([]);
+  for (const bad of [
+    false,
+    null,
+    [],
+    {},
+    ["port"],
+    { port: "int" },
+    { "hub.id": "string" },
+    Object.fromEntries(Array.from({ length: 9 }, (_, i) => ["f" + i, "string"])),
+  ]) {
+    const record = load(bad, ["uid"]);
+    expect(record.personalInventoryHubKey).toBeUndefined();
+    expect(record.personalInventoryUniqueBy).toEqual([]);
+  }
+});

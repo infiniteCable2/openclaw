@@ -12,6 +12,7 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 const testState = vi.hoisted(() => ({
   loaded: true,
   direct: false,
+  hubKey: undefined as Record<string, string> | undefined,
   nodeProfile: "p",
   membership: vi.fn(),
   assigned: true,
@@ -66,6 +67,7 @@ vi.mock("../../plugins/runtime.js", () => ({
         },
         personalInventoryNodeIdentity: testState.direct,
         personalInventoryUniqueBy: ["serial", "endpoint"],
+        personalInventoryHubKey: testState.hubKey,
         personalInventoryKinds: ["television"],
       },
     ],
@@ -2018,4 +2020,71 @@ describe("provider identity keys", () => {
     Object.assign(other, { hubId: "north" });
     expect((await call({}))[1].offers).toBeUndefined();
   });
+
+  it.each([
+    {
+      key: { baseUrl: "origin" },
+      first: { baseUrl: "http://fritz.box" },
+      alias: { baseUrl: "http://FRITZ.BOX:80/" },
+      other: { baseUrl: "http://fritz.box:81" },
+    },
+    {
+      key: { port: "integer", baseTopic: "string" },
+      first: { port: 1883, baseTopic: "north" },
+      alias: { port: 1883, baseTopic: "north" },
+      other: { port: 1883, baseTopic: "south" },
+    },
+  ])(
+    "detects duplicate hub endpoint $key across hidden hubs",
+    async ({ key, first, alias, other }) => {
+      const { call, config, commit } = catalog();
+      testState.hubKey = Object.fromEntries(Object.entries(key));
+      try {
+        const screen = config.plugins.entries.screen.config;
+        const peer = { id: "away", siteId: "away", username: "private-other", ...other };
+        Object.assign(screen, { hubs: [{ id: "north", siteId: "home", ...first }, peer] });
+        Object.assign(screen.devices[0]!, { hubId: "north" });
+        Object.assign(screen.devices[1]!, { hubId: "away" });
+        const managed = config.plugins.entries["device-management"].config;
+        Object.assign(managed.devices[0]!, { siteId: "home" });
+        Object.assign(managed, { sites: [{ id: "home", name: "Home" }] });
+        managed.inventoryProfiles[0]!.siteIds = ["home"];
+        const before = (await call({}))[1];
+        expect(before.offers).toHaveLength(1);
+        commit.normalize = (data) => {
+          const result = structuredClone(data);
+          Object.assign(result.plugins.entries.screen.config, {
+            hubs: [
+              { id: "north", siteId: "home", ...first },
+              { ...peer, ...alias },
+            ],
+          });
+          return result;
+        };
+        expect(
+          (
+            await call(
+              { action: "device.accept", deviceId: "sample", revision: before.revision },
+              updatePersonalInventory,
+            )
+          )[0],
+        ).toBe(false);
+        expect((await call({}))[1]).toEqual(before);
+        Object.assign(peer, alias);
+        const blocked = (await call({}))[1];
+        expect(blocked.offers).toBeUndefined();
+        expect(blocked.revision).not.toBe(before.revision);
+        managed.inventoryProfiles[0]!.deviceIds = ["sample"];
+        const paused = (await call({}))[1];
+        expect(paused.devices).toMatchObject([{ id: "sample", placementPending: true }]);
+        expect(JSON.stringify([blocked, paused])).not.toMatch(
+          /private-other|fritz\.box|"port":1883/,
+        );
+        Object.assign(peer, other);
+        expect((await call({}))[1].devices[0].placementPending).toBeUndefined();
+      } finally {
+        testState.hubKey = undefined;
+      }
+    },
+  );
 });

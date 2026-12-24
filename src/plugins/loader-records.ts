@@ -36,6 +36,7 @@ export function createPluginRecord(params: {
   generationOverlap?: boolean;
   personalInventoryKinds?: PluginRecord["personalInventoryKinds"];
   personalInventoryUniqueBy?: PluginRecord["personalInventoryUniqueBy"];
+  personalInventoryHubKey?: PluginRecord["personalInventoryHubKey"];
   personalInventoryNodeIdentity?: PluginRecord["personalInventoryNodeIdentity"];
   nativeSessionCatalog?: PluginRecord["nativeSessionCatalog"];
   manifestModelDefaults?: PluginRecord["manifestModelDefaults"];
@@ -78,6 +79,11 @@ export function createPluginRecord(params: {
       : {}),
     ...(params.personalInventoryUniqueBy && params.personalInventoryKinds?.length
       ? { personalInventoryUniqueBy: params.personalInventoryUniqueBy }
+      : {}),
+    ...(params.personalInventoryHubKey &&
+    params.personalInventoryUniqueBy?.length &&
+    params.personalInventoryKinds?.length
+      ? { personalInventoryHubKey: params.personalInventoryHubKey }
       : {}),
     ...(params.personalInventoryNodeIdentity && params.personalInventoryKinds?.length
       ? { personalInventoryNodeIdentity: true as const }

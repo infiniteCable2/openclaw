@@ -119,20 +119,97 @@ function matchesUniquePeer(config: OpenClawConfig, provider: string, id: string,
   );
 }
 
+type HubKey = NonNullable<PluginRecord["personalInventoryHubKey"]>;
+type InventoryKeys = Pick<PluginRecord, "personalInventoryUniqueBy" | "personalInventoryHubKey">;
+
+// Compare the declared connection, not the hub name, site or account.
+// Never resolve names or contact a device while checking the inventory.
+function hubEndpoint(hub: unknown, key: HubKey): string | undefined {
+  if (!hub || typeof hub !== "object" || Array.isArray(hub)) {
+    return undefined;
+  }
+  const parts: (string | number)[] = [];
+  for (const [field, type] of Object.entries(key)) {
+    if (!Object.hasOwn(hub, field)) {
+      return undefined;
+    }
+    const value = (hub as Record<string, unknown>)[field];
+    if (type === "integer") {
+      if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+        return undefined;
+      }
+      parts.push(value);
+    } else {
+      if (typeof value !== "string" || !value) {
+        return undefined;
+      }
+      if (type === "origin") {
+        const url = URL.parse(value);
+        if (
+          !url ||
+          !["http:", "https:"].includes(url.protocol) ||
+          url.username ||
+          url.password ||
+          url.search ||
+          url.hash ||
+          url.pathname !== "/"
+        ) {
+          return undefined;
+        }
+        parts.push(url.origin);
+      } else {
+        parts.push(value);
+      }
+    }
+  }
+  return JSON.stringify(parts);
+}
+
+function hasUniqueHub(hubs: unknown, hubId: unknown, key: HubKey): boolean {
+  if (hubs === undefined && hubId === undefined) {
+    return true;
+  }
+  if (!Array.isArray(hubs) || typeof hubId !== "string") {
+    return false;
+  }
+  const matches = hubs.filter((hub) => hub?.id === hubId);
+  if (matches.length !== 1) {
+    return false;
+  }
+  const endpoint = hubEndpoint(matches[0], key);
+  return (
+    endpoint !== undefined && hubs.filter((hub) => hubEndpoint(hub, key) === endpoint).length === 1
+  );
+}
+
 // Check the complete provider list, including devices outside this person's view.
 // A provider may expose several independently unique keys (e.g. serial and address).
 function uniqueProviderTarget(
   config: OpenClawConfig,
   provider: string,
   id: string,
-  fields: readonly string[],
+  keys: InventoryKeys,
 ) {
+  const fields = keys.personalInventoryUniqueBy;
+  if (!fields) {
+    return true;
+  }
   const rows = config.plugins?.entries?.[provider]?.config?.devices;
   if (!fields.length || !Array.isArray(rows)) {
     return false;
   }
   const target = targetFor(config, provider, id);
   if (!target) {
+    return false;
+  }
+  if (
+    keys.personalInventoryHubKey &&
+    !hasUniqueHub(
+      config.plugins?.entries?.[provider]?.config?.hubs,
+      target.hubId,
+      keys.personalInventoryHubKey,
+    )
+  ) {
     return false;
   }
   return fields.every((field) => {
@@ -162,7 +239,7 @@ function providerBinding(
   normalized: OpenClawConfig,
   profileId: string,
   device: { provider: string; id: string; siteId?: string },
-  uniqueBy: readonly string[] | undefined,
+  uniqueBy: InventoryKeys | undefined,
 ) {
   const hubs = config.plugins?.entries?.[device.provider]?.config?.hubs;
   const targets = targetsFor(config, device.provider, device.id);
@@ -303,12 +380,12 @@ async function captureInventory(
   const generation = getActivePluginRegistryVersion();
   const plugins = getActivePluginRegistry()?.plugins ?? [];
   const activeProviders = plugins.filter((p) => p.enabled && p.status === "loaded");
-  const identityKeys = new Map(activeProviders.map((p) => [p.id, p.personalInventoryUniqueBy]));
+  const identityKeys = new Map<string, InventoryKeys>(activeProviders.map((p) => [p.id, p]));
   // A configuration error can itself be caused by duplicate identities. Keep
   // enrolled rows paused until an active provider can verify them again.
   for (const plugin of plugins) {
     if (plugin.personalInventoryUniqueBy && !identityKeys.has(plugin.id)) {
-      identityKeys.set(plugin.id, []);
+      identityKeys.set(plugin.id, { personalInventoryUniqueBy: [] });
     }
   }
   const nodeProviders = new Set(

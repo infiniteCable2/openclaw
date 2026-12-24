@@ -39,6 +39,7 @@ import type {
   PluginManifestDashboardActionVerb,
   PluginManifestDashboardDataBinding,
   PluginManifestMcpServer,
+  PluginManifestSetup,
 } from "./manifest-types.js";
 import type { PluginInstanceExecution } from "./plugin-instance.types.js";
 import type { PluginKind } from "./plugin-kind.types.js";
@@ -180,6 +181,7 @@ export type PluginRecord = {
   generationOverlap?: boolean;
   personalInventoryKinds?: readonly string[];
   personalInventoryUniqueBy?: readonly string[];
+  personalInventoryHubKey?: PluginManifestSetup["personalInventoryHubKey"];
   personalInventoryNodeIdentity?: true;
   nativeSessionCatalog?: PluginManifestNativeSessionCatalogSetup;
   manifestModelDefaults?: PluginManifestRecord["manifestModelDefaults"];
