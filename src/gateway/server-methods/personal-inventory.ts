@@ -115,13 +115,16 @@ export function personalInventory(
   const visibleRooms = rooms.filter((r) => visible(r.siteId));
   const siteExists = (key: string) => visibleSites.some((s) => s.id === key);
   requireState(visibleRooms.every((r) => siteExists(r.siteId)));
-  requireState(
-    visibleDevices.every(
-      (d) =>
-        (!d.siteId || siteExists(d.siteId)) &&
-        (!d.roomId || visibleRooms.some((r) => r.id === d.roomId && r.siteId === d.siteId)),
-    ),
-  );
+  const roomsById = new Map(visibleRooms.map((r) => [r.id, r]));
+  const hasVisiblePlacement = (d: z.infer<typeof device>) =>
+    (!d.siteId || siteExists(d.siteId)) &&
+    (!d.roomId || (d.siteId !== undefined && roomsById.get(d.roomId)?.siteId === d.siteId));
+  requireState(visibleDevices.every(hasVisiblePlacement));
+  const canOfferPlacement = (d: z.infer<typeof device>) =>
+    hasVisiblePlacement(d) &&
+    (d.roomId
+      ? roomsById.get(d.roomId)?.name === d.room
+      : d.room === undefined || Boolean(d.siteId && d.room.trim()));
   // An offer can only expose an explicitly selected, already authorized device.
   // Never infer that two profiles sharing the same agent share every device.
   const offers =
@@ -133,7 +136,7 @@ export function personalInventory(
               !owner.deviceIds.includes(d.id) &&
               owner.offeredDeviceIds?.includes(d.id) &&
               eligible(d) &&
-              (!d.siteId || siteExists(d.siteId)) &&
+              canOfferPlacement(d) &&
               acceptsProvider(d),
           )
           .map((d) => ({

@@ -91,7 +91,7 @@ function setup(offer = false) {
                 agentId: "one",
                 profileId: "p",
                 manage: true,
-                siteIds: [],
+                siteIds: [] as string[],
                 deviceIds: [] as string[],
                 offeredDeviceIds: offer ? ["sample"] : [],
               },
@@ -900,5 +900,108 @@ describe("site removal with configured device routes", () => {
     });
     expect((await remove())[0]).toBe(true);
     expect((await call({}))[1].sites).toHaveLength(0);
+  });
+});
+
+describe("room placement on personal offers", () => {
+  function withLocations() {
+    const f = setup(true);
+    const registry = f.config.plugins.entries["device-management"].config;
+    Object.assign(registry, {
+      sites: [
+        { id: "home", name: "Home" },
+        { id: "away", name: "Away" },
+      ],
+      rooms: [
+        { id: "a", siteId: "home", name: "Kitchen" },
+        { id: "b", siteId: "away", name: "Kitchen" },
+      ],
+    });
+    Object.assign(registry.inventoryProfiles[0]!, { siteIds: ["home"] });
+    const accept = (revision: string) =>
+      f.call({ action: "device.accept", deviceId: "sample", revision }, updatePersonalInventory);
+    return { ...f, accept, target: registry.devices[0]! };
+  }
+
+  it.each([
+    { siteId: "home", roomId: "b", room: "Kitchen" },
+    { siteId: "home", roomId: "gone", room: "Kitchen" },
+    { siteId: "home", roomId: "a", room: "Old" },
+    { siteId: "home", roomId: "a" },
+    { room: "Old" },
+    { siteId: "home", room: "   " },
+  ])("excludes an inconsistent placement %j before acceptance", async (placement) => {
+    const { call, target, accept } = withLocations();
+    Object.assign(target, placement);
+    const [, initial] = await call({});
+    const [saved] = await accept(initial.revision);
+    const [readable, next] = await call({});
+    expect(initial.offers).toBeUndefined();
+    expect(saved).toBe(false);
+    expect(readable).toBe(true);
+    expect(next.devices).toHaveLength(0);
+  });
+
+  it.each([
+    { siteId: "home", roomId: "a", room: "Kitchen" },
+    { siteId: "home", room: "Legacy" },
+    {},
+  ])("can reopen an accepted device with placement %j", async (placement) => {
+    const { call, target, accept } = withLocations();
+    Object.assign(target, placement);
+    const [, initial] = await call({});
+    expect(initial.offers).toHaveLength(1);
+    const [saved] = await accept(initial.revision);
+    expect(saved).toBe(true);
+    const [ok, next] = await call({});
+    expect(ok).toBe(true);
+    expect(next.devices).toMatchObject([{ id: "sample", ...placement }]);
+  });
+
+  it("rechecks the room in the write draft even if the public offer did not change", async () => {
+    const { call, target, commit, accept } = withLocations();
+    Object.assign(target, { siteId: "home", roomId: "a", room: "Kitchen" });
+    const [, first] = await call({});
+    commit.beforeMutate = (draft) => {
+      Object.assign(draft.plugins.entries["device-management"].config.devices[0]!, { roomId: "b" });
+    };
+    const [saved] = await accept(first.revision);
+    expect(saved).toBe(false);
+    expect((await call({}))[1]).toEqual(first);
+  });
+
+  it("keeps a second profile's placement boundaries when a shared device is moved", async () => {
+    const { call, config, target } = withLocations();
+    const registry = config.plugins.entries["device-management"].config;
+    const owner = registry.inventoryProfiles[0]!;
+    Object.assign(owner, {
+      siteIds: ["home", "away"],
+      deviceIds: ["sample"],
+      offeredDeviceIds: [],
+    });
+    registry.inventoryProfiles.push({
+      ...owner,
+      profileId: "other",
+      manage: false,
+      siteIds: ["home"],
+    });
+    Reflect.deleteProperty(config.plugins.entries.screen.config.devices[0]!, "profileId");
+    Object.assign(target, { siteId: "home", roomId: "a", room: "Kitchen" });
+    const [, first] = await call({});
+    expect(first.devices).toHaveLength(1);
+    const move = { action: "device.move", deviceId: "sample", revision: first.revision };
+    const [saved, , error] = await call(
+      { ...move, siteId: "away", roomId: "b" },
+      updatePersonalInventory,
+    );
+    expect(saved).toBe(false);
+    expect(error.code).toBe("FORBIDDEN");
+    expect((await call({ ...move, siteId: "home" }, updatePersonalInventory))[0]).toBe(true);
+    testState.profile = "other";
+    const [, other] = await call({});
+    expect(other.devices).toMatchObject([{ id: "sample", siteId: "home", editable: false }]);
+    expect(other.devices[0].roomId).toBeUndefined();
+    expect(other.sites).toHaveLength(1);
+    expect(other.rooms).toHaveLength(1);
   });
 });
