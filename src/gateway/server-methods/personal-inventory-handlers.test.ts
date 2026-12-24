@@ -4,6 +4,7 @@ import {
   getRuntimeConfigWriteApplication,
   type RuntimeConfigWriteApplicationClaim,
 } from "../../config/runtime-write-application.js";
+import { rememberPersonalNodeHandoff } from "../personal-node-handoff.js";
 import { listPersonalInventory, updatePersonalInventory } from "./personal-inventory-handlers.js";
 import { personalInventory } from "./personal-inventory.js";
 import { personalNodeStatus } from "./personal-node-setup.js";
@@ -15,6 +16,8 @@ const testState = vi.hoisted(() => ({
   membership: vi.fn(),
   assigned: true,
   paired: true,
+  beforePairRead: vi.fn(),
+  beforeOwnerRead: vi.fn(),
   voiceDevice: undefined as object | undefined,
   voicePolicy: vi.fn(),
   authority: true,
@@ -86,8 +89,10 @@ vi.mock("./session-mutation-guards.js", () => ({
   readGatewayRequestMutationAuthority: () => ({ assertCurrent: testState.assertCurrent }),
 }));
 vi.mock("../../infra/device-pairing-store-readonly.js", () => ({
-  readCurrentPairedDevice: async (_id: string, read: (device: unknown) => void) =>
-    read(testState.paired ? (testState.voiceDevice ?? {}) : undefined),
+  readCurrentPairedDevice: async (_id: string, read: (device: unknown) => void) => {
+    await testState.beforePairRead();
+    return read(testState.paired ? (testState.voiceDevice ?? {}) : undefined);
+  },
 }));
 vi.mock("../../infra/device-pairing.js", () => ({
   resolveNodePairingState: (device: unknown) =>
@@ -100,6 +105,7 @@ vi.mock("../../state/user-channel-identity-operations.js", () => ({
     _: unknown,
     { onUnlinked }: { onUnlinked: (current: () => boolean) => void },
   ) => {
+    await testState.beforeOwnerRead();
     if (testState.assigned) {
       return { linked: { profileId: "p" }, isCurrent: () => testState.authority };
     }
@@ -107,7 +113,6 @@ vi.mock("../../state/user-channel-identity-operations.js", () => ({
     return undefined;
   },
 }));
-vi.mock("../personal-node-handoff.js", () => ({ hasPersonalNodeReceipt: () => true }));
 function setup(offer = false) {
   let config = {
     plugins: {
@@ -209,6 +214,8 @@ beforeEach(() => {
     };
   });
   testState.paired = true;
+  testState.beforePairRead.mockReset();
+  testState.beforeOwnerRead.mockReset();
   testState.voiceDevice = undefined;
   testState.voicePolicy.mockReset();
   testState.assigned = true;
@@ -728,6 +735,57 @@ function nodeFixture() {
     );
   return { ...f, target, stock: management.config, status };
 }
+function recordHandoff(id: string, profileId = "p") {
+  rememberPersonalNodeHandoff({
+    setupId: "personal-node:" + id,
+    deviceId: pairedId,
+    profileId,
+    expiresAtMs: Date.now() + 120_000,
+    isCurrent: () => true,
+  });
+}
+
+describe("personal node status publication", () => {
+  it("does not use a later setup while resolving the current owner", async () => {
+    const { status } = nodeFixture();
+    testState.assigned = false;
+    recordHandoff("start");
+    testState.beforeOwnerRead.mockImplementationOnce(() => recordHandoff("later"));
+    expect((await status())[0]).toBe(false);
+    expect((await status())[0]).toBe(true);
+  });
+
+  it.each(["expired", "different profile", "same profile"])(
+    "withholds an unlinked status when the receipt changes during the read (%s)",
+    async (change) => {
+      const { status } = nodeFixture();
+      testState.assigned = false;
+      const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+      try {
+        recordHandoff("first");
+        clock.mockReturnValue(600_999);
+        expect((await status())[0]).toBe(true);
+        testState.beforePairRead.mockImplementationOnce(() => {
+          clock.mockReturnValue(601_000);
+          if (change !== "expired") {
+            recordHandoff("next", change === "same profile" ? "p" : "other");
+          }
+        });
+        const [ok, payload, error] = await status();
+        expect(ok).toBe(false);
+        expect(payload).toBeUndefined();
+        expect(error.code).toBe("FORBIDDEN");
+        expect((await status())[0]).toBe(change === "same profile");
+        testState.assigned = true;
+        expect((await status())[1]).toMatchObject({ assigned: true, paired: true });
+        expect(testState.write).not.toHaveBeenCalled();
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+});
+
 describe("node setup across multiple inventory providers", () => {
   function secondary(enrolled: boolean) {
     const f = nodeFixture();
@@ -984,6 +1042,7 @@ it.each([
   const owner = stock.inventoryProfiles[0]!;
   if (reason === "receipt") {
     testState.assigned = false;
+    recordHandoff("receipt");
   }
   if (reason === "unpaired") {
     testState.paired = false;

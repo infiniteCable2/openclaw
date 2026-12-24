@@ -24,7 +24,10 @@ import { VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE } from "../../shared/device-
 import { roleScopesAllow } from "../../shared/operator-scope-compat.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { readGatewayPairedDeviceProfileBinding } from "../paired-device-profile.js";
-import { hasPersonalNodeReceipt, rememberPersonalNodeHandoff } from "../personal-node-handoff.js";
+import {
+  capturePersonalNodeReceipt,
+  rememberPersonalNodeHandoff,
+} from "../personal-node-handoff.js";
 import { readPersonalNodeOwner } from "../personal-node-owner.js";
 import { prepareLinkedInventoryDevice } from "./personal-inventory-handlers.js";
 import { respondError } from "./response.js";
@@ -119,9 +122,12 @@ export const personalNodeStatus = defineValidatedGatewayHandler(
     if (!binding || !current()) {
       return denied();
     }
+    const receiptIsCurrent = capturePersonalNodeReceipt(deviceId, binding.profileId);
     const owner = await readPersonalNodeOwner(deviceId);
     const assigned = owner.profileId === binding.profileId;
-    if (owner.profileId ? !assigned : !hasPersonalNodeReceipt(deviceId, binding.profileId)) {
+    const canRead = () =>
+      current() && owner.isCurrent() && (owner.profileId ? assigned : receiptIsCurrent());
+    if (!canRead()) {
       return denied();
     }
     const inventory =
@@ -129,7 +135,7 @@ export const personalNodeStatus = defineValidatedGatewayHandler(
         ? await prepareLinkedInventoryDevice({ client, context }, deviceId, inventoryRevision)
         : undefined;
     await readCurrentPairedDevice(deviceId, (device) => {
-      if (!current() || !owner.isCurrent()) {
+      if (!canRead()) {
         return denied();
       }
       const node = resolveNodePairingState(device);

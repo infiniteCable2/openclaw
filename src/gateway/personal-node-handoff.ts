@@ -27,9 +27,13 @@ export function rememberPersonalNodeHandoff(entry: Handoff) {
   }, RECEIPT_TTL_MS).unref();
 }
 
-export function hasPersonalNodeReceipt(deviceId: string, profileId: string) {
+// A later setup, even for the same profile, must not authorize an earlier status read.
+export function capturePersonalNodeReceipt(deviceId: string, profileId: string) {
   const receipt = receipts.get(deviceId);
-  return receipt?.profileId === profileId && Date.now() < receipt.expiresAtMs;
+  return () =>
+    receipt?.profileId === profileId &&
+    receipts.get(deviceId) === receipt &&
+    Date.now() < receipt.expiresAtMs;
 }
 
 export function claimPersonalNodeHandoff(setupId: string | undefined, deviceId: string) {

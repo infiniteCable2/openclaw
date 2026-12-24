@@ -25,10 +25,11 @@ describe("personal node handoff lifetime", () => {
     const gate = await import("./personal-node-handoff.js");
     const entry = setup("late");
     gate.rememberPersonalNodeHandoff(entry);
+    const isCurrent = gate.capturePersonalNodeReceipt(entry.deviceId, entry.profileId);
     vi.setSystemTime(1000 + 599_999);
-    expect(gate.hasPersonalNodeReceipt(entry.deviceId, entry.profileId)).toBe(true);
+    expect(isCurrent()).toBe(true);
     vi.setSystemTime(1000 + 600_000);
-    expect(gate.hasPersonalNodeReceipt(entry.deviceId, entry.profileId)).toBe(false);
+    expect(isCurrent()).toBe(false);
   });
 
   it("keeps a newer receipt when the previous timeout fires", async () => {
@@ -37,10 +38,10 @@ describe("personal node handoff lifetime", () => {
     vi.advanceTimersByTime(180_000);
     gate.rememberPersonalNodeHandoff({ ...setup("second"), profileId: "other" });
     vi.advanceTimersByTime(420_000);
-    expect(gate.hasPersonalNodeReceipt("speaker", "owner")).toBe(false);
-    expect(gate.hasPersonalNodeReceipt("speaker", "other")).toBe(true);
+    expect(gate.capturePersonalNodeReceipt("speaker", "owner")()).toBe(false);
+    expect(gate.capturePersonalNodeReceipt("speaker", "other")()).toBe(true);
     vi.advanceTimersByTime(180_000);
-    expect(gate.hasPersonalNodeReceipt("speaker", "other")).toBe(false);
+    expect(gate.capturePersonalNodeReceipt("speaker", "other")()).toBe(false);
   });
 
   it("loses pending grants and receipts after restart and leaves native non-personal setup alone", async () => {
@@ -49,7 +50,7 @@ describe("personal node handoff lifetime", () => {
     vi.resetModules();
     const restarted = await import("./personal-node-handoff.js");
     expect(restarted.claimPersonalNodeHandoff(entry.setupId, entry.deviceId)).toBeNull();
-    expect(restarted.hasPersonalNodeReceipt(entry.deviceId, entry.profileId)).toBe(false);
+    expect(restarted.capturePersonalNodeReceipt(entry.deviceId, entry.profileId)()).toBe(false);
     expect(restarted.claimPersonalNodeHandoff("other", entry.deviceId)).toBeUndefined();
   });
 
