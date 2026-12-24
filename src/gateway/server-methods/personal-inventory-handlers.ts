@@ -20,8 +20,10 @@ import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../../p
 import { validatePluginSchemaValue } from "../../plugins/schema-validator.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { getOrCreateWeakOwnerMap } from "../../shared/weak-owner-map.js";
+import { prepareUserChannelIdentityMembership } from "../../state/user-channel-identity-operations.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
 import { readGatewayPairedDeviceProfileBinding } from "../paired-device-profile.js";
+import { profileForPersonalNode } from "../personal-node-owner.js";
 import { personalInventory, pageParams, editParams, InventoryError } from "./personal-inventory.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { describeReadPath } from "./stationary-device-read.js";
@@ -218,7 +220,7 @@ const pendingInventoryChanges = new WeakMap<
   Map<string, Promise<RuntimeConfigWriteApplicationStatus>>
 >();
 
-function captureInventory(
+async function captureInventory(
   options: Pick<GatewayRequestHandlerOptions, "context" | "client">,
   write: boolean,
 ) {
@@ -234,13 +236,14 @@ function captureInventory(
     client.connect.scopes.includes("operator.read");
   const generation = getActivePluginRegistryVersion();
   const plugins = getActivePluginRegistry()?.plugins ?? [];
+  const activeProviders = plugins.filter((p) => p.enabled && p.status === "loaded");
   const nodeProviders = new Set(
-    plugins
-      .filter((p) => p.enabled && p.status === "loaded" && p.personalInventoryNodeIdentity === true)
-      .map((p) => p.id),
+    activeProviders.filter((p) => p.personalInventoryNodeIdentity === true).map((p) => p.id),
   );
+  let nodes: Awaited<ReturnType<typeof prepareUserChannelIdentityMembership>> | undefined;
   const assertCurrent = () => {
     if (
+      (nodes && !nodes.isCurrent()) ||
       !binding.isCurrent() ||
       !client?.isDeviceTokenAuth ||
       client.connect.role !== "operator" ||
@@ -256,6 +259,20 @@ function captureInventory(
     }
   };
   assertCurrent();
+  // A direct personal node can be transferred without changing the plugin config.
+  // Shared readers belong to the transport and never select the device owner.
+  if (
+    [...nodeProviders].some((id) => {
+      const devices = original.plugins?.entries?.[id]?.config?.devices;
+      return Array.isArray(devices) && devices.some((d) => d?.profileId === profileId);
+    })
+  ) {
+    nodes = await prepareUserChannelIdentityMembership(profileId, {
+      channelId: "gateway",
+      accountId: "paired-device",
+    });
+    assertCurrent();
+  }
   function open(config: OpenClawConfig, normalized = config) {
     const plugin = config.plugins?.entries?.["device-management"];
     if (!pluginAllowed(config, "device-management") || plugin?.enabled !== true || !plugin.config) {
@@ -296,7 +313,24 @@ function captureInventory(
           .update(stableStringify([generation, active, reviewed]))
           .digest("hex");
       },
-      (d) => providerBinding(config, profileId, d),
+      (d) => {
+        const nodeId: unknown = targetFor(config, d.provider, d.id)?.nodeId;
+        // A missing declaration must not silently turn a direct node into a relay.
+        if (nodeId !== undefined && !activeProviders.some((p) => p.id === d.provider)) {
+          return "foreign";
+        }
+        if (nodeProviders.has(d.provider)) {
+          const devices = config.plugins?.entries?.[d.provider]?.config?.devices;
+          if (
+            typeof nodeId !== "string" ||
+            !nodes?.has(nodeId) ||
+            profileForPersonalNode(devices, nodeId) !== profileId
+          ) {
+            return "foreign";
+          }
+        }
+        return providerBinding(config, profileId, d);
+      },
     );
   }
   function describeStatus(device: { provider: string; kind: string; id: string }, agentId: string) {
@@ -332,13 +366,22 @@ function captureInventory(
 }
 // A matching node is only a navigation hint. Never let a missing inventory
 // or an obsolete revision interfere with the independent pairing status.
-export function linkedInventoryDevice(
+export async function prepareLinkedInventoryDevice(
   options: Pick<GatewayRequestHandlerOptions, "context" | "client">,
   nodeId: string,
   revision: string,
 ) {
   try {
-    return captureInventory(options, false).linkedDevice(nodeId, revision);
+    const access = await captureInventory(options, false);
+    const id = access.linkedDevice(nodeId, revision);
+    return () => {
+      try {
+        access.assertCurrent();
+        return id;
+      } catch {
+        return undefined;
+      }
+    };
   } catch {
     return undefined;
   }
@@ -355,11 +398,11 @@ export const listPersonalInventory = defineValidatedGatewayHandler(
   "device.inventory.list",
   (p): p is z.infer<typeof pageParams> => pageParams.safeParse(p).success,
   async (options) => {
-    let access = captureInventory(options, false);
+    let access = await captureInventory(options, false);
     const pending = pendingInventoryChanges.get(access.original)?.get(access.profileId);
     if (pending) {
       await pending;
-      const refreshed = captureInventory(options, false);
+      const refreshed = await captureInventory(options, false);
       if (refreshed.profileId !== access.profileId) {
         throw new InventoryError("unavailable");
       }
@@ -375,7 +418,7 @@ export const updatePersonalInventory = defineValidatedGatewayHandler(
   "device.inventory.update",
   (p): p is z.infer<typeof editParams> => editParams.safeParse(p).success,
   async (options) => {
-    const access = captureInventory(options, true);
+    const access = await captureInventory(options, true);
     const authority = readGatewayRequestMutationAuthority(options);
     const assertCurrent = () => {
       access.assertCurrent();

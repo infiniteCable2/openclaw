@@ -23,6 +23,7 @@ import {
   changeCanonicalUserChannelIdentity,
   listCanonicalUserChannelIdentities,
   prepareUserChannelIdentityAuthority,
+  prepareUserChannelIdentityMembership,
   prepareUserProfileRoleAuthority,
   prepareUserProfileRolePolicyAuthority,
   prepareUserProfileSelectionAuthority,
@@ -98,6 +99,31 @@ const identity: UserChannelIdentity = {
   accountId: "team-bot",
   senderId: "100000000000000001",
 };
+it("reads only the selected account's senders and invalidates membership on a transfer", async () => {
+  const person = ensureProfileForEmail("first@example.test", options);
+  const other = ensureProfileForEmail("next@example.test", options);
+  const read = (id: string) => prepareUserChannelIdentityMembership(id, identity, options);
+  await changeCanonicalUserChannelIdentity("link", person.id, identity, options);
+  const second = { ...identity, senderId: "second" };
+  await changeCanonicalUserChannelIdentity("link", person.id, second, options);
+  await changeCanonicalUserChannelIdentity(
+    "link",
+    person.id,
+    { ...identity, accountId: "other", senderId: "third" },
+    options,
+  );
+  const members = await read(person.id);
+  expect(members.has(identity.senderId)).toBe(true);
+  expect(members.has(second.senderId)).toBe(true);
+  expect(members.has("third")).toBe(false);
+  expect(members.isCurrent()).toBe(true);
+  await changeCanonicalUserChannelIdentity("unlink", person.id, second, options);
+  expect(members.isCurrent()).toBe(false);
+  await changeCanonicalUserChannelIdentity("link", other.id, second, options);
+  expect((await read(person.id)).has(second.senderId)).toBe(false);
+  expect((await read(other.id)).has(second.senderId)).toBe(true);
+});
+
 it("retains profile observers when a config reload republishes unchanged channel policy", async () => {
   const policyOptions = stateOptions("state/openclaw.sqlite");
   await withEnvAsync({ OPENCLAW_STATE_DIR: dirname(dirname(policyOptions.path)) }, async () => {

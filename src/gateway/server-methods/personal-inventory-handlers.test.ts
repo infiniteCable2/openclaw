@@ -9,7 +9,10 @@ import { personalInventory } from "./personal-inventory.js";
 import { personalNodeStatus } from "./personal-node-setup.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 const testState = vi.hoisted(() => ({
-  direct: true,
+  loaded: true,
+  direct: false,
+  nodeProfile: "p",
+  membership: vi.fn(),
   assigned: true,
   paired: true,
   voiceDevice: undefined as object | undefined,
@@ -41,7 +44,7 @@ vi.mock("../../plugins/runtime.js", () => ({
       })),
       {
         id: "screen",
-        status: "loaded",
+        status: testState.loaded ? "loaded" : "error",
         enabled: true,
         rootDir: "/plugins/screen",
         origin: "workspace",
@@ -83,6 +86,7 @@ vi.mock("../../infra/device-pairing.js", () => ({
   hasEffectivePairedDeviceRole: () => Boolean(testState.voiceDevice),
 }));
 vi.mock("../../state/user-channel-identity-operations.js", () => ({
+  prepareUserChannelIdentityMembership: testState.membership,
   prepareUserChannelIdentityAuthority: async (
     _: unknown,
     { onUnlinked }: { onUnlinked: (current: () => boolean) => void },
@@ -184,7 +188,17 @@ function setup(offer = false) {
 }
 beforeEach(() => {
   testState.projectSource.mockReset();
-  testState.direct = true;
+  testState.loaded = true;
+  testState.direct = false;
+  testState.nodeProfile = "p";
+  testState.membership.mockReset().mockImplementation(async (profile: string) => {
+    const linked = testState.assigned && testState.nodeProfile === profile;
+    return {
+      has: () => linked,
+      isCurrent: () =>
+        testState.authority && linked === (testState.assigned && testState.nodeProfile === profile),
+    };
+  });
   testState.paired = true;
   testState.voiceDevice = undefined;
   testState.voicePolicy.mockReset();
@@ -692,6 +706,7 @@ it("hides enrolled devices and disallows moves when the provider changes private
 
 const pairedId = "a".repeat(64);
 function nodeFixture() {
+  testState.direct = true;
   const f = setup(true);
   const { screen, "device-management": management } = f.config.plugins.entries;
   const target = screen.config.devices[0]!;
@@ -703,6 +718,106 @@ function nodeFixture() {
     );
   return { ...f, target, stock: management.config, status };
 }
+describe("personal node ownership", () => {
+  it.each(["removed", "transferred"] as const)(
+    "withdraws an offer after the link is %s",
+    async (change) => {
+      const { call } = nodeFixture();
+      const [, original] = await call({});
+      expect(original.offers).toHaveLength(1);
+      if (change === "removed") {
+        testState.assigned = false;
+      } else {
+        testState.nodeProfile = "other";
+      }
+      const [ok, current] = await call({});
+      expect(ok).toBe(true);
+      expect(current.offers).toBeUndefined();
+      expect(current.revision).not.toBe(original.revision);
+      for (const revision of [original.revision, current.revision]) {
+        expect(
+          (
+            await call(
+              { revision, action: "device.accept", deviceId: "sample" },
+              updatePersonalInventory,
+            )
+          )[0],
+        ).toBe(false);
+      }
+      testState.assigned = true;
+      testState.nodeProfile = "p";
+      expect((await call({}))[1].offers).toHaveLength(1);
+    },
+  );
+
+  it("hides an enrolled node after transfer and rejects a move", async () => {
+    const { call, stock } = nodeFixture();
+    Object.assign(stock.inventoryProfiles[0]!, { deviceIds: ["sample"], offeredDeviceIds: [] });
+    const [, original] = await call({});
+    expect(original.devices).toHaveLength(1);
+    testState.nodeProfile = "other";
+    const [, page] = await call({});
+    expect(page.devices).toEqual([]);
+    expect(page.revision).not.toBe(original.revision);
+    expect(
+      (
+        await call(
+          { revision: original.revision, action: "device.move", deviceId: "sample" },
+          updatePersonalInventory,
+        )
+      )[0],
+    ).toBe(false);
+    expect(testState.write).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the linked person immediately before committing an acceptance", async () => {
+    const { call, commit } = nodeFixture();
+    const [, page] = await call({});
+    commit.beforeWrite = () => {
+      testState.nodeProfile = "other";
+    };
+    expect(
+      (
+        await call(
+          { revision: page.revision, action: "device.accept", deviceId: "sample" },
+          updatePersonalInventory,
+        )
+      )[0],
+    ).toBe(false);
+    expect(testState.write).toHaveBeenCalledTimes(1);
+    testState.nodeProfile = "p";
+    expect((await call({}))[1].offers).toHaveLength(1);
+  });
+
+  it("does not mistake an unavailable personal provider for a shared reader", async () => {
+    const { call, stock } = nodeFixture();
+    Object.assign(stock.inventoryProfiles[0]!, { deviceIds: ["sample"], offeredDeviceIds: [] });
+    expect((await call({}))[1].devices).toHaveLength(1);
+    testState.loaded = false;
+    expect((await call({}))[1].devices).toEqual([]);
+  });
+
+  it("checks a personal node even when it is a secondary provider", async () => {
+    const { call, stock, config } = nodeFixture();
+    Object.assign(stock.inventoryProfiles[0]!, { deviceIds: ["sample"], offeredDeviceIds: [] });
+    Object.assign(stock.devices[0]!, { provider: "google-tv", additionalProviders: ["screen"] });
+    Object.assign(stock.providers, { "google-tv": "/plugins/google-tv" });
+    Object.assign(config.plugins.entries, {
+      "google-tv": { enabled: true, config: { devices: [{ id: "sample" }] } },
+    });
+    expect((await call({}))[1].devices).toHaveLength(1);
+    testState.nodeProfile = "other";
+    expect((await call({}))[1].devices).toEqual([]);
+  });
+
+  it("leaves a relay independent of the endpoint's owner", async () => {
+    const { call } = nodeFixture();
+    testState.direct = false;
+    testState.nodeProfile = "other";
+    expect((await call({}))[1].offers).toHaveLength(1);
+    expect(testState.membership).not.toHaveBeenCalled();
+  });
+});
 it("checks the speaker's own profile and current agent independently of the phone's scopes", async () => {
   const { status } = nodeFixture();
   const setupVoice = { profileId: "p", agentId: "two", sessionKey: "agent:two:voice:speaker" };
@@ -849,11 +964,12 @@ it("matches a direct offer beyond the first page without publishing the node key
     const id = "extra" + i;
     stock.devices.push({ ...stock.devices[0]!, id, name: "春".repeat(75) });
     owner.deviceIds.push(id);
-    const extra = { ...target, id, nodeId: "b".repeat(64) };
+    const extra = { ...target, id, nodeId: i.toString(16).padStart(64, "0") };
     config.plugins.entries.screen.config.devices.push(extra);
   }
   const first = (await call({}))[1];
   expect(first.nextOffset).toBeGreaterThan(0);
+  expect(testState.membership).toHaveBeenCalledTimes(1);
   expect(first.offers).toBeUndefined();
   expect((await status(first.revision))[1].inventoryDeviceId).toBe("sample");
   expect(testState.write).not.toHaveBeenCalled();

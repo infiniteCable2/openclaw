@@ -87,6 +87,42 @@ export async function listCanonicalUserChannelIdentities(
   return unwrapIdentityResult(reply.result, profileId);
 }
 
+// One profile read for many senders. A link can change without invalidating the
+// profile itself, so retain the authority of each matching channel subject.
+export async function prepareUserChannelIdentityMembership(
+  profileId: string,
+  channel: Pick<UserChannelIdentity, "channelId" | "accountId">,
+  options: IdentityOptions = {},
+) {
+  const { channelId, accountId } = channel;
+  const context = captureAuthorityContext(options);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const read = await captureUserProfileAuthorityRead(context.admission);
+    const links = await listCanonicalUserChannelIdentities(profileId, {
+      path: context.admission.databasePath,
+      env: context.environment,
+    });
+    const senders = new Set<string>();
+    const guards = [read.bind(profileId)];
+    for (const link of links) {
+      const { identity } = link;
+      if (
+        link.profileId === profileId &&
+        identity.channelId === channelId &&
+        identity.accountId === accountId
+      ) {
+        guards.push(read.bind(profileId, userChannelIdentitySubject(identity)));
+        senders.add(identity.senderId);
+      }
+    }
+    const isCurrent = () => guards.every((guard) => guard?.());
+    if (isCurrent()) {
+      return { has: (senderId: string) => senders.has(senderId), isCurrent };
+    }
+  }
+  throw new Error("The profile snapshot could not settle. Retry the channel request");
+}
+
 type IdentityChange =
   UserChannelIdentityWorkerOperations["userProfiles.channelIdentity.change"]["input"];
 
