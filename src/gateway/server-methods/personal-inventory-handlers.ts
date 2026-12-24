@@ -50,13 +50,24 @@ function inventoryBindings(
   targets: readonly { id: string; provider: string }[],
 ) {
   const providers = new Map<string, Set<string | undefined>>();
+  // An offer omits unlisted room names. Bind the original label privately so a
+  // change still expires the confirmation, without including unrelated devices.
+  const devices = config.plugins?.entries?.["device-management"]?.config?.devices;
+  const legacyRooms = new Map<string, string>();
+  if (Array.isArray(devices)) {
+    for (const device of devices) {
+      if (device && !device.roomId && typeof device.room === "string") {
+        legacyRooms.set(device.id, device.room);
+      }
+    }
+  }
   const bindings = targets.map(({ provider, id }) => {
     const target = targetFor(config, provider, id);
     const hubId: unknown = target?.hubId;
     const ids = providers.get(provider) ?? new Set<string | undefined>();
     ids.add(typeof hubId === "string" && hubId ? hubId : undefined);
     providers.set(provider, ids);
-    return [provider, id, target];
+    return [provider, id, target, legacyRooms.get(id)];
   });
   const shared = Array.from(providers, ([provider, ids]) => {
     const { devices: _devices, ...settings } = config.plugins?.entries?.[provider]?.config ?? {};

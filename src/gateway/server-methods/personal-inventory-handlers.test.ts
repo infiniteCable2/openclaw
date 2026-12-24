@@ -1570,6 +1570,48 @@ describe("room placement on personal offers", () => {
     expect(next.devices).toMatchObject([{ id: "sample", ...placement }]);
   });
 
+  it.each(["runtime", "draft"] as const)(
+    "rejects a stale offer when only its private legacy placement changes in the %s",
+    async (change) => {
+      const { call, target, accept, commit } = withLocations();
+      Object.assign(target, { siteId: "home", room: "Legacy A" });
+      const [, first] = await call({});
+      expect(first.offers).toMatchObject([{ id: "sample", siteId: "home" }]);
+      expect(JSON.stringify(first)).not.toContain("Legacy");
+      if (change === "runtime") {
+        Object.assign(target, { room: "Legacy B" });
+      } else {
+        commit.beforeMutate = (draft) => {
+          Object.assign(draft.plugins.entries["device-management"].config.devices[0]!, {
+            room: "Legacy B",
+          });
+        };
+      }
+      expect((await accept(first.revision))[0]).toBe(false);
+      const [, latest] = await call({});
+      expect(latest.devices).toEqual([]);
+      expect(latest.offers).toEqual(first.offers);
+      expect(JSON.stringify(latest)).not.toContain("Legacy");
+      if (change === "runtime") {
+        expect(latest.revision).not.toBe(first.revision);
+        expect((await accept(latest.revision))[0]).toBe(true);
+        expect((await call({}))[1].devices).toMatchObject([{ id: "sample", room: "Legacy B" }]);
+      } else {
+        expect(latest.revision).toBe(first.revision);
+      }
+    },
+  );
+
+  it("ignores a change to the legacy placement of an unlisted device", async () => {
+    const { call, config, target, accept } = withLocations();
+    const other = { ...target, id: "another", room: "Legacy A", siteId: "home" };
+    config.plugins.entries["device-management"].config.devices.push(other);
+    const [, first] = await call({});
+    other.room = "Legacy B";
+    expect((await call({}))[1]).toEqual(first);
+    expect((await accept(first.revision))[0]).toBe(true);
+  });
+
   it("rechecks the room in the write draft even if the public offer did not change", async () => {
     const { call, target, commit, accept } = withLocations();
     Object.assign(target, { siteId: "home", roomId: "a", room: "Kitchen" });
