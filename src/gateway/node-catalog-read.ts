@@ -107,6 +107,10 @@ const preparedCatalogs = new WeakMap<
   }
 >();
 
+function hasClosedTransport({ client }: NodeSession): boolean {
+  return client.invalidated === true || client.connectionSignal?.aborted === true;
+}
+
 export async function readKnownNodeCatalog(
   registry: NodeRegistry,
   view: CatalogView = "nodes",
@@ -118,12 +122,14 @@ export async function readKnownNodeCatalog(
     !prepared ||
     prepared.pairing !== pairing ||
     prepared.revision !== revision ||
-    prepared.connectedNodes.some((node) => node.client.invalidated === true)
+    prepared.connectedNodes.some(hasClosedTransport)
   ) {
     prepared = {
       pairing,
       revision,
-      connectedNodes: registry.listConnectedForPairingStates(pairing.bindings),
+      connectedNodes: registry
+        .listConnectedForPairingStates(pairing.bindings)
+        .filter((node) => !hasClosedTransport(node)),
       views: new Map(),
     };
     preparedCatalogs.set(registry, prepared);

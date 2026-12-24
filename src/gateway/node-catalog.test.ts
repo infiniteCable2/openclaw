@@ -138,6 +138,26 @@ async function publishRunner(
 
 afterEach(() => vi.restoreAllMocks());
 
+it.each(["cold", "cached"])(
+  "stops advertising a closed transport while its last result drains (%s catalog)",
+  async (state) => {
+    const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [{}]);
+    const session = expectDefined(fixture.sessions[0], "live node");
+    const connection = new AbortController();
+    session.client.connectionSignal = connection.signal;
+    if (state === "cached") {
+      expect((await fixture.read()).nodes[0]?.connected).toBe(true);
+    }
+
+    connection.abort();
+    expect(fixture.registry.get(session.nodeId)).toBe(session);
+    const offline = await fixture.read();
+    expect(offline.nodes[0]).toMatchObject({ paired: true, connected: false });
+    expect(offline.connectedNodes).toHaveLength(0);
+    expect(await fixture.read()).toBe(offline);
+  },
+);
+
 it("never projects private worker controls from persisted or pending state", async () => {
   const fixture = createCatalogFixture({
     nodeSurface: nodeSurface({ commands: ["system.run", ...NODE_WORKER_PRIVATE_COMMANDS] }),
