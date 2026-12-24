@@ -121,6 +121,16 @@ export function personalInventory(
     (!d.siteId || siteExists(d.siteId)) &&
     (!d.roomId || (d.siteId !== undefined && roomsById.get(d.roomId)?.siteId === d.siteId));
   requireState(visibleDevices.every(hasVisiblePlacement));
+  const sameName = (a: string, b: string) =>
+    a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
+  // A legacy room label is not an ID. Only echo a name already in this site's visible catalog.
+  const legacyRoomName = (d: z.infer<typeof device>) => {
+    if (d.roomId || !d.room) {
+      return undefined;
+    }
+    const label = d.room;
+    return visibleRooms.find((r) => r.siteId === d.siteId && sameName(r.name, label))?.name;
+  };
   const canOfferPlacement = (d: z.infer<typeof device>) =>
     hasVisiblePlacement(d) &&
     (d.roomId
@@ -147,6 +157,8 @@ export function personalInventory(
             provider: d.provider,
             agentGrants: agentGrants(d),
             siteId: d.siteId,
+            roomId: d.roomId,
+            room: legacyRoomName(d),
           }))
       : [];
   const rows = {
@@ -225,8 +237,6 @@ export function personalInventory(
     // unrelated configuration exactly as supplied by the config owner.
     const original = raw.devices as Record<string, unknown>[];
     const drafts = structuredClone(original);
-    const matches = (a: string, b: string) =>
-      a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
     const demandSite = (siteId: string) => requireState(siteExists(siteId));
     switch (request.action) {
       case "device.accept": {
@@ -236,7 +246,9 @@ export function personalInventory(
         break;
       }
       case "site.create": {
-        requireState(sites.length < 64 && !visibleSites.some((s) => matches(s.name, request.name)));
+        requireState(
+          sites.length < 64 && !visibleSites.some((s) => sameName(s.name, request.name)),
+        );
         const key = randomUUID();
         sites.push({ id: key, name: request.name });
         requireState(owner.siteIds.length < 64);
@@ -248,7 +260,7 @@ export function personalInventory(
         demandSite(request.siteId);
         if (request.action === "site.rename") {
           requireState(
-            !visibleSites.some((s) => s.id !== request.siteId && matches(s.name, request.name)),
+            !visibleSites.some((s) => s.id !== request.siteId && sameName(s.name, request.name)),
           );
           sites.find((s) => s.id === request.siteId)!.name = request.name;
         } else {
@@ -269,7 +281,7 @@ export function personalInventory(
         demandSite(request.siteId);
         requireState(
           rooms.length < 256 &&
-            !rooms.some((r) => r.siteId === request.siteId && matches(r.name, request.name)),
+            !rooms.some((r) => r.siteId === request.siteId && sameName(r.name, request.name)),
         );
         rooms.push({ id: randomUUID(), siteId: request.siteId, name: request.name });
         break;
@@ -280,13 +292,13 @@ export function personalInventory(
         requireState(target);
         const affected = devices.filter((d) => d.roomId === target.id);
         const legacy = devices.some(
-          (d) => !d.roomId && d.siteId === target.siteId && d.room && matches(d.room, target.name),
+          (d) => !d.roomId && d.siteId === target.siteId && d.room && sameName(d.room, target.name),
         );
         requireState(!legacy && affected.every((d) => canRead(d) && d.siteId === target.siteId));
         if (request.action === "room.rename") {
           requireState(
             !rooms.some(
-              (r) => r !== target && r.siteId === target.siteId && matches(r.name, request.name),
+              (r) => r !== target && r.siteId === target.siteId && sameName(r.name, request.name),
             ),
           );
           target.name = request.name;

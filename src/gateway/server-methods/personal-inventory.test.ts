@@ -160,3 +160,65 @@ describe("personal inventory", () => {
     expect(pageParams.safeParse({ offset: 1 }).success).toBe(false);
   });
 });
+
+describe("room placement before accepting an offer", () => {
+  function offered() {
+    const { raw } = fixture();
+    Object.assign(raw.inventoryProfiles[0]!, {
+      deviceIds: [],
+      offeredDeviceIds: ["lamp", "hidden"],
+    });
+    raw.rooms.push(
+      { id: "r2", name: "Office", siteId: "a" },
+      { id: "r3", name: "Private", siteId: "c" },
+    );
+    const lamp = raw.devices[0]!;
+    const open = () =>
+      personalInventory(
+        raw,
+        "p",
+        () => true,
+        () => true,
+      );
+    return { raw, lamp, open };
+  }
+
+  it("binds acceptance to the reviewed room even inside one site", () => {
+    const { lamp, open } = offered();
+    const before = open().page({});
+    Object.assign(lamp, { roomId: "r2", room: "Office" });
+    expect(() =>
+      open().edit({ action: "device.accept", deviceId: "lamp", revision: before.revision }),
+    ).toThrow("changed");
+    const after = open().page({});
+    expect(after).toMatchObject({ offers: [{ id: "lamp", roomId: "r2" }] });
+    expect(JSON.stringify(after)).not.toMatch(/hidden|Secret|Private/);
+    open().edit({ action: "device.accept", deviceId: "lamp", revision: after.revision });
+    expect(open().page({}).devices).toMatchObject([{ id: "lamp", roomId: "r2" }]);
+  });
+
+  it("exposes only the room reference when the room has an id", () => {
+    const { open } = offered();
+    const page = open().page({});
+    expect(page).toMatchObject({ offers: [{ id: "lamp", roomId: "r" }] });
+    expect(JSON.stringify(page)).not.toContain('"room":');
+    expect(() =>
+      open().edit({ action: "room.remove", roomId: "r", revision: page.revision }),
+    ).toThrow();
+  });
+
+  it("uses only a visible room name at the same site for legacy offers", () => {
+    const { lamp, open, raw } = offered();
+    Object.assign(lamp, { roomId: undefined, room: "kitchen" });
+    expect(open().page({})).toMatchObject({ offers: [{ room: "Kitchen" }] });
+    raw.rooms.push({ id: "elsewhere", siteId: "b", name: "Cabin" });
+    for (const text of ["Cabin", "Private", "Unregistered"]) {
+      lamp.room = text;
+      const page = open().page({});
+      expect(page).toMatchObject({ offers: [{ id: "lamp" }] });
+      expect(JSON.stringify(page)).not.toContain('"room":');
+    }
+    raw.inventoryProfiles[0]!.manage = false;
+    expect(open().page({})).not.toHaveProperty("offers");
+  });
+});
