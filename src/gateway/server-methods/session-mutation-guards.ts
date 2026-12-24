@@ -47,14 +47,14 @@ function bindRequestMutationAuthority(
   requestMutationAuthorities.set(options, authority);
 }
 
+function captureAdmittedInputDevice(options: RequestMutationOptions) {
+  return options.req.method === "wake" ? captureDeviceSourceAssertion(options) : undefined;
+}
+
 function captureDeviceSourceAssertion({
-  req,
   signal,
   hasCurrentClientAuthority,
 }: RequestMutationOptions): (() => void) | undefined {
-  if (req.method !== "wake") {
-    return undefined;
-  }
   const sourceCurrent = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
   if (!sourceCurrent) {
     return undefined;
@@ -89,7 +89,7 @@ export function readGatewayRequestMutationAuthority(
     },
   );
   const assertAdmittedInputCurrent =
-    sessionMutationCommitGuard ?? captureDeviceSourceAssertion(options);
+    sessionMutationCommitGuard ?? captureAdmittedInputDevice(options);
   const lifetime = {
     assertPreparationCurrent: assertNotAborted,
     assertCurrent: assertLifetimeCurrent,
@@ -163,7 +163,7 @@ export function bindInProcessRequestMutationAuthority<T extends GatewayRequestOp
     ...(assertSourceCurrent
       ? {
           assertAdmittedInputCurrent: composeSessionSourceAssertion([
-            captureDeviceSourceAssertion(options),
+            captureAdmittedInputDevice(options),
             assertSourceCurrent,
           ]),
         }
@@ -193,6 +193,9 @@ export function bindGatewayRequestHandlerMutationAuthority<T extends GatewayRequ
   const assertCurrent = composeSessionSourceAssertion(
     [
       source.family === "worker" ? source.assertWorkerCurrent : undefined,
+      request.req.method === "talk.client.create" || request.req.method === "talk.session.create"
+        ? captureDeviceSourceAssertion(request)
+        : undefined,
       captureExternalSessionCommitGuard(handler.sessionMutationCommitGuard),
     ],
     (assertSources) => {

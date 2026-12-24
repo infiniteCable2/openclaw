@@ -172,7 +172,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         `This client cannot use the configured realtime browser protocol "${protocol}". Update the client or select gateway-relay for audio.`,
       );
     }
-    const { brain: effectiveBrain } = resolveTalkRealtimeControl(
+    const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
       providerCapabilities,
       "browser-session",
     );
@@ -203,6 +203,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         warn: (message) => context.logGateway.warn(`talk realtime context: ${message}`),
       })) ?? "";
     assertTargetCurrent();
+    requester.assertCurrent();
     if (resolution.provider.createBrowserSession) {
       await restoreTalkSessionTarget(request, target, replacement?.source(target).assertCurrent);
       const preparedContext = await prepareTalkClientContext(request, {
@@ -210,13 +211,13 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         runtimeConfig,
         inputParticipant,
         assertTargetCurrent,
+        controlSource,
         providerCapabilities,
         providerInstructions,
         wantsCameraFrames,
       });
       conversationContext = preparedContext.conversationContext;
-      const { startupEnsuredSessionId, initialItems, controlSource, tools, instructions } =
-        preparedContext;
+      const { startupEnsuredSessionId, initialItems, tools, instructions } = preparedContext;
       const requestedVoiceSessionId = normalizeOptionalString(params.voiceSessionId);
       const ownsProvider =
         wantsGatewayControl || providerCapabilities?.handlesAgentConsult === true;

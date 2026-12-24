@@ -23,6 +23,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
+import { invalidateGatewayDeviceRevocation } from "../../device-revocation.js";
 import { handleGatewayRequest } from "../../server-methods.js";
 import { bindInProcessRequestMutationAuthority } from "../../server-methods/session-mutation-guards.js";
 import type { GatewayRequestContext, GatewayRequestHandlers } from "../../server-methods/types.js";
@@ -733,10 +734,17 @@ it.each(["agent", "hidden", "sandbox"] as const)(
   },
 );
 
-it.each(["none", "agent-consult"] as const)(
-  "launches a direct realtime provider without a consult when the client sends %s",
-  async (brain) => {
-    const provider = { id: "test-voice", capabilities: { supportsToolCalls: false } };
+it.each([
+  { brain: "none", capabilities: { supportsToolCalls: false } },
+  { brain: "agent-consult", capabilities: { supportsToolCalls: false } },
+  {
+    brain: "agent-consult",
+    capabilities: { supportsToolCalls: true, supportsAgentConsult: false },
+  },
+] as const)(
+  "launches a direct realtime provider without a consult for $brain and $capabilities",
+  async ({ brain, capabilities }) => {
+    const provider = { id: "test-voice", capabilities };
     mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValueOnce({
       provider,
       providerConfig: {},
@@ -754,13 +762,20 @@ it.each(["none", "agent-consult"] as const)(
     expect(mocks.createRelay).toHaveBeenCalledWith(
       expect.objectContaining({ provider, controlSource: "none", tools: [] }),
     );
+    expect(mocks.createRelay.mock.calls[0]![0].instructions).not.toContain(
+      "openclaw_agent_consult",
+    );
   },
 );
 
-it.each(["none", "agent-consult"])(
-  "keeps a direct browser voice session agentless when the client requests %s",
-  async (brain) => {
-    const capabilities = { supportsToolCalls: false, supportsAgentConsult: false as const };
+it.each([
+  { brain: "none", supportsToolCalls: false },
+  { brain: "agent-consult", supportsToolCalls: false },
+  { brain: "agent-consult", supportsToolCalls: true },
+] as const)(
+  "keeps a direct browser voice session agentless for $brain with tool support $supportsToolCalls",
+  async ({ brain, supportsToolCalls }) => {
+    const capabilities = { supportsToolCalls, supportsAgentConsult: false as const };
     const directSession = {
       provider: "test-voice",
       transport: "provider-websocket" as const,
@@ -812,6 +827,45 @@ it.each(["none", "agent-consult"])(
     }
   },
 );
+
+it("refuses a revoked speech source before writing its first branch", async () => {
+  config.agents!.entries!.voice = { conversationMode: "branches" };
+  await ensureAgentConversationRoot({ cfg: config, agentId: "voice" });
+  const target = await prepareTalkSessionTarget(
+    config,
+    undefined,
+    "conversation-input",
+    client.connId,
+  );
+  const isConfigured = vi.fn(() => {
+    invalidateGatewayDeviceRevocation(context, "talk-target-device", "operator");
+    return true;
+  });
+  mocks.transcriptionProviders.mockReturnValue([
+    { id: "test-transcription", isConfigured },
+  ] as never);
+  try {
+    const respond = await dispatch("talk.session.create", {
+      mode: "stt-tts",
+      transport: "gateway-relay",
+      brain: "agent-consult",
+    });
+    expect(isConfigured).toHaveBeenCalled();
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({
+        code: "UNAVAILABLE",
+        message: expect.stringContaining(
+          "Operator execution ended. Reconnect to the Gateway, then resend your message.",
+        ),
+      }),
+    );
+    expect(loadSessionEntry({ ...target, sessionKey: target.canonicalKey })).toBeUndefined();
+  } finally {
+    mocks.transcriptionProviders.mockReturnValue([]);
+  }
+});
 
 it("keeps keyless transcription independent of Talk agent selection", async () => {
   delete config.talk;

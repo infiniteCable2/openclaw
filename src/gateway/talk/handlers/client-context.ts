@@ -19,7 +19,7 @@ import type { resolveGatewayInputParticipant } from "../../session-input-partici
 import { formatForLog } from "../../ws-log.js";
 import { prepareTalkProviderConversationContext } from "../conversation-context.js";
 import { createTalkOperatorRunSource } from "../operator-run-source.js";
-import { buildRealtimeInstructions } from "../session-config.js";
+import { buildRealtimeInstructions, type resolveTalkRealtimeControl } from "../session-config.js";
 import { readTalkRealtimeInitialItems } from "../session-history.js";
 import type { PreparedTalkSessionTarget } from "../session-target.types.js";
 
@@ -31,6 +31,7 @@ export async function prepareTalkClientContext(
     runtimeConfig: OpenClawConfig;
     inputParticipant: ReturnType<typeof resolveGatewayInputParticipant>;
     assertTargetCurrent: SessionSourceAssertion;
+    controlSource: ReturnType<typeof resolveTalkRealtimeControl>["controlSource"];
     providerCapabilities: InternalRealtimeVoiceProviderCapabilities | undefined;
     providerInstructions: string;
     wantsCameraFrames: boolean;
@@ -42,6 +43,7 @@ export async function prepareTalkClientContext(
     runtimeConfig,
     inputParticipant,
     assertTargetCurrent,
+    controlSource,
     providerCapabilities,
     providerInstructions,
     wantsCameraFrames,
@@ -61,8 +63,8 @@ export async function prepareTalkClientContext(
       captureOperatorAuthority: createTalkOperatorRunSource({ client, context }),
       participant: inputParticipant,
       agentConsultAvailable:
-        providerCapabilities?.supportsToolCalls !== false ||
-        providerCapabilities?.handlesAgentConsult === true,
+        controlSource !== "none" &&
+        (providerCapabilities?.supportsToolCalls !== false || controlSource === "delegation"),
       ...(resolveAgentConversationMode(runtimeConfig, agentId) === "branches"
         ? {
             prepareTarget: async (
@@ -109,17 +111,15 @@ export async function prepareTalkClientContext(
     const contextualProviderInstructions = providerInstructions + conversationContext.instructions;
     const initialItems = await readTalkRealtimeInitialItems(target, assertTargetCurrent);
     assertTargetCurrent();
-    const controlSource: "delegation" | "transcript" =
-      providerCapabilities?.handlesAgentConsult === true ? "delegation" : "transcript";
     const tools =
-      providerCapabilities?.supportsToolCalls === false
+      controlSource === "none" || providerCapabilities?.supportsToolCalls === false
         ? []
         : [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL];
     if (wantsCameraFrames && tools.length > 0) {
       tools.push(REALTIME_VOICE_DESCRIBE_VIEW_TOOL);
     }
     const instructions =
-      controlSource === "delegation"
+      controlSource !== "transcript"
         ? normalizeOptionalString(contextualProviderInstructions)
         : buildRealtimeInstructions(contextualProviderInstructions);
 
@@ -127,7 +127,6 @@ export async function prepareTalkClientContext(
       conversationContext,
       startupEnsuredSessionId,
       initialItems,
-      controlSource,
       tools,
       instructions,
     };

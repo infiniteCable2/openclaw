@@ -309,6 +309,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           }
         };
         const assertSourceCurrent = () => {
+          requester.assertCurrent();
           sessionMutationCommitGuard?.();
           sessionMutationAuthorization?.assertCurrent();
           assertConnectionCurrent();
@@ -424,6 +425,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           [sessionMutationCommitGuard, sessionMutationAuthorization?.assertCurrent],
           (assertSources) => {
             assertSources();
+            requester.assertCurrent();
             replacement?.assertCurrent(target);
           },
         );
@@ -524,9 +526,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           assertEnsuredTargetCurrent();
           providerContext = await prepareTalkProviderConversationContext({
             target,
-            agentConsultAvailable:
-              capabilities?.supportsToolCalls !== false ||
-              capabilities?.handlesAgentConsult === true,
+            agentConsultAvailable: controlSource !== "none",
             participant: resolveGatewayInputParticipant(client),
             assertCurrent: () => runAuthority.assertCurrent(),
             getRuntimeConfig: context.getRuntimeConfig,
@@ -568,13 +568,13 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
             initialItems,
             voiceSelectionVoices: voices,
             instructions:
-              (controlSource === "delegation"
+              (controlSource !== "transcript"
                 ? (providerInstructions ?? "")
                 : buildRealtimeInstructions(providerInstructions)) +
               buildTalkRealtimeHistoryInstructions(initialItems) +
               providerContext.instructions,
             tools:
-              controlSource === "delegation"
+              controlSource !== "transcript"
                 ? []
                 : [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL],
             model: launchOptions.model,

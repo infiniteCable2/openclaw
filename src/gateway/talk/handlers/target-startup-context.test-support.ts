@@ -130,30 +130,44 @@ export function defineTalkTargetStartupContextTests(getFixture: () => TargetStar
     },
   );
 
-  it("refuses authority revocation before an initial branch is materialized", async () => {
-    const f = getFixture();
-    f.config.agents!.entries!.voice = { conversationMode: "branches" };
-    await ensureAgentConversationRoot({ cfg: f.config, agentId: "voice" });
-    const target = await prepareTalkSessionTarget(
-      f.config,
-      undefined,
-      "conversation-input",
-      f.client.connId,
-    );
-    f.bootstrap.mockImplementationOnce(async () => {
-      invalidateGatewayDeviceRevocation(f.context, "talk-target-device", "operator");
-      return "Agent context fixture.";
-    });
-    expect(await f.dispatch("talk.client.create", f.createParams)).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        message: expect.stringContaining("Gateway requester authority changed"),
-      }),
-    );
-    expect(f.createBrowserSession).not.toHaveBeenCalled();
-    expect(loadSessionEntry({ ...target, sessionKey: target.canonicalKey })).toBeUndefined();
-  });
+  it.each(["talk.client.create", "talk.session.create"] as const)(
+    "refuses authority revocation before an initial branch is materialized for %s",
+    async (method) => {
+      const f = getFixture();
+      f.config.agents!.entries!.voice = { conversationMode: "branches" };
+      await ensureAgentConversationRoot({ cfg: f.config, agentId: "voice" });
+      const target = await prepareTalkSessionTarget(
+        f.config,
+        undefined,
+        "conversation-input",
+        f.client.connId,
+      );
+      f.bootstrap.mockImplementationOnce(async () => {
+        invalidateGatewayDeviceRevocation(f.context, "talk-target-device", "operator");
+        return "Agent context fixture.";
+      });
+      expect(
+        await f.dispatch(
+          method,
+          method === "talk.client.create"
+            ? f.createParams
+            : { ...f.createParams, transport: "gateway-relay", capabilities: [] },
+        ),
+      ).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "UNAVAILABLE",
+          message: expect.stringContaining(
+            "Operator execution ended. Reconnect to the Gateway, then resend your message.",
+          ),
+        }),
+      );
+      expect(f.createBrowserSession).not.toHaveBeenCalled();
+      expect(f.createRelay).not.toHaveBeenCalled();
+      expect(loadSessionEntry({ ...target, sessionKey: target.canonicalKey })).toBeUndefined();
+    },
+  );
 
   it("retains the original WebSocket device revocation while provider context is awaited", async () => {
     const f = getFixture();
@@ -175,7 +189,10 @@ export function defineTalkTargetStartupContextTests(getFixture: () => TargetStar
       false,
       undefined,
       expect.objectContaining({
-        message: expect.stringContaining("Gateway requester authority changed"),
+        code: "UNAVAILABLE",
+        message: expect.stringContaining(
+          "Operator execution ended. Reconnect to the Gateway, then resend your message.",
+        ),
       }),
     );
     expect(f.createBrowserSession).not.toHaveBeenCalled();
