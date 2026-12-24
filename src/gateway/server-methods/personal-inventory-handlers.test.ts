@@ -32,6 +32,7 @@ vi.mock("../../plugins/runtime.js", () => ({
     plugins: [
       ...[
         ["goe", "ev_charger"],
+        ["monitor", "ev_charger"],
         ["google-tv", "television"],
         ["volkswagen", "vehicle"],
         ["smartcar", "vehicle"],
@@ -1588,6 +1589,7 @@ function setupReadPath(tv = false) {
     targets,
     client,
     management,
+    entries,
   };
 }
 
@@ -1698,3 +1700,34 @@ it("counts read hints in the page budget and continues by position if the connec
   }
   expect(seen).toEqual(profile.deviceIds);
 });
+
+it.each([true, false])(
+  "projects a secondary reader through the personal inventory, TV=%s",
+  async (tv) => {
+    const { device, list, target, fixed, live, lookup, entries, management } = setupReadPath(tv);
+    const primary = tv ? "screen" : "monitor";
+    const secondary = device.provider;
+    Object.assign(management.providers, { [primary]: "/plugins/" + primary });
+    Object.assign(entries, {
+      [primary]: { enabled: true, config: { devices: [{ id: device.id, profileId: "p" }] } },
+    });
+    Object.assign(device, { provider: primary, additionalProviders: [secondary] });
+    const first = await list();
+    expect(first.devices[0]).toMatchObject({ provider: primary, statusPath: "stationary" });
+    expect(first.devices[0]).not.toHaveProperty("additionalProviders");
+    expect(JSON.stringify(first)).not.toContain(target.deviceKey);
+    live.delete(fixed.nodeId);
+    expect(await list()).toMatchObject({
+      revision: first.revision,
+      devices: [{ statusPath: tv ? "unavailable" : "mobile" }],
+    });
+    lookup.mockClear();
+    target.stationarySiteId = "elsewhere";
+    const [paused] = (await list()).devices;
+    expect(paused.placementPending).toBe(true);
+    expect(paused).not.toHaveProperty("statusPath");
+    target.profileId = "foreign";
+    expect((await list()).devices).toEqual([]);
+    expect(lookup).not.toHaveBeenCalled();
+  },
+);

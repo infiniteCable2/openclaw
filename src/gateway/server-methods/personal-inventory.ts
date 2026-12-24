@@ -204,6 +204,18 @@ export function personalInventory(
       agentId: string,
     ) => StatusPath | undefined,
   ) {
+    function statusFor(row: { id: string }) {
+      if (!describe) {
+        return undefined;
+      }
+      for (const source of sources(row)) {
+        const path = describe(source, owner.agentId);
+        if (path !== undefined) {
+          return path;
+        }
+      }
+      return undefined;
+    }
     const offset = "offset" in request ? request.offset : 0;
     if ("revision" in request) {
       requireState(request.revision === token, "changed");
@@ -230,7 +242,7 @@ export function personalInventory(
         // Connection state affects the response size, never the revision of an edit.
         const statusPath =
           "provider" in row && "editable" in row && !row.placementPending
-            ? describe?.(row, owner.agentId)
+            ? statusFor(row)
             : undefined;
         const item = statusPath ? { ...row, statusPath } : row;
         bytes += Buffer.byteLength(JSON.stringify(item)) + 1;

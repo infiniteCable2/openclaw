@@ -68,6 +68,19 @@ export function projectTvPower(value: unknown) {
   return power === "on" || power === "off" || power === "unknown" ? { ok: true, power } : undefined;
 }
 
+function hasAssignedProvider(device: Record<string, unknown>, provider: string) {
+  const { additionalProviders = [] } = device;
+  if (!Array.isArray(additionalProviders) || additionalProviders.length > 7) {
+    return false;
+  }
+  const ids = [device.provider, ...additionalProviders];
+  return (
+    ids.every((id) => typeof id === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/u.test(id)) &&
+    new Set(ids).size === ids.length &&
+    ids.includes(provider)
+  );
+}
+
 export function stationaryReadAllowed(input: {
   config: OpenClawConfig;
   node: Pick<
@@ -127,7 +140,7 @@ export function stationaryReadAllowed(input: {
     assigned.length !== 1 ||
     !device ||
     device.placementPending ||
-    device.provider !== provider ||
+    !hasAssignedProvider(device, provider) ||
     device.kind !== kind ||
     typeof device.siteId !== "string" ||
     !device.siteId ||

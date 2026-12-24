@@ -205,3 +205,35 @@ describe("stationary TV reads", () => {
     }
   });
 });
+
+describe("explicit additional reader sources", () => {
+  it("allows only a unique secondary reader while retaining its private binding and grant", () => {
+    const f = fixture();
+    f.device.provider = "monitor";
+    const extra = ["goe"];
+    Object.assign(f.device, { additionalProviders: extra });
+    expect(stationaryReadAllowed(f)).toBe(true);
+    f.device.grants.test = ["control"];
+    expect(stationaryReadAllowed(f)).toBe(false);
+    f.device.grants.test = ["read"];
+    f.binding.profileId = "foreign";
+    expect(stationaryReadAllowed(f)).toBe(false);
+    f.binding.profileId = "p";
+    extra.pop();
+    expect(stationaryReadAllowed(f)).toBe(false);
+  });
+
+  it.each([
+    { additionalProviders: "goe" },
+    { additionalProviders: ["goe", "goe"] },
+    { additionalProviders: ["goe", "monitor"] },
+    { additionalProviders: ["goe", null] },
+    { additionalProviders: ["goe", ""] },
+    { additionalProviders: ["goe", "a", "b", "c", "d", "e", "f", "g"] },
+    { additionalProviders: ["other"] },
+  ])("rejects malformed, duplicate or unassigned sources %o", (extra) => {
+    const f = fixture();
+    Object.assign(f.device, { provider: "monitor", ...extra });
+    expect(stationaryReadAllowed(f)).toBe(false);
+  });
+});
