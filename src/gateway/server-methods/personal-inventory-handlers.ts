@@ -389,7 +389,9 @@ export async function prepareLinkedInventoryDevice(
 function inventoryError(error: unknown) {
   if (error instanceof InventoryError) {
     return error.message === "changed"
-      ? errorShape(ErrorCodes.INVALID_REQUEST, "Inventory changed, reload before editing")
+      ? errorShape(ErrorCodes.INVALID_REQUEST, "Inventory changed, reload before editing", {
+          details: { code: "DEVICE_INVENTORY_CHANGED" },
+        })
       : errorShape(ErrorCodes.FORBIDDEN, "Personal inventory unavailable");
   }
   return errorShape(ErrorCodes.UNAVAILABLE, "Personal inventory unavailable");

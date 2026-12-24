@@ -331,6 +331,7 @@ it.each([
   expect(body).toBeUndefined();
   expect(error.code).toBe("UNAVAILABLE");
   expect(error.message).toContain("activation unconfirmed");
+  expect(error.details).toBeUndefined();
   expect(testState.write).toHaveBeenCalledTimes(1);
 });
 it("rechecks rights immediately before committing a write", async () => {
@@ -1064,7 +1065,10 @@ describe("personal devices with multiple providers", () => {
       }
       const [ok, , error] = await call(request, updatePersonalInventory);
       expect(ok).toBe(false);
-      expect(error.code).toBe("INVALID_REQUEST");
+      expect(error).toMatchObject({
+        code: "INVALID_REQUEST",
+        details: { code: "DEVICE_INVENTORY_CHANGED" },
+      });
       commit.beforeMutate = () => {};
       const fresh = (await call({}))[1];
       if (change !== "draft") {
